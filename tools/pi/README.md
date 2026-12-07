@@ -110,6 +110,7 @@ from `src/common/default-agents.json`.
 | `extensions/agent-rules.ts` | assembles `rules/amd-*.md` into the `agent_rules` prompt section for the main session; reports an unreadable or missing fragment once to the log and the UI instead of dropping the whole section silently, and checks that every role's `skills:` resolves to an installed fragment — in the same roots `pi-subagents` searches (the session's `.pi/skills` and `.agents/skills`, then the user scope), `<name>.md` or `<name>/SKILL.md` |
 | `extensions/pwsh-tool.ts` | the built-in PowerShell tool registered a second time as `pwsh` — see "Why a second PowerShell tool" below |
 | `extensions/session-id-status.ts` | one extra footer line: `sid:xxxxxxxx · up 12m · compact×2` |
+| `extensions/session-origin/` | stamps the CALLING session id (`ctx.sessionManager.getSessionId()`) onto petbox writes that accept one — `tasks_upsert`, `tasks_observation_promote` — at the `tool_call` boundary, so node provenance does not depend on the model remembering to pass `sessionId` (directory extension: `index.ts` + `origin.ts`; the rule is in `origin.ts` because a directory extension is mirrored without placeholder rendering and therefore cannot import the kit, which also makes it importable from `tests/`) |
 | `extensions/opencode-bridge/` | `opencode_delegate` tool: runs a prompt through the external `opencode` CLI and returns its answer, tool calls, usage and cost (directory extension: `index.ts` + `types.ts`/`parse.ts`/`delegate.ts`/`role-config.ts`) |
 | `agents/*.md` | our five subagent roles: `worker`, `scout`, `oracle`, `reviewer`, `researcher` |
 | `rules/amd-*.md` | the operating rules, one topic per file (always injected) |
@@ -276,7 +277,8 @@ PETBOX_WIRE_ROOT=/opt/petbox/wire tools/pi/deploy.sh --dry-run   # what would ch
 | Path | Role |
 | --- | --- |
 | `tools/pi/extensions/petbox-pi.ts` | session mirror, memory banner, recall nudge |
-| `tools/pi/extensions/agent-rules.ts` | assembles `rules/amd-*.md` into the `agent_rules` prompt section |
+| `tools/pi/extensions/agent-rules.ts` | assembles `rules/amd-*.md` into the `agent_rules` prompt section || `tools/pi/extensions/session-origin/` | stamps the calling session id onto petbox writes (`tasks_upsert`, `tasks_observation_promote`) |
+
 | `tools/pi/agents/*.md` | subagent roles (`worker`, `scout`, `oracle`, `reviewer`, `researcher`) |
 | `tools/pi/rules/amd-*.md` | operating rules, one topic per file |
 | `tools/pi/skills.mjs` | renders `petbox-methodology`, `petbox-write-economy` and `petbox-node-authoring` from the kit's own templates (`src/clients-ts/petbox-wire/src/templates`) through the kit's own `renderSkillTemplate`, applies the pi-specific deltas (each pinned to an anchor, so an upstream template edit fails the install loudly instead of silently dropping a delta), and writes `<target>/skills/<name>/SKILL.md` plus `validate-body.mjs` — `<target>` is `$PI_AGENT_DIR` or `~/.pi/agent`, same as `deploy.sh` |
