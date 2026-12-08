@@ -427,6 +427,28 @@ test("mcp / allowSubagent without a role are an error, not a silent drop", () =>
 	assert.doesNotThrow(() => assertRoleOnlyFlags(scout.name, { mcp: true, allowSubagent: true }));
 });
 
+test("variant without a role is rejected instead of dying as a provider.no-route", () => {
+	const scout = repoRole("scout");
+	// Why it cannot work: the no-role config declares no `providers…variants`, so a `#id` suffix
+	// there has nothing to resolve against.
+	const noRole = buildChildConfig("opencode/hy4-flash-free") as Record<string, unknown>;
+	assert.equal(noRole.providers, undefined, "the roleless config declares no variants at all");
+
+	assert.throws(
+		() => assertRoleOnlyFlags(undefined, { variant: "high" }),
+		(err: Error) => {
+			assert.match(err.message, /`variant: "high"` needs a role that declares it/);
+			assert.match(err.message, /provider\.no-route/, "the message names the failure it prevents");
+			assert.match(err.message, /`thinking`/, "and the parameter that does work");
+			return true;
+		},
+	);
+	// The role path has its own guard ("pass thinking, not variant"); this one stays out of it.
+	assert.doesNotThrow(() => assertRoleOnlyFlags(scout.name, { variant: "high" }));
+	// An empty string was never a suffix, so it is not misuse.
+	assert.doesNotThrow(() => assertRoleOnlyFlags(undefined, { variant: "" }));
+});
+
 test("a role file with an empty body is rejected, naming the file", () => {
 	const dir = mkdtempSync(path.join(tmpdir(), "oc-bridge-emptybody-"));
 	const file = path.join(dir, "ghost.md");

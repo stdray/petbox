@@ -599,18 +599,35 @@ export function assertAgentParameters(
 }
 
 /**
- * Flags that only mean something alongside `role`.
+ * Parameters that only mean something alongside `role`.
  *
  * `mcp` and `allowSubagent` shape the ROLE-derived config (`agents.<role>.permissions`, the
  * PetBox server block). Without a role there is no agent to grant them to, and the earlier
  * code simply dropped them — the child ran disconnected and the caller's answer quietly lacked
  * board access. Silently ignoring a permission-shaped flag is the failure mode this forbids.
+ *
+ * `variant` is the same class of mistake with a worse symptom: a `#variant` suffix is only
+ * resolvable against a `providers.<provider>.models.<id>.variants` declaration, and ONLY the
+ * role path writes one (derived from the role's thinking level — see `variantForEffort`). The
+ * no-role config declares none, so appending the suffix there dies inside the provider's model
+ * resolution with `provider.no-route`, naming the PROVIDER instead of the parameter that was
+ * wrong. Rejected here, where the parameter and its fix can be named.
  */
 export function assertRoleOnlyFlags(
 	roleName: string | undefined,
-	flags: { mcp?: boolean; allowSubagent?: boolean },
+	flags: { mcp?: boolean; allowSubagent?: boolean; variant?: string },
 ): void {
 	if (roleName !== undefined) return;
+	if (flags.variant !== undefined && flags.variant.trim() !== "") {
+		throw new Error(
+			`opencode_delegate: \`variant: ${JSON.stringify(flags.variant)}\` needs a role that declares it. ` +
+				"A `#variant` suffix is only selectable when the child config declares " +
+				"\`providers.<provider>.models.<id>.variants\`, and only the role path writes that block — " +
+				"from the role's thinking level. Without `role` nothing is declared, so the run would die in " +
+				"model resolution with `provider.no-route`, naming the provider instead of this parameter. " +
+				"Pass `role` (and `thinking` to choose the level) or drop `variant`.",
+		);
+	}
 	const misused: string[] = [];
 	if (flags.mcp === true) misused.push("mcp");
 	if (flags.allowSubagent === true) misused.push("allowSubagent");
