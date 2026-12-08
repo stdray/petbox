@@ -162,6 +162,35 @@ test("a writer role only writes when the caller allows it", () => {
 	assert.equal(effectOf(withSub, "worker", "subagent"), "allow");
 });
 
+test("subagent is the role's ceiling: the caller's flag cannot cancel a role that denies it", () => {
+	// The bug this pins: `allowSubagent` alone granted the action, and `allowed_subagents` — the
+	// key worker/oracle use to declare a roster — was parsed nowhere.
+	const reviewer = repoRole("reviewer");
+	assert.equal(reviewer.allowedSubagents.length, 0, "reviewer declares no subagents");
+	const reviewerAsked = asConfig(buildRoleConfig(reviewer, { catalog: CATALOG, model: "p/x", allowSubagent: true }));
+	assert.equal(effectOf(reviewerAsked, "reviewer", "subagent"), "deny", "a flag is consent, never a grant");
+
+	const worker = repoRole("worker");
+	assert.deepEqual(worker.allowedSubagents, ["scout"], "allowed_subagents is parsed, not dead");
+	const workerSilent = asConfig(buildRoleConfig(worker, { catalog: CATALOG, model: "p/x" }));
+	assert.equal(effectOf(workerSilent, "worker", "subagent"), "deny", "consent is still required");
+	const workerAsked = asConfig(buildRoleConfig(worker, { catalog: CATALOG, model: "p/x", allowSubagent: true }));
+	assert.equal(effectOf(workerAsked, "worker", "subagent"), "allow");
+	assert.equal(workerAsked.permission!.subagent, "allow", "the top-level backstop agrees");
+
+	// A `disallowed_tools: subagent` veto beats both the roster and the caller's flag.
+	const vetoed: RoleDefinition = { ...worker, disallowedTools: ["subagent"] };
+	const vetoedAsked = asConfig(buildRoleConfig(vetoed, { catalog: CATALOG, model: "p/x", allowSubagent: true }));
+	assert.equal(effectOf(vetoedAsked, "worker", "subagent"), "deny");
+
+	// `tools: subagent` is the other declaration form.
+	const byTool: RoleDefinition = { ...reviewer, tools: [...reviewer.tools, "subagent"] };
+	assert.equal(
+		effectOf(asConfig(buildRoleConfig(byTool, { catalog: CATALOG, model: "p/x", allowSubagent: true })), "reviewer", "subagent"),
+		"allow",
+	);
+});
+
 test("effort comes from the catalog, not a fixed table", () => {
 	assert.deepEqual([...PI_THINKING_LEVELS], ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
@@ -425,6 +454,28 @@ test("mcp / allowSubagent without a role are an error, not a silent drop", () =>
 	assert.doesNotThrow(() => assertRoleOnlyFlags(undefined, {}));
 	assert.doesNotThrow(() => assertRoleOnlyFlags(undefined, { mcp: false, allowSubagent: false }));
 	assert.doesNotThrow(() => assertRoleOnlyFlags(scout.name, { mcp: true, allowSubagent: true }));
+});
+
+test("variant without a role is rejected instead of dying as a provider.no-route", () => {
+	const scout = repoRole("scout");
+	// Why it cannot work: the no-role config declares no `providers…variants`, so a `#id` suffix
+	// there has nothing to resolve against.
+	const noRole = buildChildConfig("opencode/hy4-flash-free") as Record<string, unknown>;
+	assert.equal(noRole.providers, undefined, "the roleless config declares no variants at all");
+
+	assert.throws(
+		() => assertRoleOnlyFlags(undefined, { variant: "high" }),
+		(err: Error) => {
+			assert.match(err.message, /`variant: "high"` needs a role that declares it/);
+			assert.match(err.message, /provider\.no-route/, "the message names the failure it prevents");
+			assert.match(err.message, /`thinking`/, "and the parameter that does work");
+			return true;
+		},
+	);
+	// The role path has its own guard ("pass thinking, not variant"); this one stays out of it.
+	assert.doesNotThrow(() => assertRoleOnlyFlags(scout.name, { variant: "high" }));
+	// An empty string was never a suffix, so it is not misuse.
+	assert.doesNotThrow(() => assertRoleOnlyFlags(undefined, { variant: "" }));
 });
 
 test("a role file with an empty body is rejected, naming the file", () => {

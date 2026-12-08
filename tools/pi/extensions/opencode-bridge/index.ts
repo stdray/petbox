@@ -170,7 +170,14 @@ export default function opencodeBridge(pi: ExtensionAPI): void {
 			model: Type.Optional(
 				Type.String({ description: `provider/model, e.g. "${DEFAULT_MODEL}". Defaults to that model.` }),
 			),
-			variant: Type.Optional(Type.String({ description: 'Model variant, appended as "#variant" to model.' })),
+			variant: Type.Optional(
+				Type.String({
+					description:
+						"Always rejected. A model variant is DERIVED from the role's thinking level (the only path that " +
+						"also declares it in the child config), so pass `thinking` with `role` instead — a raw `variant` " +
+						"suffix would die in model resolution with `provider.no-route`.",
+				}),
+			),
 			session: Type.Optional(
 				Type.String({ description: "opencode session id (ses_…) from a previous call, to continue that conversation." }),
 			),
@@ -218,9 +225,14 @@ export default function opencodeBridge(pi: ExtensionAPI): void {
 				allowWrite: params.allowWrite === true,
 				allowShell: params.allowShell === true,
 			};
-			// Both flags shape a role-derived config; silently dropping them without a role is how
-			// a caller gets an answer that quietly lacked board access.
-			assertRoleOnlyFlags(params.role, { mcp: params.mcp, allowSubagent: params.allowSubagent });
+			// Both flags shape a role-derived config, and `variant` has nothing to bind to at all;
+			// silently dropping them without a role is how a caller gets an answer that quietly
+			// lacked board access — or, for `variant`, a `provider.no-route` that names the wrong thing.
+			assertRoleOnlyFlags(params.role, {
+				mcp: params.mcp,
+				allowSubagent: params.allowSubagent,
+				variant: params.variant,
+			});
 			// `--auto` only when something was explicitly approved; the deny rules in the
 			// generated config stand either way.
 			const auto = needsAutoApprove(policy);
@@ -229,7 +241,9 @@ export default function opencodeBridge(pi: ExtensionAPI): void {
 			let model = params.model?.trim() || DEFAULT_MODEL;
 			let thinking = params.thinking;
 			let childAgent = params.agent;
-			let variant = params.variant;
+			// Never the caller's: `variant` is rejected above in BOTH paths (with a role: use `thinking`;
+			// without one: nothing would declare it). Only the role plan sets this.
+			let variant: string | undefined;
 			let config: Record<string, unknown>;
 
 			if (params.role) {

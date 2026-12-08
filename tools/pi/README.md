@@ -50,7 +50,9 @@ file in `~/.pi/agent/agents/<role>.md`: the markdown body becomes `agents.<role>
 that REPLACES opencode's base prompt, and `instructions` is emitted empty for the same reason), the
 frontmatter `tools` list becomes `agents.<role>.permissions` — `read`/`find`/`ls`/`grep` → `read`,
 `glob`, `grep`; `edit`/`write` → `edit` only with `allowWrite`; `bash`/`powershell` → `shell` only
-with `allowShell`; `subagent` denied unless explicitly lifted — behind a leading catch-all
+with `allowShell`; `subagent` needs BOTH a role declaration (`subagent`/`task` in `tools:`, or a
+non-empty `allowed_subagents:`, and never `subagent` in `disallowed_tools`) AND the caller's
+`allowSubagent` — the role is the ceiling, the flag only lowers it — behind a leading catch-all
 `"*": "deny"` rule (the per-agent permission shape is an ARRAY of rules; the object form is ignored
 there, which was measured the hard way). `model:` pins the model (a caller's `model` still wins) and
 `thinking:` becomes the single opencode `providers.<p>.models.<id>.variants` entry plus
@@ -75,7 +77,7 @@ source of truth, and `analyzeToolParity` reports the difference **in the tool re
 | `edit`, `write`, `notebook_edit` | one `edit` action; opencode normalises write to edit |
 | `bash`, `powershell`, `shell` | one `shell` action (gated by `allowShell`) |
 | `websearch`, `fetch_content`, `web_fetch`, … | `websearch` + `webfetch`, plus `websearch.provider: exa` — only when the role declares one of them |
-| `subagent`, `task` | `subagent` action (needs `allowSubagent`) |
+| `subagent`, `task` | `subagent` action (needs the role to declare it AND the caller's `allowSubagent`) |
 | MCP (PetBox) | only via `mcp: true` — the whole server, never per-tool |
 
 | Does NOT carry over | What to do |

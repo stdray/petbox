@@ -36,6 +36,8 @@ export interface RoleDefinition {
 	thinking?: string;
 	tools: string[];
 	disallowedTools: string[];
+	/** `allowed_subagents`: the subagent roster this role declares. Empty = it declares none. */
+	allowedSubagents: string[];
 	skills: string[];
 	/** The markdown body — the role's system prompt. */
 	system: string;
@@ -50,9 +52,6 @@ export function roleDirectories(cwd: string = process.cwd()): string[] {
 
 /** A role name becomes a config key and an argv value, so it has to be boring. */
 const ROLE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
-/** Keys whose value is a list even when written without brackets. */
-const LIST_KEYS = new Set(["tools", "skills", "disallowed_tools", "allowed_subagents"]);
 
 function parseScalar(raw: string): string {
 	const value = raw.trim();
@@ -118,6 +117,7 @@ export function parseRoleFile(text: string, sourcePath: string): RoleDefinition 
 		name,
 		tools: parseList(fields.get("tools") ?? ""),
 		disallowedTools: parseList(fields.get("disallowed_tools") ?? ""),
+		allowedSubagents: parseList(fields.get("allowed_subagents") ?? ""),
 		skills: parseList(fields.get("skills") ?? ""),
 		system: body,
 		sourcePath,
@@ -399,8 +399,9 @@ export interface RoleConfigOptions {
 
 /**
  * The permission ruleset for a role: catch-all deny first, then exactly the role's declared
- * capabilities. A capability the role declares but the caller forbids (write/shell) stays
- * denied — the role is a ceiling, the flags are the caller's consent.
+ * capabilities. A capability the role does NOT declare stays denied whatever the caller asks
+ * for, and one it declares but the caller forbids (write/shell/subagent) stays denied too —
+ * the role is a ceiling, the flags are the caller's consent.
  */
 export function rulesForRole(role: RoleDefinition, options: RoleConfigOptions): PermissionRule[] {
 	const denied = new Set(role.disallowedTools.map((tool) => tool.trim().toLowerCase()));
@@ -430,7 +431,13 @@ export function rulesForRole(role: RoleDefinition, options: RoleConfigOptions): 
 	if ([...SHELL_TOOLS].some(allowed) && options.allowShell) allow("shell");
 	else deny("shell");
 
-	if (options.allowSubagent) allow("subagent");
+	// Subagent has TWO declaration forms in a pi role: the `subagent`/`task` tool in `tools:`,
+	// and an `allowed_subagents` roster (worker and oracle declare `scout` and name no subagent
+	// tool). Either declares it; `disallowed_tools` still vetoes it, and the caller's flag is
+	// consent, never a grant — the same ceiling write/shell get.
+	const declaresSubagent =
+		allowed("subagent") || allowed("task") || (role.allowedSubagents.length > 0 && !denied.has("subagent"));
+	if (declaresSubagent && options.allowSubagent) allow("subagent");
 	else deny("subagent");
 
 	if (isWebRole(role)) {
@@ -599,18 +606,35 @@ export function assertAgentParameters(
 }
 
 /**
- * Flags that only mean something alongside `role`.
+ * Parameters that only mean something alongside `role`.
  *
  * `mcp` and `allowSubagent` shape the ROLE-derived config (`agents.<role>.permissions`, the
  * PetBox server block). Without a role there is no agent to grant them to, and the earlier
  * code simply dropped them — the child ran disconnected and the caller's answer quietly lacked
  * board access. Silently ignoring a permission-shaped flag is the failure mode this forbids.
+ *
+ * `variant` is the same class of mistake with a worse symptom: a `#variant` suffix is only
+ * resolvable against a `providers.<provider>.models.<id>.variants` declaration, and ONLY the
+ * role path writes one (derived from the role's thinking level — see `variantForEffort`). The
+ * no-role config declares none, so appending the suffix there dies inside the provider's model
+ * resolution with `provider.no-route`, naming the PROVIDER instead of the parameter that was
+ * wrong. Rejected here, where the parameter and its fix can be named.
  */
 export function assertRoleOnlyFlags(
 	roleName: string | undefined,
-	flags: { mcp?: boolean; allowSubagent?: boolean },
+	flags: { mcp?: boolean; allowSubagent?: boolean; variant?: string },
 ): void {
 	if (roleName !== undefined) return;
+	if (flags.variant !== undefined && flags.variant.trim() !== "") {
+		throw new Error(
+			`opencode_delegate: \`variant: ${JSON.stringify(flags.variant)}\` needs a role that declares it. ` +
+				"A `#variant` suffix is only selectable when the child config declares " +
+				"\`providers.<provider>.models.<id>.variants\`, and only the role path writes that block — " +
+				"from the role's thinking level. Without `role` nothing is declared, so the run would die in " +
+				"model resolution with `provider.no-route`, naming the provider instead of this parameter. " +
+				"Pass `role` (and `thinking` to choose the level) or drop `variant`.",
+		);
+	}
 	const misused: string[] = [];
 	if (flags.mcp === true) misused.push("mcp");
 	if (flags.allowSubagent === true) misused.push("allowSubagent");
