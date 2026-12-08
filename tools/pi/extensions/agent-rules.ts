@@ -36,6 +36,16 @@ const PETBOX_SECTION = "petbox_rules";
 const PETBOX_PREFIX = "pbx-";
 const PETBOX_SERVER_NAME = "petbox";
 
+// A subagent child's preamble always opens with its role tag (pi-subagents `dist/prompts.js`).
+// Every child is therefore detectable from the prompt itself, and detection is needed: measured on
+// a child's own transcript, each one still received `agent_rules` = 24 521 chars and
+// `petbox_rules` = 3 992 chars whatever its `skills:` list said. `prompt_mode: replace` does not
+// prevent that — it replaces the child's preamble, and this extension appends its sections AFTER.
+const SUBAGENT_MARKER = '<active_agent name="';
+
+export const isSubagentPrompt = (text: unknown): boolean =>
+	typeof text === "string" && text.includes(SUBAGENT_MARKER);
+
 /** A composed section, plus everything that went wrong while composing it. */
 type Composed = { readonly text: string; readonly problems: readonly string[] };
 
@@ -354,6 +364,10 @@ export default function (pi: any) {
 	pi.on("before_agent_start", (event: any, ctx: any) => {
 		const options = event?.systemPromptOptions;
 		if (!options?.sections) return;
+		// The sections are added AFTER pi-subagents replaces the child's preamble, so `replace`
+		// alone does not keep them off a child. Refuse on either side of the prompt that can carry
+		// the role tag: the preamble section itself, or the composed system prompt.
+		if (isSubagentPrompt(options.sections.preamble) || isSubagentPrompt(event?.systemPrompt)) return;
 		if (!loaded) load(ctx, ctx?.cwd);
 		if (alwaysText) options.sections[ALWAYS_SECTION] = alwaysText;
 		if (petboxText) options.sections[PETBOX_SECTION] = petboxText;
