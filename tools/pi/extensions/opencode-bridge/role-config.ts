@@ -268,6 +268,20 @@ export function variantForEffort(resolution: EffortResolution | undefined): { id
 	return { id: resolution.raw, effort: resolution.raw };
 }
 
+/**
+ * The `#variant` a run may append — only one its generated child config DECLARES.
+ *
+ * `planRoleRun` is the only path that writes `providers.<provider>.models.<id>.variants`, and it
+ * also puts that id on the plan; `buildChildConfig` (the roleless leg) declares nothing at all.
+ * So a caller takes the suffix from here, never from the effort level it asked for: `low` on a
+ * model whose map says `low: null` has a settled level and NO variant, and `#low` against an
+ * undeclared variant is the same guaranteed `provider.no-route` — which is what the routing
+ * `delegate` tool used to hit by appending `decision.effort` on the roleless leg.
+ */
+export function declaredRunVariant(plan: RoleRunPlan | undefined): string | undefined {
+	return plan?.variant;
+}
+
 /** Permission rule as opencode's `Permission.Rule` expects it. */
 export interface PermissionRule {
 	action: string;

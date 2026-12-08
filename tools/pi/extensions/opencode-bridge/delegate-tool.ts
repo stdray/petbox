@@ -31,6 +31,7 @@ import {
 import {
 	analyzeToolParity,
 	clampLegEfforts,
+	declaredRunVariant,
 	describeParityLosses,
 	type ParityLoss,
 	settledEffort,
@@ -366,14 +367,19 @@ export function registerDelegateTool(pi: ExtensionAPI): void {
 					};
 				}
 				const target = routeKey(decision.provider, decision.model);
-				const config = role
+				// Kept as a plan, not just a config: the plan is also where the ONE declared variant
+				// lives, and the `#suffix` has to come from the same resolution that wrote the declaration.
+				const plan = role
 					? planRoleRun(role, {
 							model: target,
 							thinking: decision.effort,
 							allowWrite: params.allowWrite === true,
 							allowShell: params.allowShell === true,
 							defaultModel: OPENCODE_FALLBACK_MODEL,
-						}).config
+						})
+					: undefined;
+				const config = plan
+					? plan.config
 					: buildChildConfig(target, { allowWrite: params.allowWrite === true, allowShell: params.allowShell === true });
 
 				const configDir = await makeConfigDir(config);
@@ -382,7 +388,13 @@ export function registerDelegateTool(pi: ExtensionAPI): void {
 						prompt: params.prompt,
 						agent: role?.name,
 						model: target,
-						variant: decision.effort,
+						// NEVER `decision.effort` here: the roleless leg's config declares no
+						// `providers…variants`, so an effort-derived `#suffix` dies as `provider.no-route`
+						// naming the provider instead of the effort — the sibling defect of the `variant`
+						// rejection in `assertRoleOnlyFlags`. Only a plan declares one, so only a plan's
+						// variant may be appended; a roleless call keeps its effort on the route line and
+						// runs without a suffix.
+						variant: declaredRunVariant(plan),
 						session: params.session,
 						auto: params.allowWrite === true || params.allowShell === true,
 						cwd,

@@ -27,6 +27,7 @@ import {
 	assertRoleOnlyFlags,
 	buildRoleConfig,
 	clampLegEfforts,
+	declaredRunVariant,
 	expandHeaderValue,
 	loadPetboxMcpServer,
 	loadRole,
@@ -45,7 +46,7 @@ import {
 	variantForEffort,
 	type RoleDefinition,
 } from "../../extensions/opencode-bridge/role-config.ts";
-import { buildChildConfig, buildInvocation } from "../../extensions/opencode-bridge/delegate.ts";
+import { buildChildConfig, buildInvocation, modelArgument } from "../../extensions/opencode-bridge/delegate.ts";
 import { findModelEntry, readModelCatalog, type ModelCatalog } from "../../extensions/opencode-bridge/route.ts";
 
 const REPO_AGENTS = path.resolve(import.meta.dirname, "../../agents");
@@ -564,6 +565,43 @@ test("variant without a role is rejected instead of dying as a provider.no-route
 	assert.doesNotThrow(() => assertRoleOnlyFlags(scout.name, { variant: "high" }));
 	// An empty string was never a suffix, so it is not misuse.
 	assert.doesNotThrow(() => assertRoleOnlyFlags(undefined, { variant: "" }));
+});
+
+test("a #variant is appended only for one the child config declares — the roleless delegate leg", () => {
+	// The defect this pins: the routing `delegate` tool passed `decision.effort` as
+	// `runOpencode`'s variant on the ROLELESS leg too, where `buildChildConfig` declares no
+	// `providers…variants` — the same `provider.no-route` class `assertRoleOnlyFlags` refuses
+	// for an explicit `variant` argument.
+	const target = "opencode/hy4-flash-free";
+	const roleless = asConfig(buildChildConfig(target));
+	assert.equal(roleless.providers, undefined, "the roleless config declares nothing to select");
+	// What the old code emitted, and what it emits now: nothing, because no plan = no declaration.
+	assert.equal(modelArgument(target, "high"), `${target}#high`, "the suffix the roleless leg used to append");
+	assert.equal(declaredRunVariant(undefined), undefined, "no plan, no variant");
+	const rolelessInvocation = buildInvocation({
+		prompt: "p",
+		model: target,
+		variant: declaredRunVariant(undefined),
+		executable: "opencode",
+		baseEnv: {},
+	});
+	assert.equal(rolelessInvocation.args[rolelessInvocation.args.indexOf("-m") + 1], target, "no `#suffix` on the roleless leg");
+
+	// The plan's own variant IS the declared one, and it is the only thing that gets suffixed.
+	const planned = planRoleRun(repoRole("scout"), { model: target, thinking: "high", catalog: CATALOG });
+	const variant = declaredRunVariant(planned);
+	assert.equal(variant, planned.variant);
+	assert.equal(variant, "high");
+	const declared = asConfig(planned.config).providers?.opencode?.models["hy4-flash-free"]?.variants ?? [];
+	assert.deepEqual(declared.map((entry) => entry.id), [variant], "exactly the variant the argv will select");
+	const roleInvocation = buildInvocation({ prompt: "p", model: target, variant, executable: "opencode", baseEnv: {} });
+	assert.equal(roleInvocation.args[roleInvocation.args.indexOf("-m") + 1], `${target}#${variant}`);
+
+	// A settled effort with NO declared variant (`off` → raw null) appends nothing either: the
+	// suffix follows the declaration, never the level that was asked for.
+	const off = planRoleRun(repoRole("scout"), { model: target, thinking: "off", catalog: CATALOG });
+	assert.equal(declaredRunVariant(off), undefined, "off declares nothing, so nothing may be suffixed");
+	assert.equal(asConfig(off.config).providers, undefined);
 });
 
 test("a role file with an empty body is rejected, naming the file", () => {
