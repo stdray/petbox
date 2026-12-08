@@ -72,31 +72,50 @@ internal static class AutocaptureDedup
 	// Returns the key of an existing entry that duplicates `candidateText`, or null. The
 	// cheap normalized-equality pass runs first; the semantic pass runs only when it found
 	// nothing and an embedder is available. `cache` (per-pass) embeds the store once.
+	// A thin wrapper over ProbeAsync (which reports the whole decision, not just its verdict)
+	// so the memory-fact callers keep dedupe-on-score and no other behaviour changes.
 	internal static async Task<string?> FindDuplicateKeyAsync(string project, string candidateText,
 		IReadOnlyList<(string Key, string Text)> existing, ILlmClient? llm, CancellationToken ct,
 		double semanticThreshold = DefaultSemanticThreshold, EmbeddingCache? cache = null)
 	{
-		if (existing.Count == 0 || string.IsNullOrWhiteSpace(candidateText)) return null;
+		var probe = await ProbeAsync(project, candidateText, existing, llm, ct, topN: 1, cache: cache);
+		// The exact pass is a deterministic verdict on its own — it never consulted a score.
+		if (probe.IsExact) return probe.BestKey;
+		return probe.BestScore >= semanticThreshold ? probe.BestKey : null;
+	}
+
+	// The same two passes as FindDuplicateKeyAsync, but reporting WHICH pass fired, the best
+	// candidate and its score, and the top `topN` candidates ranked by descending cosine — the
+	// material a caller needs to log the decision and (observations only) ask a judge which of
+	// the near candidates is really the same problem. Ranking is by cosine ALONE and is not
+	// filtered by any threshold: a genuine twin can rank below a merely-wordy neighbor, which
+	// is exactly why a score is evidence, not a verdict. `Pass` is "exact" (short-circuit, no
+	// embedding at all), "semantic", or "none"; `BestScore` is null when no cosine was computed.
+	internal static async Task<DedupProbe> ProbeAsync(string project, string candidateText,
+		IReadOnlyList<(string Key, string Text)> existing, ILlmClient? llm, CancellationToken ct,
+		int topN = 1, EmbeddingCache? cache = null)
+	{
+		if (existing.Count == 0 || string.IsNullOrWhiteSpace(candidateText)) return DedupProbe.None;
 
 		var norm = Normalize(candidateText);
 		if (norm.Length > 0)
 			foreach (var e in existing)
-				if (Normalize(e.Text) == norm) return e.Key;
+				if (Normalize(e.Text) == norm) return DedupProbe.Exact(e.Key);
 
 		var texts = new List<string> { candidateText };
 		texts.AddRange(existing.Select(e => e.Text));
 		var vectors = await EmbedAsync(project, texts, llm, cache, ct);
-		if (vectors is null) return null;
+		if (vectors is null) return DedupProbe.None;
 
 		var query = vectors[0];
-		var bestScore = -1.0;
-		string? bestKey = null;
-		for (var i = 0; i < existing.Count; i++)
-		{
-			var sim = VectorMath.Cosine(query, vectors[i + 1]);
-			if (sim > bestScore) { bestScore = sim; bestKey = existing[i].Key; }
-		}
-		return bestScore >= semanticThreshold ? bestKey : null;
+		// OrderByDescending is a STABLE sort: equal scores keep pool order, so the key picked
+		// out of a tie is the same one the old first-wins scan picked.
+		var ranked = existing
+			.Select((e, i) => (e.Key, Score: VectorMath.Cosine(query, vectors[i + 1])))
+			.OrderByDescending(r => r.Score)
+			.ToList();
+		if (topN > 0 && ranked.Count > topN) ranked.RemoveRange(topN, ranked.Count - topN);
+		return new DedupProbe(DedupProbe.SemanticPass, ranked[0].Key, ranked[0].Score, ranked);
 	}
 
 	// Idempotent collapse of duplicate clusters in a quarantined store (requirement: fold the
@@ -277,6 +296,26 @@ internal static class AutocaptureDedup
 		}
 		catch (JsonException) { return null; }
 	}
+}
+
+// The full outcome of one dedup probe (see AutocaptureDedup.ProbeAsync). `Pass` is which
+// pass produced the result ("exact" / "semantic" / "none"), `BestKey`/`BestScore` are the
+// top-ranked candidate and its cosine (both null on the exact and no-embedder paths), and
+// `Ranked` is the top-`topN` candidates by descending cosine — empty unless Pass is
+// "semantic". `BestScore` is null on the exact pass on purpose: no cosine was computed, and
+// a 0 or 1 invented there would read as a score in the logs.
+internal sealed record DedupProbe(string Pass, string? BestKey, double? BestScore,
+	IReadOnlyList<(string Key, double Score)> Ranked)
+{
+	internal const string ExactPass = "exact";
+	internal const string SemanticPass = "semantic";
+	internal const string NoPass = "none";
+
+	internal static readonly DedupProbe None = new(NoPass, null, null, []);
+	internal static DedupProbe Exact(string key) => new(ExactPass, key, null, []);
+
+	internal bool IsExact => Pass == ExactPass;
+	internal bool IsSemantic => Pass == SemanticPass;
 }
 
 // Per-pass embedding memo: within one DrainAllAsync pass a candidate is compared against the
