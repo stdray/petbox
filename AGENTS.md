@@ -61,11 +61,20 @@ narratives rather than atomic facts; degrades to the text-only pass when no embe
 available). The exact pass is a verdict on its own; a cosine score is only a RANKING — past the
 threshold the top-3 candidates go to an LLM judge that names which one (if any) is the same
 problem (`JudgeTopN`, `JudgeEnabled`, default on), and only its answer dedupes, so a wordy
-unrelated finding can no longer swallow a real one. A judge that is unreachable or answers
-unparseably CREATES the node (logged as `created-judge-unavailable`) rather than risk a lost
-finding — the deliberate opposite of the memory-fact path, which still dedupes on score alone
-at 0.92 with no judge. Every decision is logged with pass, best key, score, threshold,
-candidate count and judge verdict `Decision` (`deduped` / `created` / `created-judge-differs` /
+unrelated finding can no longer swallow a real one. A judge that is unreachable, times out or
+answers unparseably CREATES the node (logged as `created-judge-unavailable`) rather than risk a
+lost finding — the deliberate opposite of the memory-fact path, which still dedupes on score
+alone at 0.92 with no judge. The judge is synchronous on the write path under a 5-second
+ABSOLUTE budget shared by the route check, the first attempt and the one corrective retry (a
+policy ceiling, not a measured p95; the background three-minute budget of the facts job is not
+something a user-facing write may copy), and that retry fires only when a reply arrived but did
+not parse — a timeout, a transport error or a missing route creates the node on the first
+attempt. A node created that way is marked visibly, not just in the log: its reason reads
+`dedupe not checked: judge unavailable (<token>)` with `<token>` from `no-route` / `timeout` /
+`unparseable` / `error` and never a fragment of the model's reply, which the ordinary write
+path lands as an `artifact:reason` system comment on the node. Every decision is logged with
+pass, best key and score, the candidate the merge actually landed on and its score, threshold
+and judge verdict `Decision` (`deduped` / `created` / `created-judge-differs` /
 `created-judge-unavailable`). A hit dedupes onto the existing node, bumping its recurrence
 count instead of creating a duplicate.
 The one new MCP tool, `tasks_observation_promote`, turns a `seen` observation into a real

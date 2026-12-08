@@ -28,6 +28,7 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 	readonly PetBoxDb _db;
 	readonly ScopedDbFactory<TasksDb> _factory;
 	readonly TasksService _tasks;
+	readonly CommentService _comments;
 	readonly ObservationSignalStore _signals;
 
 	public ObservationKindAndDedupTests()
@@ -41,8 +42,9 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 		_factory = new ScopedDbFactory<TasksDb>(Path.Combine(_dir, "tasks"), Scope.Project,
 			c => new TasksDb(TasksDb.CreateOptions(c)), TestSchema.Tasks);
 		_signals = new ObservationSignalStore(_factory);
+		_comments = new CommentService(_factory);
 		_tasks = new TasksService(new TaskBoardStore(_db.Factory(), _factory), new RelationStore(_factory),
-			new TagStore(_factory), new CommentService(_factory), observationSignals: _signals);
+			new TagStore(_factory), _comments, observationSignals: _signals);
 	}
 
 	public void Dispose()
@@ -281,8 +283,9 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 	const string DifferentDefectBody = "Scheduler core logs show retry queue backlog growing, unrelated to timer drift — entirely different defect about queue depth alerts.";
 
 	static ObservationDedupService SemanticDedup(ITasksService tasks, double threshold = 0.75,
-		HashedBagOfWordsLlmClient? client = null) =>
-		new(tasks, client ?? new HashedBagOfWordsLlmClient(chat: "SAME obs-1"), Options.Create(new ObservationDedupOptions { SemanticThreshold = threshold }));
+		HashedBagOfWordsLlmClient? client = null, bool judgeEnabled = true) =>
+		new(tasks, client ?? new HashedBagOfWordsLlmClient(chat: "SAME obs-1"),
+			Options.Create(new ObservationDedupOptions { SemanticThreshold = threshold, JudgeEnabled = judgeEnabled }));
 
 	[Fact]
 	public async Task DedupService_SemanticLeg_ParaphraseOfTheSameFinding_Bumps()
@@ -536,6 +539,10 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 			[new TaskNodeInput { Key = "obs-3", Version = 0, Title = TrustGateTitle, Body = TrustGateBody }]);
 
 		llm.ChatCalls.Should().Be(1);
+		// The assertion that makes this test about the JUDGE rather than about the wiring: a fake
+		// that never reads the prompt would pass even if rank-2 were never shown to it.
+		llm.Prompts.Should().ContainSingle().Which.Should()
+			.Contain("EXISTING obs-2", "the rank-2 candidate must actually be in the prompt the judge was given");
 		var hit = outcome.Hits.Should().ContainSingle().Subject;
 		hit.RequestedKey.Should().Be("obs-3");
 		hit.ExistingKey.Should().Be("obs-2", "the judge's pick wins over the top-ranked score");
@@ -631,6 +638,114 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 		llm.ChatCalls.Should().Be(0, "the memory-fact path has no judge and must not gain one");
 	}
 
+	// (7) A reply that is PROSE, not an answer: exactly ONE corrective retry, then CREATE. The retry
+	// exists for "the model did not follow the format", never for "the route is broken" — a broken
+	// route costs one call, not two, because a second call out of a budget that already failed is
+	// just a slower way to lose the finding.
+	[Fact]
+	public async Task DedupService_UnparseableReply_RetriesExactlyOnceThenCreates()
+	{
+		await _tasks.CreateBoardAsync(Proj, SystemBoards.Observations, SystemBoards.ObservationKind, "obs", null,
+			methodologyInstance: TaskBoardMeta.UtilityWorld);
+
+		var created = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch { Key = "obs-1", Version = 0, Title = OriginalTitle, Body = OriginalBody }]);
+		await _tasks.RecordObservationFirstSeenAsync(Proj, created.Result.Added.Should().ContainSingle().Subject.NodeId);
+
+		var llm = new HashedBagOfWordsLlmClient(chat: "On reflection these describe two different problems.");
+		var outcome = await SemanticDedup(_tasks, client: llm).PreProcessCreatesAsync(Proj, SystemBoards.Observations,
+			[new TaskNodeInput { Key = "obs-2", Version = 0, Title = ParaphraseTitle, Body = ParaphraseBody }]);
+
+		llm.ChatCalls.Should().Be(2, "a reply arrived but did not parse — exactly ONE corrective retry, no more");
+		outcome.Hits.Should().BeEmpty("an unparseable judge must never dedupe");
+		var remaining = outcome.RemainingNodes.Should().ContainSingle().Which;
+		remaining.Key.Should().Be("obs-2");
+		remaining.Reason.Should().Be("dedupe not checked: judge unavailable (unparseable)",
+			"the mark carries the allowlisted token only — never a fragment of what the model said");
+		remaining.Reason.Should().NotContain("reflection", "model text must never reach the board");
+	}
+
+	// (8) The judge names a key that was NEVER offered: that parses as neither NONE nor a verdict —
+	// it is a hallucinated reference, so it must fall to CREATE exactly like prose would.
+	[Fact]
+	public async Task DedupService_JudgeNamesAKeyItWasNeverShown_CreatesTheNode()
+	{
+		await _tasks.CreateBoardAsync(Proj, SystemBoards.Observations, SystemBoards.ObservationKind, "obs", null,
+			methodologyInstance: TaskBoardMeta.UtilityWorld);
+
+		var created = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch { Key = "obs-1", Version = 0, Title = OriginalTitle, Body = OriginalBody }]);
+		var nodeId = created.Result.Added.Should().ContainSingle().Subject.NodeId;
+		await _tasks.RecordObservationFirstSeenAsync(Proj, nodeId);
+
+		// obs-9 is not on the board and was never in the prompt: only obs-1 could be named.
+		var llm = new HashedBagOfWordsLlmClient(chat: "SAME obs-9");
+		var outcome = await SemanticDedup(_tasks, client: llm).PreProcessCreatesAsync(Proj, SystemBoards.Observations,
+			[new TaskNodeInput { Key = "obs-2", Version = 0, Title = ParaphraseTitle, Body = ParaphraseBody }]);
+
+		llm.ChatCalls.Should().Be(2, "an unoffered key does not parse — it earns the one corrective retry, then gives up");
+		llm.Prompts.Should().NotContain(p => p.Contains("EXISTING obs-9"), "no candidate by that key was ever offered");
+		outcome.Hits.Should().BeEmpty("a key the judge was never shown is not a verdict, and must never dedupe");
+		outcome.RemainingNodes.Should().ContainSingle().Which.Key.Should().Be("obs-2");
+		(await _signals.GetAsync(Proj, nodeId))!.RecurrenceCount.Should().Be(1, "nothing may bump a node the judge was not allowed to name");
+	}
+
+	// (9) JudgeEnabled=false still reaches the OLD behaviour by configuration: a high cosine merges
+	// and no chat call happens at all. Without this the judge would be an unremovable gate.
+	[Fact]
+	public async Task DedupService_JudgeDisabled_HighCosineDedupesWithNoChatCall()
+	{
+		await _tasks.CreateBoardAsync(Proj, SystemBoards.Observations, SystemBoards.ObservationKind, "obs", null,
+			methodologyInstance: TaskBoardMeta.UtilityWorld);
+
+		var created = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch { Key = "obs-1", Version = 0, Title = OriginalTitle, Body = OriginalBody }]);
+		var nodeId = created.Result.Added.Should().ContainSingle().Subject.NodeId;
+		await _tasks.RecordObservationFirstSeenAsync(Proj, nodeId);
+
+		// throwOnChat: had the judge been consulted at all, this test would fail loudly.
+		var llm = new HashedBagOfWordsLlmClient(throwOnChat: true);
+		var outcome = await SemanticDedup(_tasks, client: llm, judgeEnabled: false).PreProcessCreatesAsync(Proj, SystemBoards.Observations,
+			[new TaskNodeInput { Key = "obs-2", Version = 0, Title = ParaphraseTitle, Body = ParaphraseBody }]);
+
+		llm.ChatCalls.Should().Be(0, "JudgeEnabled=false restores the score-only merge — no judge is asked");
+		outcome.Hits.Should().ContainSingle().Which.ExistingKey.Should().Be("obs-1");
+		outcome.RemainingNodes.Should().BeEmpty();
+		(await _signals.GetAsync(Proj, nodeId))!.RecurrenceCount.Should().Be(2);
+	}
+
+	// (10) The VISIBLE mark. `created-judge-unavailable` alone lives in a log nobody reads while
+	// looking at the board, so a node created because the judge could not answer must say so ON the
+	// node — through the reason plumbing that already exists (an `artifact:reason` system comment),
+	// carrying an allowlisted token and nothing the model wrote.
+	[Fact]
+	public async Task DedupService_JudgeUnavailable_CreatedNodeCarriesTheVisibleReasonMark()
+	{
+		await _tasks.CreateBoardAsync(Proj, SystemBoards.Observations, SystemBoards.ObservationKind, "obs", null,
+			methodologyInstance: TaskBoardMeta.UtilityWorld);
+
+		var created = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch { Key = "obs-1", Version = 0, Title = OriginalTitle, Body = OriginalBody }]);
+		await _tasks.RecordObservationFirstSeenAsync(Proj, created.Result.Added.Should().ContainSingle().Subject.NodeId);
+
+		var llm = new HashedBagOfWordsLlmClient(throwOnChat: true);
+		var outcome = await SemanticDedup(_tasks, client: llm).PreProcessCreatesAsync(Proj, SystemBoards.Observations,
+			[new TaskNodeInput { Key = "obs-2", Version = 0, Title = ParaphraseTitle, Body = ParaphraseBody }]);
+
+		var remaining = outcome.RemainingNodes.Should().ContainSingle().Subject;
+		remaining.Reason.Should().Be("dedupe not checked: judge unavailable (error)",
+			"a transport failure is the `error` token — the answer is an allowlist, not a sentence the model wrote");
+
+		// ...and that reason is what the ordinary write path turns into the node's visible comment.
+		var node = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch { Key = remaining.Key!, Version = 0, Title = remaining.Title, Body = remaining.Body, Reason = remaining.Reason }]);
+		var nodeId = node.Result.Added.Should().ContainSingle().Subject.NodeId;
+		var comment = (await _comments.ListForNodeAsync(Proj, SystemBoards.Observations, nodeId)).Should().ContainSingle().Subject;
+		comment.Tags.Should().Contain("artifact:reason");
+		comment.Author.Should().Be("system");
+		comment.Body.Should().Be("dedupe not checked: judge unavailable (error)");
+	}
+
 	const string TrustGateTitle = "Trust gate silently skipped for headless codex hooks";
 	const string TrustGateBody = "Headless codex runs skip the trust gate check, so the pre-commit hook never executes and the envelope ships unsigned; seen in the agent runner logs.";
 	const string TrustGateCandidate = TrustGateTitle + "\n\n" + TrustGateBody;
@@ -644,6 +759,9 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 	sealed class HashedBagOfWordsLlmClient(string? chat = null, bool throwOnChat = false) : ILlmClient
 	{
 		public int ChatCalls { get; private set; }
+		// The prompts the judge was ACTUALLY given, in order — so a test can assert what it could
+		// see (e.g. that a mis-ranked candidate was really offered) instead of only how it replied.
+		public List<string> Prompts { get; } = [];
 
 		public Task<EmbedResult> EmbedAsync(string projectKey, EmbedRequest request, CancellationToken ct = default) =>
 			Task.FromResult(HashedBagOfWords.Embed(request.Inputs));
@@ -654,6 +772,7 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 		public Task<ChatResult> ChatAsync(string projectKey, ChatRequest request, CancellationToken ct = default)
 		{
 			ChatCalls++;
+			Prompts.Add(request.Messages.First(m => m.Role == "user").Content);
 			if (throwOnChat) throw new InvalidOperationException("chat route down");
 			if (chat is null) throw new NotSupportedException("this fake has no judge scripted");
 			return Task.FromResult(new ChatResult(chat, new ModelIdentity("fake-chat", 0),

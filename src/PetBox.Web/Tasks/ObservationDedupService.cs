@@ -63,7 +63,10 @@ public sealed record ObservationDedupHit(string RequestedKey, string ExistingKey
 
 // `RemainingNodes` are the caller's nodes that did NOT dedup — the normal tasks.UpsertAsync
 // path still owns creating these (CAS, cascades, FSM effects, all untouched). `Hits` are the
-// ones that did.
+// ones that did. A remaining node may come back with `Reason` SET by the guard itself when the
+// dedupe judge could not answer (see ObservationDedupService.MarkUnjudged): that reason is the
+// only VISIBLE mark such a node gets, so a caller that builds its own patch (SessionFactsJob)
+// must carry it through — Reason is a member of the same record, no shape change needed.
 public sealed record ObservationDedupOutcome(TaskNodeInput[] RemainingNodes, IReadOnlyList<ObservationDedupHit> Hits);
 
 // The service-layer dedup-with-recurrence guard for kind `observation` writes (spec
@@ -87,8 +90,14 @@ public sealed record ObservationDedupOutcome(TaskNodeInput[] RemainingNodes, IRe
 // no threshold separates the classes and a score-only merge both swallowed a real finding and
 // missed a real repeat. Above the threshold the top-N candidates therefore go to an LLM judge
 // that answers "same problem as <key>" or "none", and only its answer dedupes. Every decision
-// is logged (DecisionTemplate) with the pass, the best candidate and score, the threshold, the
-// candidate count and the judge's verdict — the piece that made the 2026-12-08 loss invisible.
+// is logged (DecisionTemplate) with the pass, the best candidate and score, the candidate the
+// merge actually LANDED on and its score, the threshold, the `pool` (candidates the probe was
+// given) vs `ranked` (candidates it returned) counts and the judge's verdict — the piece that
+// made the 2026-12-08 loss invisible.
+//
+// A node created because the judge could not answer carries a VISIBLE mark, not just a log line:
+// its reason is set to `UnjudgedReasonPrefix (<allowlist token>)`, which the ordinary write path
+// persists as an `artifact:reason` system comment (TasksService.PersistReasonCommentsAsync).
 //
 // The memory-fact path is untouched: AutocaptureDedup.FindDuplicateKeyAsync keeps its signature
 // and its dedupe-on-score semantics (0.92, no judge) for SessionFactsJob and the behaviour
@@ -109,10 +118,15 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 {
 	// ONE template for every decision, with the outcome itself as the {Decision} property:
 	// the property names stay identical across all four decisions, so a single structured query
-	// (`Decision = 'created-judge-differs'`, or "every decision whose {Score} >= 0.8") sees the
+	// (`Decision = 'created-judge-differs'`, or "every decision whose {BestScore} >= 0.8") sees the
 	// whole history. Values are properties, never interpolated into the message.
+	// `pool` vs `ranked`: the pool is what the probe was GIVEN (the candidate list minus any
+	// `corrects` target), `ranked` is what it returned (0 on the exact pass, min(topN, pool) on the
+	// semantic one) — the old single `candidates` field logged the second and read as the first.
+	// `chosen`/`chosenScore` name the node a merge actually landed on and ITS score: `best` alone
+	// reported rank-1's score for a merge onto rank-2, hiding a sub-threshold merge entirely.
 	const string DecisionTemplate =
-		"observation dedup {Decision} requested={RequestedKey} project={Project} board={Board} pass={Pass} best={BestKey} score={Score} threshold={Threshold} candidates={CandidateCount} judge={Judge}";
+		"observation dedup {Decision} requested={RequestedKey} project={Project} board={Board} pass={Pass} best={BestKey} bestScore={BestScore} chosen={Chosen} chosenScore={ChosenScore} threshold={Threshold} pool={PoolCount} ranked={RankedCount} judge={Judge}";
 
 	readonly double _semanticThreshold = options?.Value.SemanticThreshold ?? new ObservationDedupOptions().SemanticThreshold;
 	readonly bool _judgeEnabled = options?.Value.JudgeEnabled ?? new ObservationDedupOptions().JudgeEnabled;
@@ -157,6 +171,9 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 			string? dupKey = null;
 			var decision = "created";
 			var judge = "not-asked";
+			// Set only when the judge could not answer; travels to the created node's visible mark
+			// (see MarkUnjudged). Always one of the four allowlisted tokens, never model output.
+			string? unjudgedToken = null;
 			if (probe.IsExact)
 			{
 				// Normalized-text identity is deterministic and needs no judge: the same finding,
@@ -182,17 +199,18 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 					// Judge unavailable => CREATE. A lost finding cannot be recovered; a spurious
 					// duplicate node is visible on the board and can be declined by hand. Deliberately
 					// the opposite of the memory-fact path's skip-on-broken-judge.
+					if (!answer.Available) unjudgedToken = answer.UnjudgedToken;
 					decision = !answer.Available ? "created-judge-unavailable"
 						: answer.Key is null ? "created-judge-differs"
 						: "deduped";
 				}
 			}
 
-			LogDecision(decision, requestedKey, projectKey, board, probe, judge);
+			LogDecision(decision, requestedKey, projectKey, board, probe, judge, pool.Count, dupKey);
 			var outNode = WithCorrectsLink(n, correctsTarget);
 			if (dupKey is null)
 			{
-				remaining.Add(outNode);
+				remaining.Add(MarkUnjudged(outNode, unjudgedToken));
 				continue;
 			}
 			var existing = candidates.First(c => c.Key == dupKey);
@@ -207,9 +225,23 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 	// top-N candidates and may name ANY of them or none. Everything it needs to answer is here,
 	// and every "no answer" path returns Available=false so the caller creates the node.
 	// Modelled on SessionFactsJob's own write-gate judge (system prompt + strict reply + at most
-	// ONE corrective retry — not a chat-burn loop).
+	// ONE corrective retry — not a chat-burn loop), but its BUDGET is not: that judge is a
+	// background reflex and may take minutes, this one sits on a user-facing write.
 	const int JudgeMaxTokens = 200;
-	static readonly TimeSpan JudgeTimeout = TimeSpan.FromSeconds(30);
+
+	// 5s ABSOLUTE budget for the WHOLE judge path — the route check, the first attempt and the one
+	// corrective retry all share it. A POLICY ceiling, not a measured p95 (no such measurement
+	// exists): a write must not wait longer than a human will on a second opinion, and the worst
+	// case is bounded whatever the router does. Do NOT copy SessionFactsJob's three-minute budget
+	// here — that job runs off the request path, this one blocks the caller's write.
+	static readonly TimeSpan JudgeBudget = TimeSpan.FromSeconds(5);
+
+	// The ONLY tokens allowed to reach the board (see MarkUnjudged): an allowlist, because the
+	// alternative — a fragment of the model's reply — is untrusted text in a user-visible comment.
+	const string JudgeUnavailableNoRoute = "no-route";
+	const string JudgeUnavailableTimeout = "timeout";
+	const string JudgeUnavailableUnparseable = "unparseable";
+	const string JudgeUnavailableError = "error";
 
 	static readonly string JudgePrompt =
 		"""
@@ -230,7 +262,9 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 		IReadOnlyList<(string Key, double Score)> ranked, IReadOnlyList<(string Key, string Text)> pool,
 		CancellationToken ct)
 	{
-		if (llm is null) return JudgeAnswer.Unavailable("no-client");
+		// No client configured is a MISSING ROUTE, not a transient failure: same "create and mark"
+		// outcome, and there is nothing to spend a budget waiting on.
+		if (llm is null) return JudgeAnswer.Unavailable("no-client", JudgeUnavailableNoRoute);
 
 		var texts = new Dictionary<string, string>(StringComparer.Ordinal);
 		foreach (var (key, body) in pool) texts[key] = body;
@@ -242,28 +276,36 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 		}
 		var prompt = user.ToString();
 
+		// The budget starts BEFORE the route check: IsAvailableAsync is a call onto the router too,
+		// so a route that answers slowly is exactly a route the write must not wait on.
+		using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+		timeout.CancelAfter(JudgeBudget);
 		try
 		{
-			if (!await llm.IsAvailableAsync(project, LlmCapability.Chat, ct)) return JudgeAnswer.Unavailable("unavailable");
-			// One budget for both attempts: a judge that times out must time out of the whole decision.
-			using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-			timeout.CancelAfter(JudgeTimeout);
+			if (!await llm.IsAvailableAsync(project, LlmCapability.Chat, timeout.Token))
+				return JudgeAnswer.Unavailable("unavailable", JudgeUnavailableNoRoute);
 
 			var first = await ChatJudgeAsync(project, prompt, timeout.Token);
 			if (TryParseVerdict(first, ranked, out var key))
 				return JudgeAnswer.Same(key);
 
+			// ONE corrective retry, and ONLY for "a reply arrived but did not parse". A timeout, a
+			// transport error, a circuit breaker or a missing route never reaches this line — the
+			// catches below turn those into `created-judge-unavailable` on the FIRST attempt,
+			// spending no second call out of a budget that is already suspect.
 			var retry = await ChatJudgeAsync(project, prompt, timeout.Token,
 				[new ChatMessage("assistant", first), new ChatMessage("user", JudgeCorrection)]);
 			if (TryParseVerdict(retry, ranked, out var retryKey)) return JudgeAnswer.Same(retryKey);
-			return JudgeAnswer.Unavailable("unparseable:" + Clip(retry, 60));
+			// Two replies, neither parseable. The log carries a clipped excerpt for diagnosis; the
+			// TOKEN carried onto the board is the allowlisted `unparseable`, never the reply.
+			return JudgeAnswer.Unavailable("unparseable:" + Clip(retry, 60), JudgeUnavailableUnparseable);
 		}
 		catch (OperationCanceledException) when (!ct.IsCancellationRequested)
 		{
-			return JudgeAnswer.Unavailable("timeout");
+			return JudgeAnswer.Unavailable("timeout", JudgeUnavailableTimeout);
 		}
 		catch (OperationCanceledException) { throw; }
-		catch (Exception ex) { return JudgeAnswer.Unavailable("error:" + ex.GetType().Name); }
+		catch (Exception ex) { return JudgeAnswer.Unavailable("error:" + ex.GetType().Name, JudgeUnavailableError); }
 	}
 
 	async Task<string> ChatJudgeAsync(string project, string user, CancellationToken ct,
@@ -293,26 +335,62 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 		return false;
 	}
 
-	void LogDecision(string decision, string requestedKey, string project, string board, DedupProbe probe, string judge)
+	void LogDecision(string decision, string requestedKey, string project, string board,
+		DedupProbe probe, string judge, int poolCount, string? chosenKey)
 	{
 		// The IsEnabled guard keeps the decision's own (cheap but not free) evaluation — nullable
 		// boxes, record property reads — off a logger that would drop the line anyway; same shape
 		// as AutocaptureDedup.CollapseAsync's own guard.
 		if (logger is null || !logger.IsEnabled(LogLevel.Information)) return;
+		// DECISION-TIME, not a write receipt: this line is emitted BEFORE the caller's own
+		// UpsertAsync runs, so a `created` decision can still end with no node at all (a refused
+		// write, a CAS conflict). It records what the guard decided — never that anything landed.
 		logger.LogInformation(DecisionTemplate, decision, requestedKey, project, board,
-			probe.Pass, probe.BestKey, probe.BestScore, _semanticThreshold, probe.Ranked.Count, judge);
+			probe.Pass, probe.BestKey, probe.BestScore, chosenKey, ScoreOf(probe, chosenKey),
+			_semanticThreshold, poolCount, probe.Ranked.Count, judge);
 	}
+
+	// The score of the candidate the merge actually LANDED on, read from the same probe the
+	// decision used — null when nothing was chosen, and null on the exact pass (no cosine was
+	// computed there). A judge pick is not necessarily the top-ranked candidate, which is exactly
+	// why `best`/`bestScore` alone could not audit a sub-threshold merge.
+	static double? ScoreOf(DedupProbe probe, string? key)
+	{
+		if (key is null) return null;
+		if (string.Equals(key, probe.BestKey, StringComparison.Ordinal)) return probe.BestScore;
+		foreach (var (k, score) in probe.Ranked)
+			if (string.Equals(k, key, StringComparison.Ordinal)) return score;
+		return null;
+	}
+
+	// A node the judge could not judge is INDISTINGUISHABLE on the board from one it cleared —
+	// `created-judge-unavailable` lives only in the log. The visible mark therefore rides the
+	// reason plumbing that already exists: TaskNodeInput.Reason -> NodePatch.Reason ->
+	// TasksService.PersistReasonCommentsAsync -> one `artifact:reason` system comment on the node.
+	// No new comment path is added here. The token comes from the allowlist above and nothing
+	// else: the model's own words must never reach a comment on the owner's board.
+	const string UnjudgedReasonPrefix = "dedupe not checked: judge unavailable";
+
+	static TaskNodeInput MarkUnjudged(TaskNodeInput n, string? token) =>
+		token is null || !string.IsNullOrWhiteSpace(n.Reason)
+			// A caller that already sent its own reason keeps it: a human's text outranks a
+			// machine mark, and overwriting it would silently drop what the caller said.
+			? n
+			: n with { Reason = $"{UnjudgedReasonPrefix} ({token})" };
 
 	static string Clip(string s, int max) => s.Length > max ? s[..max] + "…" : s;
 
 	// The judge's answer, or why there is none. `Key` is always one of the keys the judge was
 	// SHOWN (a named-but-unoffered key never parses), and null means it answered NONE — or, when
-	// `Available` is false, that it never answered at all. `Verdict` is the log label.
-	sealed record JudgeAnswer(bool Available, string? Key, string Verdict)
+	// `Available` is false, that it never answered at all. `Verdict` is the log label;
+	// `UnjudgedToken` is the ALLOWLISTED token (see JudgeUnavailable*) that may travel onto the
+	// created node as a visible mark — never a fragment of the model's reply.
+	sealed record JudgeAnswer(bool Available, string? Key, string Verdict, string? UnjudgedToken = null)
 	{
 		internal static JudgeAnswer Same(string? key) =>
 			new(true, key, key is null ? "none" : "same:" + key);
-		internal static JudgeAnswer Unavailable(string verdict) => new(false, null, verdict);
+		internal static JudgeAnswer Unavailable(string verdict, string unjudgedToken) =>
+			new(false, null, verdict, unjudgedToken);
 	}
 
 	// `corrects` accepts either form a node reference takes elsewhere in the API — a slug key or

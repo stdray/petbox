@@ -184,10 +184,19 @@ own. The cosine score only RANKS: past the threshold the top-3 candidates go to 
 (`JudgeTopN`, `JudgeEnabled`, default on) that answers which of them — if any — is the same
 problem, and being near the top is never by itself grounds to dedupe. This is what stops a
 merely-wordy unrelated finding (measured at 0.8511 against a different one) from swallowing a
-real finding while a genuine twin sits at 0.776. An unreachable or unparseable judge CREATES
-the node rather than risk a lost finding (`created-judge-unavailable`); the memory-fact path
-dedupes on score alone and has no judge. Every decision is logged with its pass, best
-candidate, score, threshold, candidate count and judge verdict, so `deduped` vs `created` vs
+real finding while a genuine twin sits at 0.776. An unreachable, timed-out or unparseable judge
+CREATES the node rather than risk a lost finding (`created-judge-unavailable`); the memory-fact
+path dedupes on score alone and has no judge. The judge is synchronous on the write path under a
+5-second ABSOLUTE budget covering the route check, the first call and the one corrective retry
+— a policy ceiling, not a measured p95, and deliberately nothing like the facts job's
+three-minute background budget — and that retry fires only when a reply arrived but did not
+parse; a timeout, a transport error or a missing route creates the node on the first attempt.
+Such a node is VISIBLY marked, not merely logged: its reason reads `dedupe not checked: judge
+unavailable (<token>)` with `<token>` from `no-route` / `timeout` / `unparseable` / `error` and
+never model text, which lands as an `artifact:reason` system comment beside the node — so an
+unjudged node is distinguishable from one the judge cleared without opening a log. Every
+decision is logged with its pass, best candidate and score, the candidate the merge actually
+landed on and its score, the threshold and the judge verdict, so `deduped` vs `created` vs
 `created-judge-differs` vs `created-judge-unavailable` is queryable after the fact. Either
 pass hitting does not create a duplicate: it bumps the existing node's `recurrenceCount` and
 `lastSeenAt` instead, reported back as `deduped:[{requestedKey, existingKey, existingNodeId,
