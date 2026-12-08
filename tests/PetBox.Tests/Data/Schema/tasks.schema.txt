@@ -128,6 +128,26 @@ TABLE node_usage
   COL SurfacedCount INTEGER NOT NULL DEFAULT 0
   INDEX sqlite_autoindex_node_usage_1 UNIQUE origin=pk (Board, NodeId)
 
+TABLE observation_dedup_lease
+  COL ExpiresAtUnix INTEGER NOT NULL DEFAULT 0
+  COL Id TEXT NOT NULL PK1
+  COL Owner TEXT NULL
+  INDEX sqlite_autoindex_observation_dedup_lease_1 UNIQUE origin=pk (Id)
+
+TABLE observation_dedup_pending
+  COL Attempts INTEGER NOT NULL DEFAULT 0
+  COL Board TEXT NOT NULL
+  COL EnqueuedAt TEXT NOT NULL
+  COL EnqueuedStatus TEXT NOT NULL DEFAULT ''
+  COL EnqueuedVersion INTEGER NOT NULL
+  COL ExcludeNodeId TEXT NULL
+  COL LastError TEXT NULL
+  COL NextAttemptAt TEXT NOT NULL
+  COL NodeId TEXT NOT NULL PK1
+  COL NodeKey TEXT NOT NULL DEFAULT ''
+  COL SessionId TEXT NULL
+  INDEX sqlite_autoindex_observation_dedup_pending_1 UNIQUE origin=pk (NodeId)
+
 TABLE observation_signal
   COL FixedAt TEXT NULL
   COL FixedByNodeId TEXT NULL

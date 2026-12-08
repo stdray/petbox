@@ -114,7 +114,7 @@ public sealed class SessionFactsJobTests : IClassFixture<SessionFactsJobFixture>
 		_tasksService = new TasksService(new TaskBoardStore(_db.Factory(), fx.TasksFactory), new RelationStore(fx.TasksFactory),
 			new TagStore(fx.TasksFactory), new CommentService(fx.TasksFactory),
 			observationSignals: new ObservationSignalStore(fx.TasksFactory));
-		_observationDedup = new ObservationDedupService(_tasksService, llm: null);
+		_observationDedup = new ObservationDedupService(_tasksService);
 	}
 
 	SessionFactsJob Job(ILlmClient? llm, TimeSpan? budget = null, ILogger<SessionFactsJob>? logger = null) =>

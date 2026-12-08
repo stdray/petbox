@@ -30,6 +30,15 @@ public interface IObservationSignalStore
 	// preserved when a row already exists (this call never resets the sighting counter).
 	Task MarkFixedAsync(string projectKey, string nodeId, string fixedByNodeId, CancellationToken ct = default);
 
+	// A DOMAIN MERGE, not a dedup hit (work chore-dedupe-off-write): fold `mergedNodeId`'s whole
+	// sighting history onto `nodeId` — RecurrenceCount ADDS (a merge of a node seen 3 times onto one
+	// seen twice is 5 sightings, not 3), LastSeenAt takes the later of the two, and the merged
+	// row's own counter is retired in the same call so it can never be counted twice. `currentlyFixed`
+	// stamps RecurredAfterFixAt exactly like RecordRecurrenceAsync does when the canonical is
+	// `fixed`. Returns the canonical's new count. Safe when the canonical has no row yet (a node
+	// created before this table existed) — it is seeded rather than refused.
+	Task<long> MergeRecurrenceAsync(string projectKey, string nodeId, string mergedNodeId, bool currentlyFixed, CancellationToken ct = default);
+
 	Task<ObservationSignal?> GetAsync(string projectKey, string nodeId, CancellationToken ct = default);
 
 	// Every row for the project, keyed by NodeId (work observation-recurrence-after-fix-signal):
@@ -81,6 +90,32 @@ public sealed class ObservationSignalStore(IScopedDbFactory<TasksDb> factory) : 
 			? new ObservationSignal { NodeId = nodeId, RecurrenceCount = 1, LastSeenAt = now, FixedByNodeId = fixedByNodeId, FixedAt = now }
 			: existing with { FixedByNodeId = fixedByNodeId, FixedAt = now };
 		await ctx.InsertOrReplaceAsync(updated, token: ct);
+	}
+
+	public async Task<long> MergeRecurrenceAsync(string projectKey, string nodeId, string mergedNodeId, bool currentlyFixed, CancellationToken ct = default)
+	{
+		using var ctx = factory.NewEnsuredConnection(projectKey);
+		var now = DateTime.UtcNow;
+		var target = await ctx.GetTable<ObservationSignal>().FirstOrDefaultAsync(s => s.NodeId == nodeId, ct);
+		var merged = await ctx.GetTable<ObservationSignal>().FirstOrDefaultAsync(s => s.NodeId == mergedNodeId, ct);
+		// A node with no row still counts as ONE sighting (its birth) — never zero, or a merge would
+		// silently delete the sighting the node exists to record.
+		var added = Math.Max(1, merged?.RecurrenceCount ?? 1);
+		var lastSeen = merged?.LastSeenAt is { } seen && (target is null || seen > target.LastSeenAt)
+			? seen
+			: target?.LastSeenAt ?? merged?.LastSeenAt ?? now;
+		var updated = target is null
+			? new ObservationSignal { NodeId = nodeId, RecurrenceCount = added, LastSeenAt = lastSeen, RecurredAfterFixAt = currentlyFixed ? now : null }
+			: target with
+			{
+				RecurrenceCount = target.RecurrenceCount + added,
+				LastSeenAt = lastSeen,
+				RecurredAfterFixAt = currentlyFixed ? now : target.RecurredAfterFixAt,
+			};
+		await ctx.InsertOrReplaceAsync(updated, token: ct);
+		if (merged is not null)
+			await ctx.GetTable<ObservationSignal>().Where(s => s.NodeId == mergedNodeId).DeleteAsync(ct);
+		return updated.RecurrenceCount;
 	}
 
 	public async Task<ObservationSignal?> GetAsync(string projectKey, string nodeId, CancellationToken ct = default)

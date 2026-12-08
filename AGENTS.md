@@ -52,31 +52,35 @@ any methodology instance, so it never reaches the owner's decision queue or dige
 defect-like findings (something broken, unexpected, or contradicting docs) as ordinary task
 nodes on the ordinary task surface (`tasks_search`/`tasks_node_get`/`tasks_upsert`/
 `tasks_delta`/`comments_*`); status is a plain value, not an FSM: `seen`/`promoted` (open),
-`fixed` (terminal ok), `declined` (terminal cancel). A create-time write is checked against
-every open+fixed+declined observation on the board in two passes — an exact match on
-normalized text (case/punctuation/whitespace folded), then, only if that misses, cosine
-similarity over on-the-fly embeddings of title+body (`ObservationDedupOptions.SemanticThreshold`,
-default 0.75 — separate from memory-fact dedup's 0.92, calibrated for free-form incident
-narratives rather than atomic facts; degrades to the text-only pass when no embedder is
-available). The exact pass is a verdict on its own; a cosine score is only a RANKING — past the
-threshold the top-3 candidates go to an LLM judge that names which one (if any) is the same
-problem (`JudgeTopN`, `JudgeEnabled`, default on), and only its answer dedupes, so a wordy
-unrelated finding can no longer swallow a real one. A judge that is unreachable, times out or
-answers unparseably CREATES the node (logged as `created-judge-unavailable`) rather than risk a
-lost finding — the deliberate opposite of the memory-fact path, which still dedupes on score
-alone at 0.92 with no judge. The judge is synchronous on the write path under a 5-second
-ABSOLUTE budget shared by the route check, the first attempt and the one corrective retry (a
-policy ceiling, not a measured p95; the background three-minute budget of the facts job is not
-something a user-facing write may copy), and that retry fires only when a reply arrived but did
-not parse — a timeout, a transport error or a missing route creates the node on the first
-attempt. A node created that way is marked visibly, not just in the log: its reason reads
-`dedupe not checked: judge unavailable (<token>)` with `<token>` from `no-route` / `timeout` /
-`unparseable` / `error` and never a fragment of the model's reply, which the ordinary write
-path lands as an `artifact:reason` system comment on the node. Every decision is logged with
-pass, best key and score, the candidate the merge actually landed on and its score, threshold
-and judge verdict `Decision` (`deduped` / `created` / `created-judge-differs` /
-`created-judge-unavailable`). A hit dedupes onto the existing node, bumping its recurrence
-count instead of creating a duplicate.
+`fixed` (terminal ok), `declined` (terminal cancel). Dedup on this board is split in two, and
+THE WRITE PATH MAKES NO LLM CALL AT ALL (work `chore-dedupe-off-write`: the judge used to run
+inline under a 5 s budget and production measured 3 of 4 judged decisions hitting that ceiling,
+one of them a genuine duplicate). (1) **Synchronous, textual only**: a create is compared by
+exact normalized text (case/punctuation/whitespace folded) against every open+fixed+declined
+observation on the board; a hit dedupes as it always did (recurrence count bumped instead of a
+duplicate node, the write's session unioned into the node's `originSessions`), and a miss CREATES
+the node immediately and queues it in the durable `observation_dedup_pending` table.
+(2) **Off the write path**, `ObservationDedupSweepJob` (one of the enrichment-tick
+`IBackgroundIndexJob`s) takes queued nodes oldest-first, compares title+body against OLDER
+observations of every status by cosine, and asks the judge about the top 3:
+`NONE` clears the entry; `SAME <key>` is a domain MERGE, not a delete — the duplicate's
+recurrence count and session provenance move onto the canonical node (which reopens from `fixed`
+to `seen` if it was terminal, exactly like a live recurrence), and the duplicate is SOFT-deleted
+with a `merged into <key>` audit comment, never physically deleted and never `declined`; a judge
+that is unreachable, times out or answers unparseably backs off a bounded number of times and then
+leaves the visible mark `dedupe not checked: judge unavailable (<token>)` (`<token>` from
+`no-route` / `timeout` / `unparseable` / `error`, never a fragment of the model's reply) through
+the ordinary reason plumbing as an `artifact:reason` system comment, and clears the entry. A node
+a human or the engine has touched since enqueue (revision or status moved) is SKIPPED untouched,
+the exact pass stays the only synchronous authority, and a per-project lease + the enqueued
+revision as CAS baseline keep two sweeps from merging the same node twice. Threshold/top-N/budget/
+attempts/backoff/lease are `ObservationDedupOptions` (section `ObservationDedup`);
+`ObservationDedupOptions.SemanticThreshold` defaults to 0.75 — separate from memory-fact dedup's
+0.92, calibrated for free-form incident narratives rather than atomic facts — and a cosine score
+is only a RANKING there, never a verdict, so a wordy unrelated finding cannot swallow a real one.
+The memory-fact path is untouched: it still dedupes on score alone at 0.92 with no judge. Every
+decision — both halves — is logged with pass, best key and score, the candidate the merge actually
+landed on, threshold, judge verdict and its wall clock (`judgeMs`).
 The one new MCP tool, `tasks_observation_promote`, turns a `seen` observation into a real
 `work` or `ideas` node via an `observation_obligation` relation, without deleting the
 observation. When the promoted obligation reaches a terminal-ok status the observation

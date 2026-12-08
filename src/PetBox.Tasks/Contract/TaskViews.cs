@@ -80,7 +80,11 @@ public sealed record PlanBoardView(
 // semantic embedding of it (spec observation-recurrence-is-ranked forbids a semantic
 // fingerprint standing IN PLACE of the textual one; AutocaptureDedup.FindDuplicateKeyAsync's
 // own optional semantic pass runs only as a fallback ON this text).
-public sealed record ObservationDedupCandidate(string Key, string NodeId, string Status, string Text);
+// `Version` (work chore-dedupe-off-write) is the node's BOARD revision — the durable queue stores
+// the node's own revision at enqueue, and the off-write sweep keeps only candidates whose revision
+// is older than it, so "OLDER observations only" is a comparison of two numbers rather than of two
+// wall clocks.
+public sealed record ObservationDedupCandidate(string Key, string NodeId, string Status, string Text, long Version = 0);
 
 // board-search-stem-lookup: a SCALAR "has this board changed" probe for a cache/ETag check —
 // see ITasksService.GetBoardChangeStampAsync for why it's TWO numbers, not one. Two boards with
