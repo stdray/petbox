@@ -78,6 +78,61 @@ test("generated artefacts are out: doc/api, the wire's default-agents copy, buil
 	}
 });
 
+test("a tracked bin/ file is IN scope — bin/ is build output only in the .NET layout", () => {
+	// The defect this pins: `bin` was a blanket excluded SEGMENT, so the wire's handwritten CLI
+	// launcher dropped out of every review scope as "build output, not tracked source" — a reason
+	// that was false, since this file is tracked and hand-edited.
+	for (const path of ["src/clients-ts/petbox-wire/bin/petbox-wire.js", "src/clients-ts/petbox-wire/bin/petbox-wire.ts"]) {
+		const verdict = classifyPath(path);
+		assert.equal(verdict.inScope, true, `${path} is tracked source and must be reviewed`);
+		assert.equal(verdict.inScope && verdict.kind, "source");
+	}
+
+	// Still excluded where it really is build output.
+	for (const path of [
+		"src/PetBox.Web/bin/Debug/net10.0/PetBox.Web.dll",
+		"src/PetBox.Web/bin/Debug/net10.0/PetBox.Web.deps.json",
+		"tools/x/bin/Release/thing",
+		"src/PetBox.Core/obj/Debug/net10.0/PetBox.Core.dll",
+		"artifacts/coverage.xml",
+	]) {
+		const verdict = classifyPath(path);
+		assert.equal(verdict.inScope, false, `${path} must be excluded`);
+		assert.equal(verdict.inScope === false && verdict.reason, "generated", `${path} reason`);
+	}
+	// A directory merely NAMED bin with no configuration under it is not output either.
+	assert.equal(classifyPath("tools/pi/bin/helper.mjs").inScope, true);
+});
+
+test("a research 02-snapshot.md is OUT — a dated measurement table, not prose to review", () => {
+	// The real files, as they are tracked today.
+	for (const path of [
+		"research/agent-behaviour/02-snapshot.md",
+		"research/backup-harness/02-snapshot.md",
+		"research/task-process/02-snapshot.md",
+		"research/flow-control/02-snapshot-2026-08-27.md",
+	]) {
+		const verdict = classifyPath(path);
+		assert.equal(verdict.inScope, false, `${path} must be excluded`);
+		assert.equal(verdict.inScope === false && verdict.reason, "snapshot", `${path} reason`);
+	}
+
+	// The analysis chapters beside it are reviewed prose, and stay IN — the snapshot rule is not
+	// "anything under research/ is excluded".
+	for (const path of [
+		"research/agent-behaviour/10-proza-kanon-byudzhety.md",
+		"research/agent-behaviour/00-INDEX.md",
+		"research/spec-plan-convention.md",
+		"research/flow-control/03-industry-patterns.md",
+	]) {
+		const verdict = classifyPath(path);
+		assert.equal(verdict.inScope, true, `${path} must be reviewed`);
+		assert.equal(verdict.inScope && verdict.kind, "markdown");
+	}
+	// Only the `02-snapshot` shape is the recorded measurement — `02-` anything else is not.
+	assert.equal(classifyPath("research/agent-behaviour/02-notes.md").inScope, true);
+});
+
 test("snapshots are out, including playwright's *-snapshots directories", () => {
 	for (const path of [
 		"tests/PetBox.E2ETests/__snapshots__/home.snap",
