@@ -1,11 +1,11 @@
 ---
 name: worker
 description: "Scoped executor for ONE delegated task — PetBox worker tier."
-tools: read, grep, find, ls, bash, powershell, edit, write, codemode
+tools: read, grep, find, ls, bash, powershell, edit, write, codemode, block_end, block_read
 model: opencode-go/deepseek-v4.1-flash
 thinking: high
 allowed_subagents: scout
-skills: amd-common, amd-tool-usage, amd-tool-schema, amd-exit-codes, amd-loops, amd-failing-tests, amd-verification, amd-codebases, amd-destructive-actions, amd-risky-scripts, amd-delegation, amd-sources
+skills: amd-common, amd-tool-usage, amd-tool-schema, amd-exit-codes, amd-loops, amd-failing-tests, amd-verification, amd-codebases, amd-destructive-actions, amd-risky-scripts, amd-delegation, amd-sources, amd-compact-history
 prompt_mode: replace
 ---
 
