@@ -1809,17 +1809,23 @@ public static class TasksTools
 	[McpServerTool(Name = "tasks_observation_promote", Title = "Promote an observation to an obligation", UseStructuredContent = true, OutputSchemaType = typeof(ObservationPromotedResult))]
 	[Description("""
 		Promote a `seen` observation (the system `observations` board) into an obligation — a NEW
-		node on an EXPLICIT target board, "work" or "ideas" (no heuristic, no guessing: name the
-		board). The observation stays ADDRESSABLE, it is never deleted: it moves seen -> promoted,
-		and a typed `observation_obligation` edge (observation -> obligation) records the link —
-		readable from either side via relations_list on its NodeId.
+		node on an EXPLICIT, EXISTING target board you name (no heuristic, no guessing). There is NO
+		name allowlist: any user board the project has is a legal target, including the single
+		`classic`/`simple` board of a loose project (which has no `work` and no `ideas` board at all).
+		Refused: a board that does not exist (know it with tasks_board_list; never inferred), and a
+		SYSTEM board — promoting onto `observations` itself would make an observation its own
+		obligation. The observation stays ADDRESSABLE, it is never deleted: it moves seen ->
+		promoted, and a typed `observation_obligation` edge (observation -> obligation) records the
+		link — readable from either side via relations_list on its NodeId.
 
-		Promoting to "work" follows the SAME creation gates a plain tasks_upsert on that board would
-		(feature/bug need `links.task_spec`; chore doesn't) — this tool writes the obligation through
-		the ordinary path, it does not bypass link constraints or quick-add rules. `title`/`body`
-		default to the observation's own when omitted. `type` is REQUIRED for "work" (feature|bug|
-		chore — tasks_workflow lists the valid ones, there is no default); for "ideas" omit it to use
-		the kind's one type (`idea`) — an explicit wrong type is rejected the same as any other write.
+		The TARGET BOARD'S OWN WORKFLOW gates the write: promoting follows the SAME creation gates a
+		plain tasks_upsert on that board would (e.g. a `work` feature/bug needs `links.task_spec`; a
+		chore doesn't) — this tool writes the obligation through the ordinary path, it does not bypass
+		link constraints or quick-add rules. `title`/`body` default to the observation's own when
+		omitted. `type` follows that same workflow: omit it and the board's kind materializes its
+		default type (classic/simple -> `task`, ideas -> `idea`); a kind that genuinely requires an
+		explicit type (a `work` board) still refuses without one, and an explicit wrong type is
+		rejected the same as any other write. tasks_workflow lists the board's valid types when in doubt.
 
 		Two SEPARATE writes land — the obligation's board, then the observations board — not one
 		cross-board transaction (relations/nodes live in one project file, but ITasksService.
@@ -1837,8 +1843,8 @@ public static class TasksTools
 		IHttpContextAccessor http, FeatureFlags features, ITasksService tasks,
 		string projectKey,
 		[Description("The observation to promote: its slug key or 32-hex NodeId on the system `observations` board. Must currently be in status `seen` — an already promoted/fixed/declined observation is rejected.")] string observation,
-		[Description("Target board — EXPLICIT, not inferred: \"work\" or \"ideas\" (case-insensitive). Any other value is rejected.")] string targetBoard,
-		[Description("New obligation's type. REQUIRED for targetBoard \"work\" (feature|bug|chore — call tasks_workflow to confirm); omit for \"ideas\" to use its one type (`idea`).")] string? type = null,
+		[Description("Target board — an EXPLICIT existing board name on this project, never inferred. Any user board is legal (a loose `classic`/`simple` board included); a nonexistent board and a system board (`observations`) are refused.")] string targetBoard,
+		[Description("New obligation's type, passed straight through to that board's workflow. Omit it and the board's kind materializes its default type (classic/simple -> `task`, ideas -> `idea`); a kind that requires an explicit type (a `work` board: feature|bug|chore — call tasks_workflow to confirm) still refuses without one.")] string? type = null,
 		[Description("New obligation's slug key. Defaults to the observation's own key.")] string? key = null,
 		[Description("New obligation's title. Defaults to the observation's title.")] string? title = null,
 		[Description("New obligation's body. Defaults to the observation's body.")] string? body = null,
@@ -1850,8 +1856,24 @@ public static class TasksTools
 		ModuleMcp.AssertFeature(features, Feature.Tasks);
 
 		var board = (targetBoard ?? "").Trim().ToLowerInvariant();
-		if (board is not ("work" or "ideas"))
-			throw new ArgumentException($"targetBoard must be \"work\" or \"ideas\" (got '{targetBoard}') — an explicit choice, never inferred");
+		// NO name allowlist: ANY board the caller names EXPLICITLY is a legal target — a loose
+		// project (kind classic|simple|custom) has ONE board of that kind and no `work` and no
+		// `ideas` at all, so the old work|ideas list made the two-act promotion impossible there
+		// (no observation_obligation edge, no auto-close on terminal-ok). The "no heuristic, no
+		// guessing" posture stays: the caller still has to NAME the board. What is still refused
+		// here: a system board (an observation cannot be its own obligation) and a board the
+		// project does not have (AssertBoardKnownAsync); a CLOSED board is refused downstream by
+		// the service's own write guard, before any node exists.
+		//
+		// `type` is deliberately NOT validated here: ITasksService.UpsertAsync resolves the TARGET
+		// board's methodology runtime and materializes the kind's default type (classic/simple ->
+		// task), while a kind that requires an explicit type still refuses without one. A second
+		// MCP-side rule would only be able to disagree with the board's real workflow.
+		if (board.Length == 0)
+			throw new ArgumentException("targetBoard is required — name the existing board to promote onto; it is never inferred");
+		if (SystemBoards.IsSystem(board))
+			throw new ArgumentException(
+				$"targetBoard '{board}' is a SYSTEM board — an observation cannot be promoted onto it: the new obligation would land beside the observation on its own board, making an observation its own obligation. Name a user board instead");
 		await AssertBoardKnownAsync(tasks, projectKey, board, ct);
 
 		var obs = await tasks.GetNodeOnBoardAsync(projectKey, SystemBoards.Observations, observation, ct: ct);

@@ -132,9 +132,13 @@ task tools apply as-is: `tasks_search`, `tasks_node_get`, `tasks_upsert`, `tasks
   `recurrenceCount`/`lastSeenAt` instead, reported back as `deduped:[{requestedKey, existingKey,
   existingNodeId, recurrenceCount}]`. Only fires on a purely-creating batch (every node
   `version:0`, no deletes) — don't mix creates with edits in one call.
-- **Promotion — `tasks_observation_promote`:** turns a `seen` observation into a real `work` task
-  (`type` required: `feature|bug|chore`) or an idea (`targetBoard:"work"|"ideas"`, plus
-  `key`/`title`/`body`/`links`/`tags`/`sessionId`). Creates an `observation_obligation` relation
+- **Promotion — `tasks_observation_promote`:** turns a `seen` observation into a node on any
+  EXPLICIT, EXISTING board you name (`targetBoard` — no `work`/`ideas` allowlist, so a loose
+  project's single `classic`/`simple` board works; the system `observations` board and a
+  nonexistent board are refused), plus `key`/`title`/`body`/`links`/`tags`/`sessionId`. That
+  board's OWN workflow gates the write, and `type` follows it: omit it and the kind
+  materializes its default (classic/simple -> `task`, ideas -> `idea`), while a `work` board
+  still needs `feature|bug|chore`. Creates an `observation_obligation` relation
   (visible in `relations` from both sides) and moves the observation to `promoted` — it stays
   addressable, it does not disappear.
 - **Fix-pinning, automatic:** the linked obligation reaching a terminal-ok status flips the

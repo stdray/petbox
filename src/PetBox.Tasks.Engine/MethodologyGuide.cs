@@ -176,7 +176,7 @@ public static class MethodologyGuide
 		AppendStatusSlugs(md, block, StatusKind.TerminalCancel, "terminal-cancel (closes the node without delivery)");
 		AppendTransitions(md, block, strictMode: false);
 		md.AppendLine("- Deduplicated on create: a new observation is matched against every open, fixed and declined one first (normalized text, then semantic similarity); a hit grows that observation's recurrence count instead of creating a second node, and `deduped[]` in the write response names where the write went.");
-		md.AppendLine("- Promotion: `tasks_observation_promote` turns a `seen` observation into a real `work` or `ideas` node over an `observation_obligation` relation; when that obligation reaches a terminal-ok status the server moves the observation to `fixed`, and a later recurrence of the same problem reopens it to `seen`.");
+		md.AppendLine("- Promotion: `tasks_observation_promote` turns a `seen` observation into a real node on an EXPLICIT, EXISTING board you name (`targetBoard`, never inferred; no name allowlist — a loose `classic`/`simple` project's single board is a legal target) over an `observation_obligation` relation; the system `observations` board is refused, `type` follows the TARGET board's own workflow (classic/simple materialize `task`; a `work` board still needs `feature|bug|chore`), and when that obligation reaches a terminal-ok status the server moves the observation to `fixed`, with a later recurrence of the same problem reopening it to `seen`.");
 	}
 
 	static void AppendWorkflow(StringBuilder md, string kind, MethodologyWorkflowDef block, bool strictMode, List<MethodologyInvariant> invariants)
