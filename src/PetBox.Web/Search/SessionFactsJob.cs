@@ -496,16 +496,21 @@ public sealed class SessionFactsJob : IBackgroundIndexJob
 			return dedup.Hits.Count > 0;
 
 		var toCreate = dedup.RemainingNodes[0];
-		// `Reason` is threaded, not dropped: when the dedupe judge could not answer, the guard puts
-		// its visible mark (an allowlisted `dedupe not checked: judge unavailable (<token>)`) in this
-		// field, and UpsertAsync turns a non-empty Reason into the node's `artifact:reason` comment.
-		// Building this patch without it would leave an unjudged node indistinguishable on the board
-		// from one the judge cleared — the exact gap the mark exists to close.
+		// `Reason` is threaded, not dropped: a caller-supplied reason lands as the node's
+		// `artifact:reason` comment through the ordinary write path. (The guard itself no longer sets
+		// one — the judge that used to run on the write path is gone; the background sweep leaves the
+		// `dedupe not checked: judge unavailable (<token>)` mark when IT cannot get an answer.)
 		var patch = new NodePatch { Key = toCreate.Key!, Version = 0, Title = toCreate.Title, Body = toCreate.Body, Reason = toCreate.Reason };
 		var outcome = await _tasks.UpsertAsync(project, SystemBoards.Observations, [patch], sessionId: sessionId, ct: ct);
 		if (!outcome.Result.Applied) return false;
 		foreach (var added in outcome.Result.Added)
 			await _tasks.RecordObservationFirstSeenAsync(project, added.NodeId, ct);
+		// Owe the off-write dedupe sweep its check (work chore-dedupe-off-write) — the exact pass ran
+		// inside the guard above, the semantic leg + judge are this node's follow-up.
+		var exclude = dedup.Pending?.FirstOrDefault(p => string.Equals(p.Key, toCreate.Key, StringComparison.Ordinal))?.ExcludeNodeId;
+		await _tasks.EnqueueObservationDedupAsync(project, SystemBoards.Observations,
+			outcome.Result.Added.Select(a => new ObservationDedupPendingInput(a.Key, a.NodeId, a.Version, a.Status, exclude)).ToList(),
+			sessionId, ct);
 		return true;
 	}
 

@@ -252,6 +252,10 @@ public partial class Program
 		builder.Services.AddScoped<PetBox.Tasks.Data.IRelationStore, PetBox.Tasks.Data.RelationStore>();
 		builder.Services.AddScoped<PetBox.Tasks.Data.ITagStore, PetBox.Tasks.Data.TagStore>();
 		builder.Services.AddScoped<PetBox.Tasks.Data.IObservationSignalStore, PetBox.Tasks.Data.ObservationSignalStore>();
+		// The durable queue behind the observation dedupe guard's OFF-WRITE semantic leg (work
+		// chore-dedupe-off-write) — lives in the same tasks file as the nodes it points at, reached by
+		// Web only through the ITasksService doors, exactly like the signal store above.
+		builder.Services.AddScoped<PetBox.Tasks.Data.IObservationDedupQueueStore, PetBox.Tasks.Data.ObservationDedupQueueStore>();
 		// THE on-disk cache tier (work/cache-backend-decision). One SQLite file of its own — never
 		// core.db, never a module tier's — under data/cache/, which Backup deliberately skips: every
 		// row here is a derived value whose source IS in the backup set.

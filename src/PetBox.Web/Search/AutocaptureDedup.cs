@@ -69,6 +69,20 @@ internal static class AutocaptureDedup
 		return sb.ToString();
 	}
 
+	// The EXACT pass alone — normalized-text identity, no embedding, no LLM, no budget. It is split
+	// out of ProbeAsync because the observation write path uses THIS and only this (work
+	// chore-dedupe-off-write): calling the probe there would embed the candidate, and an embed call
+	// is an LLM call on a user-facing write. One implementation of the normalization, two entry
+	// points, so the two callers cannot drift on what "the same text" means.
+	internal static string? FindExactKey(string candidateText, IReadOnlyList<(string Key, string Text)> existing)
+	{
+		var norm = Normalize(candidateText);
+		if (norm.Length == 0) return null;
+		foreach (var e in existing)
+			if (Normalize(e.Text) == norm) return e.Key;
+		return null;
+	}
+
 	// Returns the key of an existing entry that duplicates `candidateText`, or null. The
 	// cheap normalized-equality pass runs first; the semantic pass runs only when it found
 	// nothing and an embedder is available. `cache` (per-pass) embeds the store once.
@@ -97,10 +111,7 @@ internal static class AutocaptureDedup
 	{
 		if (existing.Count == 0 || string.IsNullOrWhiteSpace(candidateText)) return DedupProbe.None;
 
-		var norm = Normalize(candidateText);
-		if (norm.Length > 0)
-			foreach (var e in existing)
-				if (Normalize(e.Text) == norm) return DedupProbe.Exact(e.Key);
+		if (FindExactKey(candidateText, existing) is { } exact) return DedupProbe.Exact(exact);
 
 		var texts = new List<string> { candidateText };
 		texts.AddRange(existing.Select(e => e.Text));

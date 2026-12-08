@@ -1668,6 +1668,9 @@ public static class TasksTools
 		// present (a hand-built accessor in a test that doesn't care about this feature) — the
 		// guard simply does not run then, same as any other board.
 		var obsDedup = http.HttpContext?.RequestServices.GetService<IObservationDedupService>();
+		// work chore-dedupe-off-write: the nodes the guard could NOT fold onto an existing observation
+		// by exact text are queued for the background sweep once they actually exist (an entry needs
+		// their NodeId + revision, which only the create can supply).
 		// unlinked-intake-twin's semantic branch (idea discipline-rules-warn-in-tool-response):
 		// same resolve-from-DI-scope posture as obsDedup above, for the same reason (a required
 		// parameter here would touch every existing direct-call test site for a check that only
@@ -1677,6 +1680,7 @@ public static class TasksTools
 			&& string.Equals(board, SystemBoards.Observations, StringComparison.OrdinalIgnoreCase)
 			&& nodes.All(n => n.Version == 0 && !n.Deleted);
 		IReadOnlyList<UpsertDedupedView>? dedupedView = null;
+		IReadOnlyList<ObservationDedupPendingNode> pendingDedup = [];
 		if (isObservationsCreateBatch)
 		{
 			// work observations-dedup-bypasses-type-validation: a node's `type` is judged HERE,
@@ -1706,6 +1710,7 @@ public static class TasksTools
 			var dedup = await obsDedup!.PreProcessCreatesAsync(projectKey, board, nodes, sessionId, ct);
 			if (dedup.Hits.Count > 0)
 				dedupedView = dedup.Hits.Select(h => new UpsertDedupedView(h.RequestedKey, h.ExistingKey, h.ExistingNodeId, h.RecurrenceCount)).ToList();
+			pendingDedup = dedup.Pending ?? [];
 			nodes = dedup.RemainingNodes;
 			if (nodes.Length == 0)
 			{
@@ -1745,10 +1750,20 @@ public static class TasksTools
 		}
 		// Seed the recurrence signal (RecurrenceCount 1) for every genuinely NEW observation
 		// node this call created — the counterpart of the dedup hits above, so a fresh
-		// observation and a recurring one both carry a signal row from birth.
+		// observation and a recurring one both carry a signal row from birth — and QUEUE that node
+		// for the off-write dedupe sweep (work chore-dedupe-off-write): the exact pass already ran,
+		// the semantic leg + judge are owed later, and the queue entry carries this node's revision
+		// so the sweep can tell whether anybody has touched it in the meantime.
 		if (isObservationsCreateBatch && outcome.Result.Applied)
+		{
 			foreach (var added in outcome.Result.Added)
 				await tasks.RecordObservationFirstSeenAsync(projectKey, added.NodeId, ct);
+			await tasks.EnqueueObservationDedupAsync(projectKey, board,
+				outcome.Result.Added
+					.Select(added => new ObservationDedupPendingInput(added.Key, added.NodeId, added.Version, added.Status,
+						pendingDedup.FirstOrDefault(p => string.Equals(p.Key, added.Key, StringComparison.Ordinal))?.ExcludeNodeId))
+					.ToList(), sessionId, ct);
+		}
 		// card size-warning-not-wired-to-write-verbs, mirroring MemoryTools.UpsertAsync point 4:
 		// only warn about size on a write that actually landed — a refused/conflicted call already
 		// has its own signal (conflicts[]).
