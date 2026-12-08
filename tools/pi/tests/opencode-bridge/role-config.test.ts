@@ -162,6 +162,35 @@ test("a writer role only writes when the caller allows it", () => {
 	assert.equal(effectOf(withSub, "worker", "subagent"), "allow");
 });
 
+test("subagent is the role's ceiling: the caller's flag cannot cancel a role that denies it", () => {
+	// The bug this pins: `allowSubagent` alone granted the action, and `allowed_subagents` — the
+	// key worker/oracle use to declare a roster — was parsed nowhere.
+	const reviewer = repoRole("reviewer");
+	assert.equal(reviewer.allowedSubagents.length, 0, "reviewer declares no subagents");
+	const reviewerAsked = asConfig(buildRoleConfig(reviewer, { catalog: CATALOG, model: "p/x", allowSubagent: true }));
+	assert.equal(effectOf(reviewerAsked, "reviewer", "subagent"), "deny", "a flag is consent, never a grant");
+
+	const worker = repoRole("worker");
+	assert.deepEqual(worker.allowedSubagents, ["scout"], "allowed_subagents is parsed, not dead");
+	const workerSilent = asConfig(buildRoleConfig(worker, { catalog: CATALOG, model: "p/x" }));
+	assert.equal(effectOf(workerSilent, "worker", "subagent"), "deny", "consent is still required");
+	const workerAsked = asConfig(buildRoleConfig(worker, { catalog: CATALOG, model: "p/x", allowSubagent: true }));
+	assert.equal(effectOf(workerAsked, "worker", "subagent"), "allow");
+	assert.equal(workerAsked.permission!.subagent, "allow", "the top-level backstop agrees");
+
+	// A `disallowed_tools: subagent` veto beats both the roster and the caller's flag.
+	const vetoed: RoleDefinition = { ...worker, disallowedTools: ["subagent"] };
+	const vetoedAsked = asConfig(buildRoleConfig(vetoed, { catalog: CATALOG, model: "p/x", allowSubagent: true }));
+	assert.equal(effectOf(vetoedAsked, "worker", "subagent"), "deny");
+
+	// `tools: subagent` is the other declaration form.
+	const byTool: RoleDefinition = { ...reviewer, tools: [...reviewer.tools, "subagent"] };
+	assert.equal(
+		effectOf(asConfig(buildRoleConfig(byTool, { catalog: CATALOG, model: "p/x", allowSubagent: true })), "reviewer", "subagent"),
+		"allow",
+	);
+});
+
 test("effort comes from the catalog, not a fixed table", () => {
 	assert.deepEqual([...PI_THINKING_LEVELS], ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
