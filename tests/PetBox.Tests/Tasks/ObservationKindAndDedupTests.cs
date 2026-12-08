@@ -1,4 +1,6 @@
+using System.Text.RegularExpressions;
 using LinqToDB;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using PetBox.Core.Data;
 using PetBox.Core.Models;
@@ -283,9 +285,10 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 	const string DifferentDefectBody = "Scheduler core logs show retry queue backlog growing, unrelated to timer drift — entirely different defect about queue depth alerts.";
 
 	static ObservationDedupService SemanticDedup(ITasksService tasks, double threshold = 0.75,
-		HashedBagOfWordsLlmClient? client = null, bool judgeEnabled = true) =>
+		HashedBagOfWordsLlmClient? client = null, bool judgeEnabled = true, DecisionLogCapture? logger = null) =>
 		new(tasks, client ?? new HashedBagOfWordsLlmClient(chat: "SAME obs-1"),
-			Options.Create(new ObservationDedupOptions { SemanticThreshold = threshold, JudgeEnabled = judgeEnabled }));
+			Options.Create(new ObservationDedupOptions { SemanticThreshold = threshold, JudgeEnabled = judgeEnabled }),
+			logger);
 
 	[Fact]
 	public async Task DedupService_SemanticLeg_ParaphraseOfTheSameFinding_Bumps()
@@ -746,9 +749,59 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 		comment.Body.Should().Be("dedupe not checked: judge unavailable (error)");
 	}
 
+	// (11) The judge's LATENCY, not only its verdict. `judge=timeout` in the log cannot say whether
+	// the 5s ceiling was too tight or generous — that question is answered by how long each attempt
+	// ACTUALLY took, so every decision the judge was considered for must carry `judgeMs`. A judge
+	// that answered is the case measured here; the timeout path shares the same Stopwatch, which is
+	// the point (a ceiling measured by "time until the success token fired" would report 0 on the
+	// one case the number is needed for).
+	[Fact]
+	public async Task DedupService_JudgeAsked_LogsTheAttemptsWallClock()
+	{
+		await _tasks.CreateBoardAsync(Proj, SystemBoards.Observations, SystemBoards.ObservationKind, "obs", null,
+			methodologyInstance: TaskBoardMeta.UtilityWorld);
+
+		var created = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch { Key = "obs-1", Version = 0, Title = OriginalTitle, Body = OriginalBody }]);
+		await _tasks.RecordObservationFirstSeenAsync(Proj, created.Result.Added.Should().ContainSingle().Subject.NodeId);
+
+		var log = new DecisionLogCapture();
+		var llm = new HashedBagOfWordsLlmClient(chat: "NONE");
+		await SemanticDedup(_tasks, client: llm, logger: log).PreProcessCreatesAsync(Proj, SystemBoards.Observations,
+			[new TaskNodeInput { Key = "obs-2", Version = 0, Title = ParaphraseTitle, Body = ParaphraseBody }]);
+
+		llm.ChatCalls.Should().Be(1, "the fixture must really reach the judge — otherwise nothing is measured");
+		var entry = log.Entries.Should().ContainSingle().Subject;
+		entry.Message.Should().Contain("judge=none", "the verdict the log already recorded is still there");
+		// A non-empty value, and specifically NOT the not-asked `(null)`: a judge that was asked and
+		// answered has a real duration, and the assertion is on the RENDERED line because that is what
+		// an operator reads.
+		var measured = Regex.Match(entry.Message, @"judgeMs=(\S+)");
+		measured.Success.Should().BeTrue($"the decision line must carry the measurement: {entry.Message}");
+		measured.Groups[1].Value.Should().MatchRegex("^[0-9]+$", "a judge that was asked reports integer milliseconds, never `(null)`");
+		// The same number is structured state too, so a log query can aggregate it rather than parse text.
+		entry.State.Should().Contain(p => p.Key == "JudgeMs" && p.Value is long);
+	}
+
 	const string TrustGateTitle = "Trust gate silently skipped for headless codex hooks";
 	const string TrustGateBody = "Headless codex runs skip the trust gate check, so the pre-commit hook never executes and the envelope ships unsigned; seen in the agent runner logs.";
 	const string TrustGateCandidate = TrustGateTitle + "\n\n" + TrustGateBody;
+
+	// What the service actually logged, captured through the constructor's own ILogger seam — the
+	// rendered line AND its structured state, so a test can assert what an operator would read and
+	// what a log query would aggregate without adding a second logging path to make it testable.
+	sealed class DecisionLogCapture : ILogger<ObservationDedupService>
+	{
+		public List<(string Message, IReadOnlyList<KeyValuePair<string, object?>> State)> Entries { get; } = [];
+
+		public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+		public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+		public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, EventId eventId, TState state,
+			Exception? exception, Func<TState, Exception?, string> formatter) =>
+			Entries.Add((formatter(state, exception),
+				state as IReadOnlyList<KeyValuePair<string, object?>> ?? []));
+	}
 
 	// Deterministic bag-of-words embedder (same shape as SessionFactsJobTests.EmbeddingChat):
 	// real cosine over hashed token overlap, so the merge/no-merge boundary in the tests above
