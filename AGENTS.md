@@ -85,8 +85,9 @@ is only a RANKING there, never a verdict, so a wordy unrelated finding cannot sw
 The memory-fact path is untouched: it still dedupes on score alone at 0.92 with no judge. Every
 decision — both halves — is logged with pass, best key and score, the candidate the merge actually
 landed on, threshold, judge verdict and its wall clock (`judgeMs`).
-The one new MCP tool, `tasks_observation_promote`, turns a `seen` observation into a real
-`work` or `ideas` node via an `observation_obligation` relation, without deleting the
+The one new MCP tool, `tasks_observation_promote`, turns a `seen` observation into a node on
+any EXISTING board the caller names explicitly — no `work`/`ideas` allowlist, system boards
+refused — via an `observation_obligation` relation, without deleting the
 observation. When the promoted obligation reaches a terminal-ok status the observation
 auto-flips to `fixed`; a later recurrence of the same problem reopens it to `seen` and flags
 the task that had fixed it. The session-facts extractor's judge has a fourth verdict,

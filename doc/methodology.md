@@ -211,10 +211,14 @@ still dedupes on score alone at 0.92 with no judge.
 This only fires on a purely-creating batch (every node at `version:0`, no deletes) — don't
 mix creates with edits in the same call.
 
-**Promotion has exactly two exits**, via the one new tool, `tasks_observation_promote`: a
-`seen` observation becomes a `work` task (`type` required: `feature|bug|chore`) or an
-`ideas` node — same two destinations Intake triage already uses, chosen explicitly
-(`targetBoard`), never inferred. Promotion creates an `observation_obligation` relation
+**Promotion onto any board the caller names**, via the one tool, `tasks_observation_promote`: a
+`seen` observation becomes a node on an EXPLICIT, EXISTING board (`targetBoard`) — never
+inferred, and no name allowlist, so a loose project whose only board is `classic`/`simple`
+promotes onto it rather than being unable to promote at all. Still refused: the system
+`observations` board itself (an observation cannot be its own obligation) and a board the
+project does not have. `type` follows the TARGET board's own workflow — classic/simple
+materializes `task`, ideas `idea`, while a `work` board still requires `feature|bug|chore`.
+Promotion creates an `observation_obligation` relation
 (visible in `relations` from both sides) and moves the observation to `promoted` — **the
 observation does not disappear**; it stays addressable, unlike an intake item that gets
 consumed by triage.

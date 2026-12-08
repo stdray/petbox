@@ -193,3 +193,8 @@ public sealed class ObservationPromoteBodyFixture : TasksMcpFixture
 {
 	public ObservationPromoteBodyFixture() : base("opbe", "ObservationPromoteBody") { }
 }
+
+public sealed class ObservationPromoteAnyBoardFixture : TasksMcpFixture
+{
+	public ObservationPromoteAnyBoardFixture() : base("opab", "ObservationPromoteAnyBoard") { }
+}

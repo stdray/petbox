@@ -71,8 +71,11 @@ the existing one and bumps its `recurrenceCount` instead of creating a duplicate
 `deduped` in the write response and as `observation.recurrenceCount`/`lastSeenAt` on search
 hits) — this only fires on a purely-creating batch (every node `version:0`, no deletes), so
 don't mix creates with edits in one call. `tasks_observation_promote` turns a `seen`
-observation into a real `work` (needs `type: feature|bug|chore`) or `ideas` node via an
-`observation_obligation` relation; the observation moves to `promoted` and stays addressable,
+observation into a node on any existing board you name (`targetBoard` — no `work`/`ideas`
+allowlist; a loose project's single `classic`/`simple` board works, system boards don't) via an
+`observation_obligation` relation; that board's own workflow gates the write and decides the
+`type` (omit it to take the kind's default — classic/simple -> `task`, ideas -> `idea`; a `work`
+board still needs `feature|bug|chore`). The observation moves to `promoted` and stays addressable,
 it does not disappear. When the linked task/idea reaches a terminal-ok status the observation
 auto-flips to `fixed`; a terminal-not-ok reopens it to `seen`. A fresh hit of the same problem
 after a fix reopens it to `seen` too, stamps `recurredAfterFixAt`, and flags
@@ -82,7 +85,7 @@ you don't need to do that manually for anything it would already catch.
 
 **Tools:**
 - `tasks_board_list / board_create / board_delete / search / node_get / upsert / delta / workflow`
-- `tasks_observation_promote` — promote a `seen` observation to `work`/`ideas` (see above)
+- `tasks_observation_promote` — promote a `seen` observation onto any existing board you name (see above)
 - `memory_store_list / store_create / store_delete / search / remember / get / upsert / delta`
 - `session_search / get / upsert / append / delete` (`search` without `q` = the session listing; with `q` = two-stage archive search whose hits carry message ordinals for `session_get`)
 - Logs: `log_query` (KQL), `log_create / list / delete`
