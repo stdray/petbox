@@ -68,6 +68,10 @@ public sealed partial class TasksService : ITasksService
 	// PetBox.Web (internal to that assembly) — this service only stores the pool the decision
 	// reads and the counter it bumps.
 	readonly IObservationSignalStore? _observationSignals;
+	// The durable queue behind the observation dedupe guard's OFF-WRITE semantic leg (work
+	// chore-dedupe-off-write) — same optional posture as _observationSignals above: null keeps every
+	// queue door a no-op, so the ~60 direct `new TasksService(...)` construction sites stay valid.
+	readonly IObservationDedupQueueStore? _observationDedupQueue;
 
 	// Dependency-free declarative invariants (immutable NodeId/type). Static — no state.
 	static readonly TaskNodeChangeValidator ChangeValidator = new();
@@ -83,7 +87,7 @@ public sealed partial class TasksService : ITasksService
 
 	public TasksService(ITaskBoardStore boards, IRelationStore relations, ITagStore tags, ICommentService comments, ILlmClient? llm = null,
 		ILogger<TasksService>? log = null, SearchPoolCache? poolCache = null, ISettingsResolver? settings = null,
-		IObservationSignalStore? observationSignals = null)
+		IObservationSignalStore? observationSignals = null, IObservationDedupQueueStore? observationDedupQueue = null)
 	{
 		_boards = boards;
 		_relations = relations;
@@ -94,6 +98,7 @@ public sealed partial class TasksService : ITasksService
 		_poolCache = poolCache ?? SearchPoolCache.Disabled;
 		_settings = settings;
 		_observationSignals = observationSignals;
+		_observationDedupQueue = observationDedupQueue;
 		_nodeRefs = new NodeRefResolver(boards);
 		_effects = new TaskTransitionEffects(boards, relations, tags, log);
 		// Per-board methodology resolution for effects that reach a node on ANOTHER board (the
@@ -466,7 +471,7 @@ public sealed partial class TasksService : ITasksService
 		// `currentlyFixed`), and one matching a `declined` observation still means "we said
 		// this before" even though nobody acted on it.
 		var view = await GetAsync(projectKey, board, includeClosed: true, includeBody: true, ct: ct);
-		return view.Nodes.Select(n => new ObservationDedupCandidate(n.Key, n.NodeId, n.Status, ObservationDedupText(n.Title, n.Body))).ToList();
+		return view.Nodes.Select(n => new ObservationDedupCandidate(n.Key, n.NodeId, n.Status, ObservationDedupText(n.Title, n.Body), n.Version)).ToList();
 	}
 
 	static string ObservationDedupText(string? title, string? body)
@@ -526,15 +531,140 @@ public sealed partial class TasksService : ITasksService
 
 		var prior = await _observationSignals.GetAsync(projectKey, nodeId, ct);
 		var count = await _observationSignals.RecordRecurrenceAsync(projectKey, nodeId, currentlyFixed: true, ct);
+		await ApplyRecurrenceAfterFixAsync(projectKey, nodeId, prior, ct);
+		return count;
+	}
 
+	// The "fixed, and it came back" EFFECT half of RecordObservationRecurrenceAsync, pulled out so
+	// the off-write domain merge (MergeObservationDedupAsync) fires exactly the same two writes
+	// when the node it folds onto is already `fixed` — a merged recurrence IS a recurrence, and two
+	// copies of this would drift. `prior` is the signal row read BEFORE the counter moved (it names
+	// the obligation through FixedByNodeId; neither count-write touches that column).
+	async Task ApplyRecurrenceAfterFixAsync(string projectKey, string nodeId, ObservationSignal? prior, CancellationToken ct)
+	{
 		var runtime = await GetRuntimeForBoardAsync(projectKey, SystemBoards.Observations, ct);
 		await _effects.SetActiveNodeStatusAsync(projectKey, nodeId, runtime,
 			(_, obsNode, _, _) => string.Equals(obsNode.Status, "fixed", StringComparison.OrdinalIgnoreCase) ? "seen" : null, ct);
 
 		if (prior?.FixedByNodeId is { Length: > 0 } fixedByNodeId)
 			await _effects.SetDecisionPendingAsync(projectKey, fixedByNodeId, ct);
+	}
 
-		return count;
+	// ---- observation dedupe queue (work chore-dedupe-off-write) ----
+	//
+	// The semantic leg + judge no longer run on the write path: a create that found no EXACT
+	// normalized-text twin is queued here and a background sweep (PetBox.Web's
+	// ObservationDedupSweepJob) decides later. These doors are the ONLY way Web touches the queue —
+	// same posture (and same reason) as the observation-signal doors above, and every one of them is
+	// a no-op-safe fallback when no IObservationDedupQueueStore was wired.
+
+	public async Task EnqueueObservationDedupAsync(string projectKey, string board, IReadOnlyList<ObservationDedupPendingInput> nodes,
+		string? sessionId = null, CancellationToken ct = default)
+	{
+		if (_observationDedupQueue is null || nodes.Count == 0) return;
+		await _observationDedupQueue.EnqueueAsync(projectKey, board, nodes, sessionId, DateTime.UtcNow, ct);
+	}
+
+	public async Task<IReadOnlyList<ObservationDedupPendingView>> ListObservationDedupPendingAsync(string projectKey, CancellationToken ct = default)
+	{
+		if (_observationDedupQueue is null) return [];
+		return (await _observationDedupQueue.ListAsync(projectKey, ct))
+			.Select(p => new ObservationDedupPendingView(p.NodeId, p.Board, p.NodeKey, p.EnqueuedVersion, p.EnqueuedStatus,
+				p.ExcludeNodeId, p.SessionId, p.Attempts, p.EnqueuedAt, p.NextAttemptAt))
+			.ToList();
+	}
+
+	public async Task ClearObservationDedupPendingAsync(string projectKey, string nodeId, CancellationToken ct = default)
+	{
+		if (_observationDedupQueue is null) return;
+		await _observationDedupQueue.ClearAsync(projectKey, nodeId, ct);
+	}
+
+	public async Task<int> RecordObservationDedupAttemptAsync(string projectKey, string nodeId, DateTime nextAttemptAt,
+		string? lastError = null, CancellationToken ct = default)
+	{
+		if (_observationDedupQueue is null) return 0;
+		var current = (await _observationDedupQueue.ListAsync(projectKey, ct))
+			.FirstOrDefault(p => string.Equals(p.NodeId, nodeId, StringComparison.Ordinal));
+		if (current is null) return 0;
+		var attempts = current.Attempts + 1;
+		await _observationDedupQueue.RecordAttemptAsync(projectKey, nodeId, attempts, nextAttemptAt, lastError, ct);
+		return attempts;
+	}
+
+	public async Task<bool> TryAcquireObservationDedupLeaseAsync(string projectKey, string owner, TimeSpan ttl, CancellationToken ct = default)
+	{
+		if (_observationDedupQueue is null) return false;
+		return await _observationDedupQueue.TryAcquireLeaseAsync(projectKey, owner, DateTime.UtcNow, ttl, ct);
+	}
+
+	public async Task ReleaseObservationDedupLeaseAsync(string projectKey, string owner, CancellationToken ct = default)
+	{
+		if (_observationDedupQueue is null) return;
+		await _observationDedupQueue.ReleaseLeaseAsync(projectKey, owner, ct);
+	}
+
+	// The domain MERGE behind the sweep's SAME verdict: the duplicate node is retired without
+	// losing what it recorded. Concretely: its sighting count and its session provenance move onto
+	// the canonical node (and the canonical reopens if it was `fixed` — the ordinary recurrence
+	// effect), and the duplicate is SOFT-deleted (a temporal close: no new revision, history kept)
+	// with one audit comment naming where it went. It is deliberately NOT a physical delete and NOT
+	// `declined`: neither is a merge, and both would lose the fact that this was a repeat sighting.
+	//
+	// ORDER MATTERS and is the race guard: the soft-delete runs FIRST and carries the enqueued
+	// version as its CAS baseline, so a node that anybody touched since enqueue loses the CAS and no
+	// counter is double-counted. Everything after it is idempotent-by-absence (the queue entry is
+	// cleared only after the whole merge returns), so a crash mid-merge leaves a pending row that
+	// the next sweep clears as `node-gone`, never a second fold.
+	public async Task<ObservationMergeView> MergeObservationDedupAsync(string projectKey, string board, string pendingNodeId,
+		long expectedVersion, string canonicalNodeId, string? sessionId = null, CancellationToken ct = default)
+	{
+		if (_observationSignals is null) return new(ObservationMergeResults.Unavailable);
+		if (string.Equals(pendingNodeId, canonicalNodeId, StringComparison.Ordinal)) return new(ObservationMergeResults.Unavailable);
+
+		TaskNode? pending, canonical;
+		// One connection for both rows: the pair has to be read at the same instant for the CAS
+		// below to mean anything.
+		using (var ctx = _boards.NewEnsuredConnection(projectKey))
+		{
+			pending = await ctx.TaskNodes.FirstOrDefaultAsync(n => n.ActiveTo == null && n.NodeId == pendingNodeId, ct);
+			canonical = await ctx.TaskNodes.FirstOrDefaultAsync(n => n.ActiveTo == null && n.NodeId == canonicalNodeId, ct);
+		}
+		if (pending is null) return new(ObservationMergeResults.NodeGone, canonical?.Key, canonical?.NodeId);
+		if (canonical is null) return new(ObservationMergeResults.CanonicalGone, null, canonicalNodeId);
+		if (pending.Version != expectedVersion) return new(ObservationMergeResults.NodeChanged, canonical.Key, canonical.NodeId);
+
+		// Provenance FIRST (it is additive and harmless if the CAS below then refuses): every session
+		// the duplicate was seen in, plus this sweep's own, joins the canonical's accumulating set.
+		List<string> pendSessions;
+		using (var ctx = _boards.NewEnsuredConnection(projectKey))
+		{
+			pendSessions = await ctx.TaskNodeOriginSessions
+				.Where(o => o.NodeId == pendingNodeId)
+				.Select(o => o.SessionId)
+				.Distinct()
+				.ToListAsync(ct);
+			foreach (var sid in pendSessions.Append(sessionId ?? ""))
+				await TaskUpsertAssociations.SetOriginSessionsAsync(ctx, board, sid, [canonicalNodeId], ct);
+		}
+
+		var deleted = await UpsertAsync(projectKey, board,
+			[new NodePatch { Key = pending.Key, Version = expectedVersion, Deleted = true }], sessionId: sessionId, ct: ct);
+		if (!deleted.Result.Applied || deleted.Result.Conflicts.Count > 0)
+			return new(ObservationMergeResults.NodeChanged, canonical.Key, canonical.NodeId);
+
+		var currentlyFixed = string.Equals(canonical.Status, "fixed", StringComparison.OrdinalIgnoreCase);
+		var priorSignal = currentlyFixed ? await _observationSignals.GetAsync(projectKey, canonicalNodeId, ct) : null;
+		var count = await _observationSignals.MergeRecurrenceAsync(projectKey, canonicalNodeId, pendingNodeId, currentlyFixed, ct);
+		if (currentlyFixed)
+			await ApplyRecurrenceAfterFixAsync(projectKey, canonicalNodeId, priorSignal, ct);
+
+		// The audit trail lives on the node that MOVED, not on the canonical: whoever opens the
+		// duplicate's URL learns in one line where its history went.
+		await _comments.AddAsync(projectKey, board, pendingNodeId, parentId: null, author: "system",
+			body: $"merged into {canonical.Key}", tags: ["artifact:merge"], ct);
+
+		return new(ObservationMergeResults.Merged, canonical.Key, canonical.NodeId, count);
 	}
 
 	public async Task<BoardWorkflowView> GetBoardWorkflowAsync(string projectKey, string board, CancellationToken ct = default)

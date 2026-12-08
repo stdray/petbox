@@ -71,6 +71,35 @@ public interface ITasksService : ISearchService<TaskSearchHit, TaskNodeFilter, T
 	// incomplete by design (see spec body): null/empty records nothing and never errors.
 	Task<long> RecordObservationRecurrenceAsync(string projectKey, string nodeId, bool currentlyFixed, string? sessionId = null, CancellationToken ct = default);
 
+	// --- observation dedupe queue + off-write merge (work chore-dedupe-off-write) ---
+	// The semantic leg and its judge are no longer on the write path: a create with no EXACT
+	// normalized-text twin is queued (Enqueue) and a background sweep decides later. Every door
+	// below is a no-op-safe fallback (empty/false/0) when no IObservationDedupQueueStore was wired,
+	// the same posture as the observation-signal doors above.
+
+	// Queue created nodes against the revision they landed on — `Version`/`Status` are the CAS
+	// baseline and the "has anybody touched it since?" test the sweep later applies.
+	Task EnqueueObservationDedupAsync(string projectKey, string board, IReadOnlyList<ObservationDedupPendingInput> nodes, string? sessionId = null, CancellationToken ct = default);
+	// EVERY queued row for the project (the table is bounded by writes since the last sweep); the
+	// sweep filters due-ness + orders oldest-first itself, so the schedule stays one readable place.
+	Task<IReadOnlyList<ObservationDedupPendingView>> ListObservationDedupPendingAsync(string projectKey, CancellationToken ct = default);
+	// The queue entry is done with — NONE, merged, skipped, or given up on. Clearing is what makes a
+	// decision FINAL, so it happens last, after whatever the decision caused.
+	Task ClearObservationDedupPendingAsync(string projectKey, string nodeId, CancellationToken ct = default);
+	// A judge attempt that could not answer: count it and stamp when the next one may run. Returns
+	// the NEW attempt count (0 when the node is not queued), so the caller can tell the last
+	// attempt from the ones before it.
+	Task<int> RecordObservationDedupAttemptAsync(string projectKey, string nodeId, DateTime nextAttemptAt, string? lastError = null, CancellationToken ct = default);
+	// The per-project sweep lease: TRUE only for the one caller that won it. Expires on its own, so
+	// a sweep that dies mid-pass cannot block the next one forever.
+	Task<bool> TryAcquireObservationDedupLeaseAsync(string projectKey, string owner, TimeSpan ttl, CancellationToken ct = default);
+	Task ReleaseObservationDedupLeaseAsync(string projectKey, string owner, CancellationToken ct = default);
+	// The domain MERGE behind the sweep's SAME verdict (see the implementation for what moves):
+	// recurrence + session provenance onto `canonicalNodeId`, then a SOFT delete of the pending
+	// node with a `merged into <key>` audit comment. `expectedVersion` is the CAS baseline — a node
+	// edited since enqueue is answered `node-changed` and left alone.
+	Task<ObservationMergeView> MergeObservationDedupAsync(string projectKey, string board, string pendingNodeId, long expectedVersion, string canonicalNodeId, string? sessionId = null, CancellationToken ct = default);
+
 	// --- methodology quartet (intake+ideas+spec+work as a per-project singleton unit) ---
 
 	// Provision a methodology preset's board(s) if missing and (quartet only) auto-wire
