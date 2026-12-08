@@ -276,6 +276,109 @@ export interface PermissionRule {
 }
 
 /**
+ * The name the bridge writes for the PetBox server in `mcp.servers`.
+ *
+ * It is also the prefix of every permission ACTION the server's tools become, so the config key
+ * and the ruleset cannot drift apart.
+ */
+export const PETBOX_MCP_SERVER_NAME = "petbox";
+
+/**
+ * The one rule that grants the PetBox server's whole tool surface: `petbox_*`.
+ *
+ * MEASURED LIVE (opencode 2.4.2, `live-mcp.test.ts`): the ACTION position of a rule is glob
+ * matched exactly like the resource — a rule `{action: "petbox_*", resource: "*", effect:
+ * "allow"}` makes the tool `petbox_whoami` reachable and callable, with the catch-all `*` deny
+ * still first in the ruleset. So one rule covers the server without widening to an action `*`,
+ * which would hand the child everything opencode can express. Verified, not assumed: the
+ * explicit-enumeration fallback was not needed.
+ */
+export const PETBOX_MCP_ACTION = `${PETBOX_MCP_SERVER_NAME}_*`;
+
+/** A role's `disallowed_tools` read as a veto over the PetBox MCP space. */
+export interface McpVeto {
+	/** True when the role vetoes the whole server, so no grant is emitted at all. */
+	space: boolean;
+	/** Individual tools the role vetoes, by their bare MCP name (`whoami`). */
+	tools: string[];
+}
+
+/** The spellings a role can use to veto the server as a whole. */
+const MCP_SPACE_VETOES: ReadonlySet<string> = new Set([
+	PETBOX_MCP_SERVER_NAME,
+	PETBOX_MCP_ACTION,
+	`mcp__${PETBOX_MCP_SERVER_NAME}`,
+	`mcp__${PETBOX_MCP_SERVER_NAME}__*`,
+]);
+
+/**
+ * Read `disallowed_tools` as a veto over the PetBox MCP grant — the role stays the ceiling.
+ *
+ * Two granularities, because a role file can only name what pi itself could name:
+ * - the whole server (`petbox`, `petbox_*`, `mcp__petbox`, `mcp__petbox__*`) — no grant at all;
+ * - one tool (`mcp__petbox__whoami`, `petbox_whoami`) — the grant is emitted, then that tool's
+ *   action is denied AFTER it, so the later rule wins (measured ordering: last match wins).
+ */
+export function petboxMcpVeto(role: RoleDefinition): McpVeto {
+	const veto: McpVeto = { space: false, tools: [] };
+	for (const raw of role.disallowedTools) {
+		const tool = raw.trim().toLowerCase();
+		if (!tool) continue;
+		if (MCP_SPACE_VETOES.has(tool)) {
+			veto.space = true;
+			continue;
+		}
+		const bare = tool.startsWith(`mcp__${PETBOX_MCP_SERVER_NAME}__`)
+			? tool.slice(`mcp__${PETBOX_MCP_SERVER_NAME}__`.length)
+			: tool.startsWith(`${PETBOX_MCP_SERVER_NAME}_`)
+				? tool.slice(PETBOX_MCP_SERVER_NAME.length + 1)
+				: undefined;
+		if (bare) veto.tools.push(bare);
+	}
+	return veto;
+}
+
+/** One `.mcp.json` header value after translation, and the variables it needs. */
+export interface HeaderExpansion {
+	/** The value to write into the child config — opencode `{env:VAR}` references, never a secret. */
+	value: string;
+	/** Names of the referenced variables this process does not define, in order of appearance. */
+	missing: string[];
+}
+
+/** `${VAR}` as `.mcp.json` spells an environment reference. */
+const MCP_ENV_PLACEHOLDER = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+/** opencode's own reference syntax — the one it substitutes (`ConfigVariable.substitute`). */
+const OPENCODE_ENV_REFERENCE = /\{env:[^}]+\}/;
+
+/**
+ * Translate a `.mcp.json` header value into the form the CHILD can expand.
+ *
+ * THE DEFECT THIS FIXES (measured): opencode does not expand `${VAR}` in MCP config values — a
+ * child sent `X-Api-Key: ${PETBOX_API_KEY}` verbatim and the server answered 401. It DOES expand
+ * `{env:VAR}` (`ConfigVariable.substitute` replaces `\{env:([^}]+)\}` with the child's own
+ * environment value, `""` when unset). So the bridge rewrites the reference and never reads or
+ * writes the secret: it stays in the environment, where the child can reach it and a config file
+ * on disk cannot leak it.
+ *
+ * Nothing is embedded, because nothing needs to be: every `${VAR}` becomes a reference. A value
+ * that carries no placeholder is passed through untouched.
+ */
+export function expandHeaderValue(
+	value: string,
+	env: Record<string, string | undefined> = process.env,
+): HeaderExpansion {
+	const missing: string[] = [];
+	if (OPENCODE_ENV_REFERENCE.test(value)) return { value, missing };
+	const translated = value.replace(MCP_ENV_PLACEHOLDER, (_match, name: string) => {
+		const defined = env[name];
+		if (defined === undefined || defined === "") missing.push(name);
+		return `{env:${name}}`;
+	});
+	return { value: translated, missing: [...new Set(missing)] };
+}
+
+/**
  * WHAT AN OPENCODE CHILD CAN EXPRESS — the single source of truth for tool parity.
  *
  * Keys are pi tool names as role files spell them; values name the opencode permission ACTION
@@ -447,6 +550,19 @@ export function rulesForRole(role: RoleDefinition, options: RoleConfigOptions): 
 		deny("websearch");
 		deny("webfetch");
 	}
+
+	// The PetBox MCP surface — ONLY when the caller asked for it (`mcp: true`). The action is
+	// `<server>_<tool>` and the action position is glob matched (see PETBOX_MCP_ACTION), so this
+	// one rule grants the server and nothing else; it is appended after the catch-all deny like
+	// every other allow, and the role's `disallowed_tools` still vetoes it.
+	if (options.mcpServer) {
+		const veto = petboxMcpVeto(role);
+		if (!veto.space) {
+			allow(PETBOX_MCP_ACTION);
+			// After the grant, so the role's veto wins: measured ordering is last-match-wins.
+			for (const tool of veto.tools) deny(`${PETBOX_MCP_SERVER_NAME}_${tool}`);
+		}
+	}
 	return rules;
 }
 
@@ -557,9 +673,15 @@ export function planRoleRun(role: RoleDefinition, options: RoleRunOptions = {}):
  * still read `ALPHA-42` and still refused a write), while `agents.<name>.permissions` is the
  * ruleset array. Key order is preserved, so the catch-all deny stays first.
  */
-export function permissionBackstop(rules: PermissionRule[]): Record<string, "allow" | "deny"> {
+export function permissionBackstop(
+	rules: PermissionRule[],
+	omit: readonly string[] = [],
+): Record<string, "allow" | "deny"> {
 	const backstop: Record<string, "allow" | "deny"> = {};
-	for (const rule of rules) backstop[rule.action] = rule.effect;
+	for (const rule of rules) {
+		if (omit.includes(rule.action)) continue;
+		backstop[rule.action] = rule.effect;
+	}
 	return backstop;
 }
 
@@ -689,8 +811,11 @@ export function buildRoleConfig(role: RoleDefinition, options: RoleConfigOptions
 		model: variant ? `${options.model}#${variant.id}` : options.model,
 		// Backstop for the one thing the per-agent ruleset cannot cover: if `--agent <role>` is
 		// ever missing from the argv, the child falls back to opencode's default `build` agent,
-		// which is allow-all. This top-level deny-all is what keeps that fallback read-only.
-		permission: permissionBackstop(permissions),
+		// which is allow-all. This top-level deny-all is what keeps that fallback read-only — which
+		// is why the MCP grant is deliberately NOT mirrored into it: in that fallback the board
+		// tools must stay behind the deny-all, not ride the caller's consent into an agent whose
+		// identity the role was never consulted for.
+		permission: permissionBackstop(permissions, [PETBOX_MCP_ACTION]),
 		instructions: [],
 		agents: {
 			[role.name]: {
@@ -720,12 +845,44 @@ export function buildRoleConfig(role: RoleDefinition, options: RoleConfigOptions
 	if (options.mcpServer) {
 		const server: Record<string, unknown> = { type: "remote", url: options.mcpServer.url };
 		if (options.mcpServer.headers && Object.keys(options.mcpServer.headers).length > 0) {
-			server.headers = options.mcpServer.headers;
+			server.headers = expandMcpHeaders(options.mcpServer.headers);
 		}
-		config.mcp = { servers: { petbox: server } };
+		config.mcp = { servers: { [PETBOX_MCP_SERVER_NAME]: server } };
 	}
 
 	return config;
+}
+
+/**
+ * Every header of the copied server, translated to opencode's `{env:VAR}` form.
+ *
+ * A variable the environment does not define is a WARNING, never a failure and never a value:
+ * opencode substitutes `{env:VAR}` with an empty string, so the child authenticates with nothing
+ * and the server answers 401 — the caller needs to know which variable to set, and nothing here
+ * may print a secret. A `${...}` this cannot translate (an expression, not a variable name) is
+ * named by header only, since opencode would otherwise send it literally.
+ */
+export function expandMcpHeaders(headers: Record<string, string>): Record<string, string> {
+	const expanded: Record<string, string> = {};
+	for (const [name, raw] of Object.entries(headers)) {
+		const { value, missing } = expandHeaderValue(raw);
+		expanded[name] = value;
+		for (const variable of missing) {
+			console.warn(
+				`opencode_delegate: mcp: true — header ${name} of ${PETBOX_MCP_SERVER_NAME} references ${variable}, ` +
+					`which is not set in this environment. opencode expands {env:${variable}} to an empty string, so ` +
+					`the server will answer 401. Set ${variable} and retry (its value is never written to the child config).`,
+			);
+		}
+		if (value.includes("${")) {
+			console.warn(
+				`opencode_delegate: mcp: true — header ${name} of ${PETBOX_MCP_SERVER_NAME} still contains a ` +
+					"`${`-expression after translation, which opencode does not expand: it will be sent literally and " +
+					"the server will answer 401. Write a plain ${VARIABLE} reference in .mcp.json instead.",
+			);
+		}
+	}
+	return expanded;
 }
 
 /**
@@ -733,7 +890,8 @@ export function buildRoleConfig(role: RoleDefinition, options: RoleConfigOptions
  *
  * Only a caller that asks for it (`mcp: true`) gets this; the default stays disconnected so
  * a delegated child cannot touch the live task boards. The headers usually carry a token and
- * are never logged.
+ * are never logged. They are returned as `.mcp.json` spells them (`${VAR}`); the translation to
+ * the form the child expands happens in `buildRoleConfig`, at the point of writing the config.
  */
 export function loadPetboxMcpServer(cwd: string): { url: string; headers?: Record<string, string> } {
 	const configPath = path.join(cwd, ".mcp.json");

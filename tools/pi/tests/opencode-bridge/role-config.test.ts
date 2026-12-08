@@ -27,10 +27,13 @@ import {
 	assertRoleOnlyFlags,
 	buildRoleConfig,
 	clampLegEfforts,
+	expandHeaderValue,
 	loadPetboxMcpServer,
 	loadRole,
 	parseRoleFile,
 	permissionBackstop,
+	PETBOX_MCP_ACTION,
+	petboxMcpVeto,
 	planRoleRun,
 	resolveRoleModel,
 	roleDirectories,
@@ -332,6 +335,91 @@ test("mcp: true without a .mcp.json fails with the path it wanted", () => {
 	const server = loadPetboxMcpServer(empty);
 	assert.equal(server.url, "https://petbox.invalid/mcp");
 	assert.deepEqual(server.headers, { A: "b" });
+});
+
+test("a `.mcp.json` `${VAR}` header becomes opencode's `{env:VAR}` reference", () => {
+	// Measured live: opencode does NOT expand `${VAR}` (the child sent the placeholder verbatim and
+	// the server answered 401) but DOES expand `{env:VAR}`. So the bridge rewrites the reference and
+	// never touches the value: the secret stays in the environment, not in a file on disk.
+	assert.deepEqual(expandHeaderValue("${PETBOX_API_KEY}", { PETBOX_API_KEY: "secret-value" }), {
+		value: "{env:PETBOX_API_KEY}",
+		missing: [],
+	});
+	assert.deepEqual(expandHeaderValue("Bearer ${TOKEN}", { TOKEN: "t" }), { value: "Bearer {env:TOKEN}", missing: [] });
+	assert.deepEqual(expandHeaderValue("plain-value", {}), { value: "plain-value", missing: [] });
+	assert.deepEqual(expandHeaderValue("{env:ALREADY}", {}), { value: "{env:ALREADY}", missing: [] });
+
+	// An unset variable is a WARNING that names it, not a crash and not a value.
+	const missing = expandHeaderValue("${NOT_SET_HERE}", {});
+	assert.equal(missing.value, "{env:NOT_SET_HERE}", "the reference is still written — opencode expands it to empty");
+	assert.deepEqual(missing.missing, ["NOT_SET_HERE"]);
+	assert.deepEqual(expandHeaderValue("${EMPTY_ONE}", { EMPTY_ONE: "" }).missing, ["EMPTY_ONE"], "an empty value is as unusable as none");
+
+	const warnings: string[] = [];
+	const originalWarn = console.warn;
+	console.warn = (line: string) => void warnings.push(String(line));
+	try {
+		const scout = repoRole("scout");
+		const config = asConfig(
+			buildRoleConfig(scout, {
+				catalog: CATALOG,
+				model: "opencode/hy4-flash-free",
+				mcpServer: { url: "https://petbox.invalid/mcp", headers: { "X-Api-Key": "${definitely_unset_var}" } },
+			}),
+		);
+		assert.equal(config.mcp?.servers.petbox.headers?.["X-Api-Key"], "{env:definitely_unset_var}");
+	} finally {
+		console.warn = originalWarn;
+	}
+	assert.equal(warnings.length, 1, `exactly one warning, not one per run: ${JSON.stringify(warnings)}`);
+	assert.match(warnings[0], /definitely_unset_var/, "the warning names the VARIABLE");
+	assert.match(warnings[0], /401/, "and what the caller will observe");
+});
+
+test("mcp: true grants the petbox action space and nothing else", () => {
+	const scout = repoRole("scout");
+	const options = { catalog: CATALOG, model: "opencode/hy4-flash-free" };
+	const without = asConfig(buildRoleConfig(scout, options));
+	assert.equal(without.agents.scout.permissions.some((rule) => rule.action === PETBOX_MCP_ACTION), false, "no flag, no grant");
+
+	const withMcp = asConfig(buildRoleConfig(scout, { ...options, mcpServer: { url: "https://petbox.invalid/mcp" } }));
+	// MEASURED live: the action position is glob matched, so `petbox_*` exposes `petbox_whoami`.
+	assert.equal(effectOf(withMcp, "scout", PETBOX_MCP_ACTION), "allow");
+	assert.equal(withMcp.agents.scout.permissions[0].action, "*", "the catch-all deny stays first");
+	assert.equal(withMcp.agents.scout.permissions[0].effect, "deny");
+	assert.equal(
+		withMcp.agents.scout.permissions.some((rule) => rule.action === "*" && rule.effect === "allow"),
+		false,
+		"the grant never widens to an allow-all action",
+	);
+	// The top-level backstop does NOT mirror it: without `--agent` the child must not inherit boards.
+	assert.equal(withMcp.permission?.[PETBOX_MCP_ACTION], undefined, "the MCP grant stays out of the --agent fallback backstop");
+	assert.equal(withMcp.permission?.["*"], "deny");
+});
+
+test("a role's disallowed_tools still vetoes the petbox grant", () => {
+	const scout = repoRole("scout");
+	const options = { catalog: CATALOG, model: "opencode/hy4-flash-free", mcpServer: { url: "https://petbox.invalid/mcp" } };
+
+	// Space-level veto: no grant at all, whatever the caller asked for.
+	for (const tool of ["petbox", "petbox_*", "mcp__petbox", "mcp__petbox__*"]) {
+		const vetoed = asConfig(buildRoleConfig({ ...scout, disallowedTools: [tool] }, options));
+		assert.equal(vetoed.agents.scout.permissions.some((rule) => rule.action === PETBOX_MCP_ACTION), false, `${tool} must veto the whole grant`);
+	}
+
+	// Per-tool veto: the grant is emitted, then the named tool is denied AFTER it (last match wins).
+	const perTool = asConfig(buildRoleConfig({ ...scout, disallowedTools: ["mcp__petbox__tasks_upsert"] }, options));
+	assert.equal(effectOf(perTool, "scout", PETBOX_MCP_ACTION), "allow", "the rest of the server is still granted");
+	const a = asConfig(buildRoleConfig({ ...scout, disallowedTools: ["mcp__petbox__tasks_search"] }, options));
+	assert.equal(effectOf(a, "scout", "petbox_tasks_search"), "deny");
+	const order = a.agents.scout.permissions;
+	assert.ok(
+		order.findIndex((rule) => rule.action === "petbox_tasks_search") > order.findIndex((rule) => rule.action === PETBOX_MCP_ACTION),
+		"the veto must come AFTER the grant",
+	);
+	// The pi spelling without the mcp__ prefix maps the same way.
+	assert.equal(effectOf(asConfig(buildRoleConfig({ ...scout, disallowedTools: ["petbox_tasks_upsert"] }, options)), "scout", "petbox_tasks_upsert"), "deny");
+	assert.deepEqual(petboxMcpVeto({ ...scout, disallowedTools: ["read", "mcp__petbox__whoami"] }), { space: false, tools: ["whoami"] });
 });
 
 test("rulesForRole is a pure function of role + options", () => {

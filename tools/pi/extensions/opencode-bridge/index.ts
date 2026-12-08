@@ -211,8 +211,19 @@ export default function opencodeBridge(pi: ExtensionAPI): void {
 				Type.Boolean({
 					description:
 						"DANGEROUS: connect the child to the production PetBox MCP server from the project's .mcp.json " +
-						"(read/write access to live boards). Off by default — the child gets no MCP servers. " +
-						"Only valid together with `role`; passing it without a role is an error.",
+						"AND grant it that server's whole tool space (every board tool, reads and writes). Off by " +
+						"default — the child gets no MCP servers. Only valid together with `role`; passing it without " +
+						"a role is an error.\n" +
+						"What the child actually gets (measured live): the server's tools appear as `petbox_<tool>` " +
+						"(e.g. `petbox_whoami`, `petbox_tasks_search`) and are callable; the grant is the `petbox_*` " +
+						"permission actions only, so no other MCP server or unrelated capability is widened, and the " +
+						"role's `disallowed_tools` still vetoes (a `mcp__petbox__<tool>` entry removes that tool, " +
+						"`mcp__petbox__*` the whole grant).\n" +
+						"Headers: `${VAR}` in .mcp.json is translated to opencode's `{env:VAR}`, which the child expands " +
+						"from its own environment — the secret is never embedded in the child config on disk. If a " +
+						"referenced variable is unset you get a warning naming it (never the value) and the server " +
+						"answers 401: the child is connected but unauthenticated, which is the one case this flag " +
+						"cannot fix for you.",
 				}),
 			),
 		}),
