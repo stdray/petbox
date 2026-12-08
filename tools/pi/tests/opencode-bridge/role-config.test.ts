@@ -563,8 +563,26 @@ test("variant without a role is rejected instead of dying as a provider.no-route
 	);
 	// The role path has its own guard ("pass thinking, not variant"); this one stays out of it.
 	assert.doesNotThrow(() => assertRoleOnlyFlags(scout.name, { variant: "high" }));
-	// An empty string was never a suffix, so it is not misuse.
-	assert.doesNotThrow(() => assertRoleOnlyFlags(undefined, { variant: "" }));
+});
+
+test("an empty-string variant is rejected like any other — the schema says Always rejected", () => {
+	// The defect this pins: `variant: ""` was dropped by a `trim() !== ""` guard, so the ONE
+	// spelling the schema promises to reject always got through, and the caller was left to
+	// believe a variant had been honoured.
+	assert.throws(
+		() => assertRoleOnlyFlags(undefined, { variant: "" }),
+		(err: Error) => {
+			assert.match(err.message, /`variant: ""` needs a role that declares it/, "the same error, naming the value it got");
+			assert.match(err.message, /provider\.no-route/);
+			assert.match(err.message, /Pass `role`/);
+			return true;
+		},
+	);
+	// Whitespace is not an exemption either.
+	assert.throws(() => assertRoleOnlyFlags(undefined, { variant: "   " }), /needs a role that declares it/);
+	// Absent is absent: a caller that never passed the parameter is unaffected.
+	assert.doesNotThrow(() => assertRoleOnlyFlags(undefined, { variant: undefined }));
+	assert.doesNotThrow(() => assertRoleOnlyFlags(undefined, {}));
 });
 
 test("a #variant is appended only for one the child config declares — the roleless delegate leg", () => {

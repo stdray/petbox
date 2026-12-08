@@ -755,13 +755,17 @@ export function assertAgentParameters(
  * no-role config declares none, so appending the suffix there dies inside the provider's model
  * resolution with `provider.no-route`, naming the PROVIDER instead of the parameter that was
  * wrong. Rejected here, where the parameter and its fix can be named.
+ *
+ * An EMPTY STRING is rejected too. It used to pass through as "nothing to append", but the
+ * schema says `variant` is always rejected, and a parameter that is silently dropped for one
+ * spelling and refused for the next is exactly the guessing this guard exists to stop.
  */
 export function assertRoleOnlyFlags(
 	roleName: string | undefined,
 	flags: { mcp?: boolean; allowSubagent?: boolean; variant?: string },
 ): void {
 	if (roleName !== undefined) return;
-	if (flags.variant !== undefined && flags.variant.trim() !== "") {
+	if (flags.variant !== undefined) {
 		throw new Error(
 			`opencode_delegate: \`variant: ${JSON.stringify(flags.variant)}\` needs a role that declares it. ` +
 				"A `#variant` suffix is only selectable when the child config declares " +

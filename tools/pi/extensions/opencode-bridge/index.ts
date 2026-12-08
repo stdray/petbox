@@ -258,7 +258,10 @@ export default function opencodeBridge(pi: ExtensionAPI): void {
 			let config: Record<string, unknown>;
 
 			if (params.role) {
-				if (params.variant) {
+				// `!== undefined`, not truthiness: an empty string is still a `variant` argument the
+				// schema says is always rejected, and silently accepting that one spelling would make
+				// the refusal depend on how the caller spelled "no variant".
+				if (params.variant !== undefined) {
 					throw new Error(
 						"opencode_delegate: pass `thinking`, not `variant`, with a role — the variant is derived " +
 							"from the role's thinking level so the config and the argv cannot disagree.",
