@@ -10,6 +10,7 @@ using PetBox.Tasks.Services;
 using PetBox.Tasks.Workflow;
 using PetBox.Tests.Sessions;
 using PetBox.Web.Mcp.Contract;
+using PetBox.Web.Search;
 using PetBox.Web.Tasks;
 
 namespace PetBox.Tests.Tasks;
@@ -279,8 +280,9 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 	const string DifferentDefectTitle = "Retry queue backlog growing on the core scheduler";
 	const string DifferentDefectBody = "Scheduler core logs show retry queue backlog growing, unrelated to timer drift — entirely different defect about queue depth alerts.";
 
-	static ObservationDedupService SemanticDedup(ITasksService tasks, double threshold = 0.75) =>
-		new(tasks, new HashedBagOfWordsLlmClient(), Options.Create(new ObservationDedupOptions { SemanticThreshold = threshold }));
+	static ObservationDedupService SemanticDedup(ITasksService tasks, double threshold = 0.75,
+		HashedBagOfWordsLlmClient? client = null) =>
+		new(tasks, client ?? new HashedBagOfWordsLlmClient(chat: "SAME obs-1"), Options.Create(new ObservationDedupOptions { SemanticThreshold = threshold }));
 
 	[Fact]
 	public async Task DedupService_SemanticLeg_ParaphraseOfTheSameFinding_Bumps()
@@ -461,18 +463,201 @@ public sealed class ObservationKindAndDedupTests : IDisposable
 		outcome.RemainingNodes.Should().BeEmpty();
 	}
 
+	// work observation-dedup-judges-the-score. The six cases below are the whole rule: a cosine
+	// score above ObservationDedupOptions.SemanticThreshold only RANKS candidates — an LLM judge
+	// decides which (if any) is THE SAME problem — while the memory-fact path keeps its
+	// dedupe-on-score semantics untouched. The regression this exists for is measured: on
+	// 2026-12-08 an UNRELATED tooling finding scored 0.8511 against a different finding and was
+	// silently folded onto it (recurrence bumped, its own body discarded, nothing logged).
+	//
+	// Fixtures whose cosine is quoted below are properties of HashedBagOfWords' hashing, not of
+	// anything scripted: (Original, Paraphrase) = 0.878, (Original, DifferentDefect) = 0.286.
+
+	// (1) The measured bug itself: a high cosine that is NOT the same problem must create a node.
+	[Fact]
+	public async Task DedupService_HighCosineButJudgeSaysDifferent_CreatesTheNode()
+	{
+		await _tasks.CreateBoardAsync(Proj, SystemBoards.Observations, SystemBoards.ObservationKind, "obs", null,
+			methodologyInstance: TaskBoardMeta.UtilityWorld);
+
+		var created = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch { Key = "obs-1", Version = 0, Title = OriginalTitle, Body = OriginalBody }]);
+		var nodeId = created.Result.Added.Should().ContainSingle().Subject.NodeId;
+		await _tasks.RecordObservationFirstSeenAsync(Proj, nodeId);
+
+		var llm = new HashedBagOfWordsLlmClient(chat: "NONE");
+		var outcome = await SemanticDedup(_tasks, client: llm).PreProcessCreatesAsync(Proj, SystemBoards.Observations,
+			[new TaskNodeInput { Key = "obs-2", Version = 0, Title = ParaphraseTitle, Body = ParaphraseBody }]);
+
+		llm.ChatCalls.Should().Be(1, "0.878 is above the 0.75 threshold — the judge is what decides past it");
+		outcome.Hits.Should().BeEmpty("the judge said these are different problems, so nothing may be absorbed");
+		outcome.RemainingNodes.Should().ContainSingle().Which.Key.Should().Be("obs-2", "the finding must reach the normal create path");
+		(await _signals.GetAsync(Proj, nodeId))!.RecurrenceCount.Should().Be(1, "no recurrence bump on a node the judge did not name");
+	}
+
+	// (2) The judge is shown the TOP-N, not just the best: a mis-ranked best candidate must not
+	// force a "no" when the real twin is second. Here the cosine ranks the wrong node first by a
+	// wide margin and the genuine twin SECOND — and below the threshold entirely (0.727), so a
+	// score-only guard would both merge the wrong node and miss the right one.
+	[Fact]
+	public async Task DedupService_HighCosineJudgeNamesTheSecondCandidate_DedupesOntoIt()
+	{
+		await _tasks.CreateBoardAsync(Proj, SystemBoards.Observations, SystemBoards.ObservationKind, "obs", null,
+			methodologyInstance: TaskBoardMeta.UtilityWorld);
+
+		// Rank 1 (cosine 0.809) — the same words, but a documented/by-design question, not the defect.
+		await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch
+			{
+				Key = "obs-1", Version = 0, Title = TrustGateTitle,
+				Body = "Headless codex hooks skip the trust gate check by design: the agent runner has no terminal to prompt on, so the wrapper falls back to the default trust level and logs it in the runner logs.",
+			}]);
+		// Rank 2 (cosine 0.727) — a genuine repeat sighting of the same defect, reworded.
+		await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch
+			{
+				Key = "obs-2", Version = 0, Title = "Envelope ships unsigned because the pre-commit hook never runs",
+				Body = "The pre-commit hook never runs, so the envelope ships unsigned to the agent runner; the trust gate silently checks nothing.",
+			}]);
+
+		// Prove the ranking is genuinely mis-ordered before asserting what the service does with it.
+		var probe = await AutocaptureDedup.ProbeAsync(Proj, TrustGateCandidate,
+			[
+				("obs-1", TrustGateTitle + "\n\nHeadless codex hooks skip the trust gate check by design: the agent runner has no terminal to prompt on, so the wrapper falls back to the default trust level and logs it in the runner logs."),
+				("obs-2", "Envelope ships unsigned because the pre-commit hook never runs\n\nThe pre-commit hook never runs, so the envelope ships unsigned to the agent runner; the trust gate silently checks nothing."),
+			],
+			new HashedBagOfWordsLlmClient(), CancellationToken.None, topN: 3);
+		probe.Ranked[0].Key.Should().Be("obs-1", "the fixture's point is that cosine ranks the wrong candidate first");
+		probe.Ranked[1].Key.Should().Be("obs-2");
+		probe.Ranked[1].Score.Should().BeLessThan(0.75, "the real twin is one a score-only guard would MISS");
+
+		var llm = new HashedBagOfWordsLlmClient(chat: "SAME obs-2");
+		var outcome = await SemanticDedup(_tasks, client: llm).PreProcessCreatesAsync(Proj, SystemBoards.Observations,
+			[new TaskNodeInput { Key = "obs-3", Version = 0, Title = TrustGateTitle, Body = TrustGateBody }]);
+
+		llm.ChatCalls.Should().Be(1);
+		var hit = outcome.Hits.Should().ContainSingle().Subject;
+		hit.RequestedKey.Should().Be("obs-3");
+		hit.ExistingKey.Should().Be("obs-2", "the judge's pick wins over the top-ranked score");
+		hit.RecurrenceCount.Should().Be(2);
+		outcome.RemainingNodes.Should().BeEmpty();
+	}
+
+	// (3) Judge unavailable => CREATE. A lost finding cannot be recovered; a spurious duplicate
+	// node is visible on the board and can be declined by hand.
+	[Fact]
+	public async Task DedupService_HighCosineJudgeUnavailable_CreatesTheNode()
+	{
+		await _tasks.CreateBoardAsync(Proj, SystemBoards.Observations, SystemBoards.ObservationKind, "obs", null,
+			methodologyInstance: TaskBoardMeta.UtilityWorld);
+
+		var created = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch { Key = "obs-1", Version = 0, Title = OriginalTitle, Body = OriginalBody }]);
+		var nodeId = created.Result.Added.Should().ContainSingle().Subject.NodeId;
+		await _tasks.RecordObservationFirstSeenAsync(Proj, nodeId);
+
+		var llm = new HashedBagOfWordsLlmClient(throwOnChat: true);
+		var outcome = await SemanticDedup(_tasks, client: llm).PreProcessCreatesAsync(Proj, SystemBoards.Observations,
+			[new TaskNodeInput { Key = "obs-2", Version = 0, Title = ParaphraseTitle, Body = ParaphraseBody }]);
+
+		llm.ChatCalls.Should().Be(1, "the judge was reached (and failed) — this is not the below-threshold path");
+		outcome.Hits.Should().BeEmpty("an unreachable judge must never dedupe");
+		outcome.RemainingNodes.Should().ContainSingle().Which.Key.Should().Be("obs-2");
+		(await _signals.GetAsync(Proj, nodeId))!.RecurrenceCount.Should().Be(1);
+	}
+
+	// (4) Exact normalized-text identity stays deterministic: it dedupes and never asks a judge.
+	[Fact]
+	public async Task DedupService_ExactNormalizedTextMatch_DedupesWithoutAskingTheJudge()
+	{
+		await _tasks.CreateBoardAsync(Proj, SystemBoards.Observations, SystemBoards.ObservationKind, "obs", null,
+			methodologyInstance: TaskBoardMeta.UtilityWorld);
+
+		var created = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch { Key = "obs-1", Version = 0, Title = "Flaky retry in payment webhook", Body = "Saw a 3rd retry loop on the payment webhook under load." }]);
+		var nodeId = created.Result.Added.Should().ContainSingle().Subject.NodeId;
+		await _tasks.RecordObservationFirstSeenAsync(Proj, nodeId);
+
+		// A chat that THROWS: had the judge been consulted, the decision would flip to "created".
+		var llm = new HashedBagOfWordsLlmClient(throwOnChat: true);
+		var outcome = await SemanticDedup(_tasks, client: llm).PreProcessCreatesAsync(Proj, SystemBoards.Observations,
+			[new TaskNodeInput { Key = "obs-2", Version = 0, Title = "flaky retry in payment webhook", Body = "saw a 3rd retry loop on the payment webhook under load" }]);
+
+		llm.ChatCalls.Should().Be(0, "the cheap pass short-circuits the semantic leg entirely");
+		outcome.Hits.Should().ContainSingle().Which.ExistingKey.Should().Be("obs-1");
+		outcome.RemainingNodes.Should().BeEmpty();
+		(await _signals.GetAsync(Proj, nodeId))!.RecurrenceCount.Should().Be(2);
+	}
+
+	// (5) Below the threshold nothing is even a candidate: created, no judge call.
+	[Fact]
+	public async Task DedupService_BelowThreshold_CreatesWithoutAskingTheJudge()
+	{
+		await _tasks.CreateBoardAsync(Proj, SystemBoards.Observations, SystemBoards.ObservationKind, "obs", null,
+			methodologyInstance: TaskBoardMeta.UtilityWorld);
+
+		var created = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+			[new NodePatch { Key = "obs-1", Version = 0, Title = OriginalTitle, Body = OriginalBody }]);
+		await _tasks.RecordObservationFirstSeenAsync(Proj, created.Result.Added.Should().ContainSingle().Subject.NodeId);
+
+		var llm = new HashedBagOfWordsLlmClient(throwOnChat: true);
+		var outcome = await SemanticDedup(_tasks, client: llm).PreProcessCreatesAsync(Proj, SystemBoards.Observations,
+			[new TaskNodeInput { Key = "obs-2", Version = 0, Title = DifferentDefectTitle, Body = DifferentDefectBody }]);
+
+		llm.ChatCalls.Should().Be(0, "0.286 cosine is far below 0.75 — nothing to judge");
+		outcome.Hits.Should().BeEmpty();
+		outcome.RemainingNodes.Should().ContainSingle().Which.Key.Should().Be("obs-2");
+	}
+
+	// (6) The memory-fact path is untouched: AutocaptureDedup.FindDuplicateKeyAsync still dedupes
+	// purely on score at its own 0.92 default, with no judge call anywhere near it.
+	[Fact]
+	public async Task MemoryFactDedup_StillDedupesOnScoreAlone_NoJudge()
+	{
+		// 0.943 against the stored text — above 0.92, so it collapses...
+		const string nearVerbatim = "Extra note added for the record.";
+		var pool = new List<(string Key, string Text)> { ("mem-1", OriginalTitle + "\n\n" + OriginalBody) };
+		var llm = new HashedBagOfWordsLlmClient(throwOnChat: true);
+
+		var same = await AutocaptureDedup.FindDuplicateKeyAsync(Proj,
+			OriginalTitle + "\n\n" + OriginalBody + " " + nearVerbatim, pool, llm, CancellationToken.None);
+		same.Should().Be("mem-1");
+
+		// ...while the 0.878 paraphrase pair stays under 0.92 and is NOT merged by the memory path.
+		var paraphrase = await AutocaptureDedup.FindDuplicateKeyAsync(Proj,
+			ParaphraseTitle + "\n\n" + ParaphraseBody, pool, llm, CancellationToken.None);
+		paraphrase.Should().BeNull("0.878 is below the memory path's own 0.92 default");
+
+		llm.ChatCalls.Should().Be(0, "the memory-fact path has no judge and must not gain one");
+	}
+
+	const string TrustGateTitle = "Trust gate silently skipped for headless codex hooks";
+	const string TrustGateBody = "Headless codex runs skip the trust gate check, so the pre-commit hook never executes and the envelope ships unsigned; seen in the agent runner logs.";
+	const string TrustGateCandidate = TrustGateTitle + "\n\n" + TrustGateBody;
+
 	// Deterministic bag-of-words embedder (same shape as SessionFactsJobTests.EmbeddingChat):
 	// real cosine over hashed token overlap, so the merge/no-merge boundary in the tests above
-	// is a property of the TEXT, not of a scripted verdict.
-	sealed class HashedBagOfWordsLlmClient : ILlmClient
+	// is a property of the TEXT, not of a scripted verdict. `chat` is the SCRIPTED judge answer
+	// (the real judge is an LLM, which a unit test must not depend on); `throwOnChat` simulates a
+	// chat route that is down, and ChatCalls records every invocation so a test can assert the
+	// judge was never asked at all.
+	sealed class HashedBagOfWordsLlmClient(string? chat = null, bool throwOnChat = false) : ILlmClient
 	{
+		public int ChatCalls { get; private set; }
+
 		public Task<EmbedResult> EmbedAsync(string projectKey, EmbedRequest request, CancellationToken ct = default) =>
 			Task.FromResult(HashedBagOfWords.Embed(request.Inputs));
 		public Task<bool> IsAvailableAsync(string projectKey, LlmCapability capability, CancellationToken ct = default) =>
 			Task.FromResult(true);
 		public Task<RerankResult> RerankAsync(string projectKey, RerankRequest request, CancellationToken ct = default) =>
 			throw new NotSupportedException();
-		public Task<ChatResult> ChatAsync(string projectKey, ChatRequest request, CancellationToken ct = default) =>
-			throw new NotSupportedException();
+		public Task<ChatResult> ChatAsync(string projectKey, ChatRequest request, CancellationToken ct = default)
+		{
+			ChatCalls++;
+			if (throwOnChat) throw new InvalidOperationException("chat route down");
+			if (chat is null) throw new NotSupportedException("this fake has no judge scripted");
+			return Task.FromResult(new ChatResult(chat, new ModelIdentity("fake-chat", 0),
+				new ServedBy("fake", "fake-chat", 1, Degraded: false)));
+		}
 	}
 }

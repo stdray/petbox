@@ -58,8 +58,16 @@ normalized text (case/punctuation/whitespace folded), then, only if that misses,
 similarity over on-the-fly embeddings of title+body (`ObservationDedupOptions.SemanticThreshold`,
 default 0.75 — separate from memory-fact dedup's 0.92, calibrated for free-form incident
 narratives rather than atomic facts; degrades to the text-only pass when no embedder is
-available) — and a hit dedupes onto the existing node, bumping its recurrence count instead of
-creating a duplicate.
+available). The exact pass is a verdict on its own; a cosine score is only a RANKING — past the
+threshold the top-3 candidates go to an LLM judge that names which one (if any) is the same
+problem (`JudgeTopN`, `JudgeEnabled`, default on), and only its answer dedupes, so a wordy
+unrelated finding can no longer swallow a real one. A judge that is unreachable or answers
+unparseably CREATES the node (logged as `created-judge-unavailable`) rather than risk a lost
+finding — the deliberate opposite of the memory-fact path, which still dedupes on score alone
+at 0.92 with no judge. Every decision is logged with pass, best key, score, threshold,
+candidate count and judge verdict `Decision` (`deduped` / `created` / `created-judge-differs` /
+`created-judge-unavailable`). A hit dedupes onto the existing node, bumping its recurrence
+count instead of creating a duplicate.
 The one new MCP tool, `tasks_observation_promote`, turns a `seen` observation into a real
 `work` or `ideas` node via an `observation_obligation` relation, without deleting the
 observation. When the promoted obligation reaches a terminal-ok status the observation

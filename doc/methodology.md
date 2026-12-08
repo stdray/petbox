@@ -179,9 +179,19 @@ open+fixed+declined observation on the board in two passes: an exact match on no
 on-the-fly embeddings of title+body (`ObservationDedupOptions.SemanticThreshold`, default
 0.75 — a separate, lower tunable than memory-fact dedup's 0.92, because a free-form incident
 narrative scores lower on cosine for a genuine paraphrase than an atomic extracted fact does;
-degrades to the text-only pass when no embedder is available). Either pass hitting does not
-create a duplicate: it bumps the existing node's `recurrenceCount` and `lastSeenAt` instead,
-reported back as `deduped:[{requestedKey, existingKey, existingNodeId, recurrenceCount}]`.
+degrades to the text-only pass when no embedder is available). The exact pass decides on its
+own. The cosine score only RANKS: past the threshold the top-3 candidates go to an LLM judge
+(`JudgeTopN`, `JudgeEnabled`, default on) that answers which of them — if any — is the same
+problem, and being near the top is never by itself grounds to dedupe. This is what stops a
+merely-wordy unrelated finding (measured at 0.8511 against a different one) from swallowing a
+real finding while a genuine twin sits at 0.776. An unreachable or unparseable judge CREATES
+the node rather than risk a lost finding (`created-judge-unavailable`); the memory-fact path
+dedupes on score alone and has no judge. Every decision is logged with its pass, best
+candidate, score, threshold, candidate count and judge verdict, so `deduped` vs `created` vs
+`created-judge-differs` vs `created-judge-unavailable` is queryable after the fact. Either
+pass hitting does not create a duplicate: it bumps the existing node's `recurrenceCount` and
+`lastSeenAt` instead, reported back as `deduped:[{requestedKey, existingKey, existingNodeId,
+recurrenceCount}]`.
 This only fires on a purely-creating batch (every node at `version:0`, no deletes) — don't
 mix creates with edits in the same call.
 
