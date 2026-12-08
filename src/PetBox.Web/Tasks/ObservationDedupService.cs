@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.Options;
 using PetBox.LlmRouter.Contract;
@@ -125,8 +126,12 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 	// semantic one) — the old single `candidates` field logged the second and read as the first.
 	// `chosen`/`chosenScore` name the node a merge actually landed on and ITS score: `best` alone
 	// reported rank-1's score for a merge onto rank-2, hiding a sub-threshold merge entirely.
+	// `judgeMs` is the OTHER half of the judge story: the verdict says WHAT it answered, the
+	// milliseconds say what the wait cost — without it a `judge=timeout` line cannot be told apart
+	// from a judge that answered at 4.9s of a 5s budget. Null (rendered `(null)`) when the judge was
+	// never asked, so one template covers every decision.
 	const string DecisionTemplate =
-		"observation dedup {Decision} requested={RequestedKey} project={Project} board={Board} pass={Pass} best={BestKey} bestScore={BestScore} chosen={Chosen} chosenScore={ChosenScore} threshold={Threshold} pool={PoolCount} ranked={RankedCount} judge={Judge}";
+		"observation dedup {Decision} requested={RequestedKey} project={Project} board={Board} pass={Pass} best={BestKey} bestScore={BestScore} chosen={Chosen} chosenScore={ChosenScore} threshold={Threshold} pool={PoolCount} ranked={RankedCount} judge={Judge} judgeMs={JudgeMs}";
 
 	readonly double _semanticThreshold = options?.Value.SemanticThreshold ?? new ObservationDedupOptions().SemanticThreshold;
 	readonly bool _judgeEnabled = options?.Value.JudgeEnabled ?? new ObservationDedupOptions().JudgeEnabled;
@@ -171,6 +176,9 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 			string? dupKey = null;
 			var decision = "created";
 			var judge = "not-asked";
+			// Wall-clock of the WHOLE judge attempt, null whenever nothing was asked. This, not
+			// JudgeBudget, is where the real latency distribution is read from.
+			long? judgeMs = null;
 			// Set only when the judge could not answer; travels to the created node's visible mark
 			// (see MarkUnjudged). Always one of the four allowlisted tokens, never model output.
 			string? unjudgedToken = null;
@@ -193,7 +201,12 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 				}
 				else
 				{
+					// Timed from just BEFORE the route check to the moment the answer is settled — so a
+					// timeout reports ~JudgeBudget and an exception reports its own cost, neither as 0. A
+					// Stopwatch across the whole attempt, not a stamp taken only on the success path.
+					var judgeClock = Stopwatch.StartNew();
 					var answer = await JudgeSameProblemAsync(projectKey, text, probe.Ranked, pool, ct);
+					judgeMs = judgeClock.ElapsedMilliseconds;
 					judge = answer.Verdict;
 					dupKey = answer.Key;
 					// Judge unavailable => CREATE. A lost finding cannot be recovered; a spurious
@@ -206,7 +219,7 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 				}
 			}
 
-			LogDecision(decision, requestedKey, projectKey, board, probe, judge, pool.Count, dupKey);
+			LogDecision(decision, requestedKey, projectKey, board, probe, judge, judgeMs, pool.Count, dupKey);
 			var outNode = WithCorrectsLink(n, correctsTarget);
 			if (dupKey is null)
 			{
@@ -230,10 +243,13 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 	const int JudgeMaxTokens = 200;
 
 	// 5s ABSOLUTE budget for the WHOLE judge path — the route check, the first attempt and the one
-	// corrective retry all share it. A POLICY ceiling, not a measured p95 (no such measurement
-	// exists): a write must not wait longer than a human will on a second opinion, and the worst
-	// case is bounded whatever the router does. Do NOT copy SessionFactsJob's three-minute budget
-	// here — that job runs off the request path, this one blocks the caller's write.
+	// corrective retry all share it. This is a POLICY ceiling, chosen as "a write must not wait
+	// longer than a human will on a second opinion", NOT a measured p95 — and it is not evidence of
+	// one either way. The real latency distribution is read from `judgeMs` on every decision this
+	// service logs (DecisionTemplate), which records the actual wall-clock of each attempt including
+	// the ones that hit the ceiling; adjust the number from that data, never from this comment. Do
+	// NOT copy SessionFactsJob's three-minute budget here — that job runs off the request path, this
+	// one blocks the caller's write.
 	static readonly TimeSpan JudgeBudget = TimeSpan.FromSeconds(5);
 
 	// The ONLY tokens allowed to reach the board (see MarkUnjudged): an allowlist, because the
@@ -336,7 +352,7 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 	}
 
 	void LogDecision(string decision, string requestedKey, string project, string board,
-		DedupProbe probe, string judge, int poolCount, string? chosenKey)
+		DedupProbe probe, string judge, long? judgeMs, int poolCount, string? chosenKey)
 	{
 		// The IsEnabled guard keeps the decision's own (cheap but not free) evaluation — nullable
 		// boxes, record property reads — off a logger that would drop the line anyway; same shape
@@ -347,7 +363,7 @@ public sealed class ObservationDedupService(ITasksService tasks, ILlmClient? llm
 		// write, a CAS conflict). It records what the guard decided — never that anything landed.
 		logger.LogInformation(DecisionTemplate, decision, requestedKey, project, board,
 			probe.Pass, probe.BestKey, probe.BestScore, chosenKey, ScoreOf(probe, chosenKey),
-			_semanticThreshold, poolCount, probe.Ranked.Count, judge);
+			_semanticThreshold, poolCount, probe.Ranked.Count, judge, judgeMs);
 	}
 
 	// The score of the candidate the merge actually LANDED on, read from the same probe the
