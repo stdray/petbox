@@ -119,7 +119,11 @@ test("parses a real installed role file into a config", () => {
 
 	const config = asConfig(buildRoleConfig(role, { catalog: CATALOG, model: "opencode/hy4-flash-free", thinking: role.thinking }));
 	assert.equal(config.agents.scout.system, role.system);
-	assert.equal(config.model, "opencode/hy4-flash-free#low", "thinking low becomes the low variant");
+	assert.equal(
+		config.model,
+		`opencode/hy4-flash-free#${role.thinking}`,
+		"the role's thinking level becomes the model variant",
+	);
 	assert.deepEqual(config.instructions, [], "instructions stay empty: the role body replaces the prompt");
 });
 
