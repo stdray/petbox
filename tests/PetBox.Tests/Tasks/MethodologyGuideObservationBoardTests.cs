@@ -49,6 +49,14 @@ public sealed class MethodologyGuideObservationBoardTests
 		md.Should().Contain("seen -> promoted");
 		md.Should().Contain("promoted -> fixed");
 		md.Should().Contain("reason required", "the declines carry a server-enforced reason gate");
+
+		// The PROMOTION contract, not the old `work`|`ideas` allowlist (fix/promote-any-board):
+		// the tool takes any existing board the caller NAMES, so this line must not promise a
+		// `work` or `ideas` target to a project that has neither.
+		md.Should().Contain("`targetBoard`, never inferred");
+		md.Should().Contain("the system `observations` board is refused");
+		md.Should().NotContain("a real `work` or `ideas` node",
+			"the name allowlist is gone — a loose classic/simple project promotes onto its own board");
 	}
 
 	// The heading shape is load-bearing: `## Kind: <slug>` means "a kind THIS methodology

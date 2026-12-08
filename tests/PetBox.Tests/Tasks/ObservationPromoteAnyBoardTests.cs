@@ -128,6 +128,81 @@ public sealed class ObservationPromoteAnyBoardTests : IClassFixture<ObservationP
 	// ── still refused: a system board, a board that isn't there, a type the kind demands ─────
 
 	[Fact]
+	public async Task ObligationOnALooseBoardReachingTerminalOk_AutomaticallyFixesTheObservation()
+	{
+		// The WHOLE loop on the defect's original case — a loose board of kind `classic`, which has
+		// no `work` and no `ideas` sibling: promote (1), walk the obligation's OWN workflow with
+		// ordinary tasks_upsert writes (2), and the server's terminal-ok auto-close fires (3).
+		await SeedSeenObservation("obs-loose-close");
+		await CreateBoard("loose", "classic");
+
+		// (1) promote onto the loose board — the act the old `work`|`ideas` allowlist refused.
+		var promoted = await Call("tasks_observation_promote", new
+		{
+			projectKey = ProjectKey,
+			observation = "obs-loose-close",
+			targetBoard = "loose",
+			key = "loose-fix",
+		});
+		IsErr(promoted).Should().BeFalse(Text(promoted));
+		using var promotedDoc = JsonDocument.Parse(Text(promoted));
+		promotedDoc.RootElement.GetProperty("targetBoard").GetString().Should().Be("loose");
+		promotedDoc.RootElement.GetProperty("observationStatus").GetString().Should().Be("promoted");
+		var obligationNodeId = promotedDoc.RootElement.GetProperty("obligationNodeId").GetString()!;
+		var obligationKey = promotedDoc.RootElement.GetProperty("obligationKey").GetString()!;
+
+		// (2) classic's own workflow: open statuses move freely, Done is reached only from Review
+		// (its one gated edge). Three ORDINARY writes — no promote-specific call, no special flag.
+		var version = await VersionOf("loose", obligationKey);
+		version = await MoveStatus("loose", obligationKey, version, "InProgress");
+		version = await MoveStatus("loose", obligationKey, version, "Review");
+		await MoveStatus("loose", obligationKey, version, "Done");
+
+		// (3) the observation flipped on its OWN, and the obligation is recorded as its fixer.
+		var readObservation = await Call("tasks_node_get",
+			new { projectKey = ProjectKey, board = SystemBoards.Observations, nodes = new[] { "obs-loose-close" } });
+		IsErr(readObservation).Should().BeFalse(Text(readObservation));
+		using var observationDoc = JsonDocument.Parse(Text(readObservation));
+		var observationNode = observationDoc.RootElement.GetProperty("nodes").EnumerateArray().Should().ContainSingle()
+			.Subject.GetProperty("node");
+		observationNode.GetProperty("status").GetString().Should().Be("fixed",
+			"the terminal-ok auto-close rides the observation_obligation edge, whatever the obligation's board kind");
+		var signal = observationNode.GetProperty("observation");
+		signal.GetProperty("fixedByNodeId").GetString().Should().Be(obligationNodeId,
+			"the obligation that fixed it is stamped on the observation's own recurrence signal");
+		signal.TryGetProperty("fixedAt", out var fixedAt).Should().BeTrue("a fix is stamped with WHEN, not only by WHOM");
+		fixedAt.GetString().Should().NotBeNullOrEmpty();
+	}
+
+	// The obligation's CURRENT revision — read, never guessed, so the walk above carries the
+	// optimistic-concurrency baseline the ordinary write path expects.
+	async Task<long> VersionOf(string board, string key)
+	{
+		var read = await Call("tasks_node_get", new { projectKey = ProjectKey, board, nodes = new[] { key } });
+		IsErr(read).Should().BeFalse(Text(read));
+		using var doc = JsonDocument.Parse(Text(read));
+		return doc.RootElement.GetProperty("nodes").EnumerateArray().Should().ContainSingle()
+			.Subject.GetProperty("node").GetProperty("version").GetInt64();
+	}
+
+	// One status move through the ordinary tasks_upsert path, returning the revision it landed at.
+	async Task<long> MoveStatus(string board, string key, long version, string status)
+	{
+		var moved = await Call("tasks_upsert", new
+		{
+			projectKey = ProjectKey,
+			board,
+			nodes = Nodes(new { key, version, status }),
+		});
+		IsErr(moved).Should().BeFalse(Text(moved));
+		using var doc = JsonDocument.Parse(Text(moved));
+		doc.RootElement.GetProperty("applied").GetBoolean().Should().BeTrue(Text(moved));
+		var row = doc.RootElement.GetProperty("updated").EnumerateArray().Should().ContainSingle().Subject;
+		row.GetProperty("status").GetString().Should().Be(status);
+		return row.GetProperty("version").GetInt64();
+	}
+
+	[Fact]
 	public async Task PromoteOntoTheObservationsBoard_IsRefusedAsASystemBoard()
 	{
 		await SeedSeenObservation("obs-self");
