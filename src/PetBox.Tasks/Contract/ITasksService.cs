@@ -88,11 +88,17 @@ public interface ITasksService : ISearchService<TaskSearchHit, TaskNodeFilter, T
 	Task ClearObservationDedupPendingAsync(string projectKey, string nodeId, CancellationToken ct = default);
 	// A judge attempt that could not answer: count it and stamp when the next one may run. Returns
 	// the NEW attempt count (0 when the node is not queued), so the caller can tell the last
-	// attempt from the ones before it.
+	// attempt from the ones before it. The count moves in ONE atomic UPDATE ... RETURNING: two
+	// overlapping sweeps increment the same row instead of both reading the old value and writing
+	// it + 1 (which would let the attempt budget be spent twice over).
 	Task<int> RecordObservationDedupAttemptAsync(string projectKey, string nodeId, DateTime nextAttemptAt, string? lastError = null, CancellationToken ct = default);
 	// The per-project sweep lease: TRUE only for the one caller that won it. Expires on its own, so
 	// a sweep that dies mid-pass cannot block the next one forever.
 	Task<bool> TryAcquireObservationDedupLeaseAsync(string projectKey, string owner, TimeSpan ttl, CancellationToken ct = default);
+	// Push this owner's lease out by `ttl` — the sweep renews per item because one pass can outlive
+	// the TTL. FALSE means the lease is no longer ours (it expired and somebody else took it), and
+	// the pass must stop rather than keep deciding under a lease it does not hold.
+	Task<bool> RenewObservationDedupLeaseAsync(string projectKey, string owner, TimeSpan ttl, CancellationToken ct = default);
 	Task ReleaseObservationDedupLeaseAsync(string projectKey, string owner, CancellationToken ct = default);
 	// The domain MERGE behind the sweep's SAME verdict (see the implementation for what moves):
 	// recurrence + session provenance onto `canonicalNodeId`, then a SOFT delete of the pending

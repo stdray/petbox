@@ -21,6 +21,15 @@ public sealed record ObservationDedupPendingRow
 	[Column, Nullable] public string? LastError { get; init; }
 }
 
+// Output shape of the atomic attempt increment: `UPDATE ... SET Attempts = Attempts + 1 ...
+// RETURNING Attempts` deserializes the NEW count into this (linq2db's UpdateWithOutput needs a
+// record expression to project through, not a bare scalar). Never a table row — this is a
+// statement result, so it carries no [Table] mapping.
+public sealed record ObservationDedupAttemptStamp
+{
+	public int Attempts { get; init; }
+}
+
 // Row shape for `observation_dedup_lease` (M029): the per-project sweep lease. `ExpiresAtUnix` is
 // deliberately an INTEGER (unix seconds, 0 = free) so claiming it is a numeric conditional UPDATE
 // — a text-stored timestamp would make the CAS depend on two writers agreeing on a format.

@@ -30,12 +30,22 @@ public interface IObservationDedupQueueStore
 
 	Task ClearAsync(string projectKey, string nodeId, CancellationToken ct = default);
 
-	// Stamp a failed attempt: the new attempt count, when it may be retried, and why it failed.
-	Task RecordAttemptAsync(string projectKey, string nodeId, int attempts, DateTime nextAttemptAt, string? lastError, CancellationToken ct = default);
+	// Stamp a failed attempt: next attempt time and why it failed — and count the attempt
+	// ATOMICALLY, returning the NEW count. One `UPDATE ... SET Attempts = Attempts + 1 ...
+	// RETURNING Attempts`, so two overlapping sweeps cannot read the same count and both write
+	// count+1 (the read-then-write undercount the counter used to have). 0 when the node is no
+	// longer queued.
+	Task<int> IncrementAttemptAsync(string projectKey, string nodeId, DateTime nextAttemptAt, string? lastError, CancellationToken ct = default);
 
 	// Take the per-project sweep lease. TRUE only for the caller that won the conditional UPDATE
 	// (or seeded a free row); a live lease held by somebody else answers FALSE.
 	Task<bool> TryAcquireLeaseAsync(string projectKey, string owner, DateTime now, TimeSpan ttl, CancellationToken ct = default);
+
+	// Push this owner's own lease out to `now + ttl` — the sweep renews per item, because one pass
+	// can outlive the TTL (SweepBatchSize items x the judge budget) and an expired lease stops
+	// protecting anything. CAS on the OWNER, not on expiry: a lease that already expired and was
+	// taken by another sweep must not be extended by its old holder (that answers FALSE).
+	Task<bool> RenewLeaseAsync(string projectKey, string owner, DateTime now, TimeSpan ttl, CancellationToken ct = default);
 
 	// Give the lease back — but only if this owner still holds it (a lease that already expired
 	// and was taken by another sweep must not be released out from under it).
@@ -81,16 +91,34 @@ public sealed class ObservationDedupQueueStore(IScopedDbFactory<TasksDb> factory
 		await ctx.GetTable<ObservationDedupPendingRow>().Where(p => p.NodeId == nodeId).DeleteAsync(ct);
 	}
 
-	public async Task RecordAttemptAsync(string projectKey, string nodeId, int attempts, DateTime nextAttemptAt, string? lastError, CancellationToken ct = default)
+	public async Task<int> IncrementAttemptAsync(string projectKey, string nodeId, DateTime nextAttemptAt, string? lastError, CancellationToken ct = default)
 	{
 		using var ctx = factory.NewEnsuredConnection(projectKey);
-		await ctx.GetTable<ObservationDedupPendingRow>()
+		// ONE statement: the increment and the read-back of its result cannot be interleaved by
+		// another sweep, which is the whole point (a separate SELECT-then-UPDATE let two overlapping
+		// passes both see the same count and both write it + 1).
+		// linq2db 6's awaitable overloads are [Obsolete] in favour of the IAsyncEnumerable form, so
+		// the single row is drained rather than awaited.
+		var attempts = 0;
+		await foreach (var stamp in ctx.GetTable<ObservationDedupPendingRow>()
 			.Where(p => p.NodeId == nodeId)
-			.Set(p => p.Attempts, attempts)
-			.Set(p => p.NextAttemptAt, nextAttemptAt)
-			.Set(p => p.LastError, lastError)
-			.UpdateAsync(ct);
+			.UpdateWithOutputAsync(AttemptIncrementSetter(nextAttemptAt, lastError),
+				(_, inserted) => new ObservationDedupAttemptStamp { Attempts = inserted.Attempts })
+			.WithCancellation(ct))
+			attempts = stamp.Attempts;
+		return attempts;
 	}
+
+	// The SET clause as a row expression (what linq2db's UpdateWithOutputAsync takes): only the
+	// initialised members are written, and `Attempts = p.Attempts + 1` is what makes the increment
+	// the DATABASE's arithmetic rather than ours.
+	static System.Linq.Expressions.Expression<Func<ObservationDedupPendingRow, ObservationDedupPendingRow>> AttemptIncrementSetter(DateTime nextAttemptAt, string? lastError) =>
+		p => new ObservationDedupPendingRow
+		{
+			Attempts = p.Attempts + 1,
+			NextAttemptAt = nextAttemptAt,
+			LastError = lastError,
+		};
 
 	public async Task<bool> TryAcquireLeaseAsync(string projectKey, string owner, DateTime now, TimeSpan ttl, CancellationToken ct = default)
 	{
@@ -113,6 +141,18 @@ public sealed class ObservationDedupQueueStore(IScopedDbFactory<TasksDb> factory
 			.Set(l => l.ExpiresAtUnix, expires)
 			.UpdateAsync(ct);
 		return taken == 1;
+	}
+
+	public async Task<bool> RenewLeaseAsync(string projectKey, string owner, DateTime now, TimeSpan ttl, CancellationToken ct = default)
+	{
+		using var ctx = factory.NewEnsuredConnection(projectKey);
+		var nowUnix = new DateTimeOffset(DateTime.SpecifyKind(now, DateTimeKind.Utc)).ToUnixTimeSeconds();
+		var expires = nowUnix + Math.Max(1, (long)ttl.TotalSeconds);
+		var renewed = await ctx.GetTable<ObservationDedupLeaseRow>()
+			.Where(l => l.Id == LeaseId && l.Owner == owner)
+			.Set(l => l.ExpiresAtUnix, expires)
+			.UpdateAsync(ct);
+		return renewed == 1;
 	}
 
 	public async Task ReleaseLeaseAsync(string projectKey, string owner, CancellationToken ct = default)

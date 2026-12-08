@@ -7,10 +7,11 @@ using Microsoft.Extensions.Time.Testing;
 using PetBox.Core.Data;
 using PetBox.Core.Models;
 using PetBox.Core.Settings;
+using PetBox.LlmRouter.Contract;
 using PetBox.Tasks.Contract;
 using PetBox.Tasks.Data;
 using PetBox.Tasks.Services;
-using PetBox.Tasks.Workflow;
+using PetBox.Tests.Sessions;
 using PetBox.Web.Search;
 using PetBox.Web.Tasks;
 using static PetBox.Tests.Tasks.ObservationKindAndDedupTests;
@@ -392,6 +393,115 @@ public sealed class ObservationDedupSweepTests : IDisposable
 			.Should().ContainSingle("one merge, one audit comment");
 	}
 
+	// ── canonical gone: deferred, not cancelled ────────────────────────────────────────────
+
+	[Fact]
+	public async Task Sweep_CanonicalVanishesBetweenProbeAndMerge_DefersBoundedly_ThenMarksAndClears()
+	{
+		// Three twins of the duplicate, so every pass still PROBES a nameable candidate: what the judge
+		// names is soft-deleted WHILE it "thinks", which is the exact race the contract answers with
+		// "ask again later" — present in the snapshot the sweep probed, gone by the time the merge
+		// looks. Before the fix the entry was CLEARED on that answer, so the node was never checked
+		// again, silently.
+		var canonical1 = await CreateNodeAsync("obs-1", OriginalTitle, OriginalBody);
+		var canonical2 = await CreateNodeAsync("obs-2", OriginalTitle, OriginalBody);
+		var canonical3 = await CreateNodeAsync("obs-3", OriginalTitle, OriginalBody);
+		var duplicate = await CreateNodeAsync("obs-4", ParaphraseTitle, ParaphraseBody);
+		await QueueAsync(duplicate);
+
+		// The store stamps enqueue time from the real clock, so the fake clock starts ahead of it.
+		var time = new FakeTimeProvider(new DateTimeOffset(DateTime.UtcNow.AddHours(1), TimeSpan.Zero));
+		var options = new ObservationDedupOptions { MaxAttempts = 3, BackoffSeconds = 60 };
+		var versions = new Dictionary<string, long>(StringComparer.Ordinal)
+		{
+			["obs-1"] = canonical1.Version,
+			["obs-2"] = canonical2.Version,
+			["obs-3"] = canonical3.Version,
+		};
+		var victims = new Queue<string>(["obs-1", "obs-2", "obs-3"]);
+		async Task<string> VanishAndNameAsync()
+		{
+			var key = victims.Dequeue();
+			var deleted = await _tasks.UpsertAsync(Proj, SystemBoards.Observations,
+				[new NodePatch { Key = key, Version = versions[key], Deleted = true }]);
+			deleted.Result.Applied.Should().BeTrue("the judge's delete must really land, or there is no race to test");
+			return key;
+		}
+		var judge = new VanishingCanonicalJudge(VanishAndNameAsync);
+
+		// Attempt 1 — the canonical is gone at merge time: the entry SURVIVES, with a wait.
+		await SweepAsync(judge, options, time);
+		judge.ChatCalls.Should().Be(1, "the fixture must really reach the judge");
+		var queued = (await _tasks.ListObservationDedupPendingAsync(Proj)).Should().ContainSingle(
+			"a vanished canonical means 'ask again later' — the entry must NOT be cleared").Subject;
+		queued.Attempts.Should().Be(1);
+		queued.NextAttemptAt.Should().BeAfter(time.GetUtcNow().UtcDateTime, "the retry is deferred, not immediate");
+		(await _comments.ListForNodeAsync(Proj, SystemBoards.Observations, duplicate.NodeId)).Should().BeEmpty(
+			"the visible mark is for the LAST attempt only");
+		(await _signals.GetAsync(Proj, duplicate.NodeId))!.RecurrenceCount.Should().Be(1, "nothing may merge onto a canonical that is gone");
+
+		// Attempt 2 (still under the bound) — still deferred, still counted.
+		time.Advance(TimeSpan.FromMinutes(5));
+		await SweepAsync(judge, options, time);
+		(await _tasks.ListObservationDedupPendingAsync(Proj)).Should().ContainSingle().Which.Attempts.Should().Be(2);
+
+		// Attempt 3 == MaxAttempts: the budget is what keeps "later" finite — mark, then clear.
+		time.Advance(TimeSpan.FromHours(1));
+		await SweepAsync(judge, options, time);
+		(await _tasks.ListObservationDedupPendingAsync(Proj)).Should().BeEmpty("the last attempt retires the entry");
+		var mark = (await _comments.ListForNodeAsync(Proj, SystemBoards.Observations, duplicate.NodeId))
+			.Should().ContainSingle().Subject;
+		mark.Tags.Should().Contain("artifact:reason");
+		mark.Body.Should().Be("dedupe not checked: judge unavailable (canonical-gone)",
+			"the token is allowlisted and fixed — never the vanished KEY");
+		mark.Body.Should().NotContain("obs-", "a candidate key must not leak into the board comment");
+		(await Read("obs-4")).Body.Should().Be(ParaphraseBody, "the node itself is untouched");
+	}
+
+	// ── the attempt counter ─────────────────────────────────────────────────────────────────
+
+	[Fact]
+	public async Task AttemptCounter_OverlappingIncrements_EachCounts()
+	{
+		var node = await CreateNodeAsync("obs-1", OriginalTitle, OriginalBody);
+		await QueueAsync(node);
+		var store = new ObservationDedupQueueStore(_factory);
+		var next = DateTime.UtcNow.AddMinutes(5);
+
+		// The count used to be read and written back by the caller, so overlapping sweeps could both
+		// see `n` and both store `n + 1` — one judge call for free, and the attempt budget quietly
+		// stretched. Each increment must now observe ITS OWN new count.
+		var counts = await Task.WhenAll(Enumerable.Range(0, 4)
+			.Select(_ => Task.Run(() => store.IncrementAttemptAsync(Proj, node.NodeId, next, "concurrent"))));
+
+		counts.Should().BeEquivalentTo([1, 2, 3, 4]);
+		(await _tasks.ListObservationDedupPendingAsync(Proj)).Should().ContainSingle().Which.Attempts.Should().Be(4);
+	}
+
+	// ── the lease ───────────────────────────────────────────────────────────────────────────
+
+	[Fact]
+	public async Task Lease_RenewedByItsOwner_SurvivesTheOriginalTtl_AndOnlyTheOwnerMayRenew()
+	{
+		// Fix 4, at the store: a pass longer than LeaseSeconds used to lose its lease mid-flight. A
+		// renewal pushes the SAME lease out, and the owner CAS is what stops a lease somebody else has
+		// since taken from being extended by its previous holder.
+		var store = new ObservationDedupQueueStore(_factory);
+		var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+		(await store.TryAcquireLeaseAsync(Proj, "A", t0, TimeSpan.FromSeconds(60))).Should().BeTrue();
+		(await store.RenewLeaseAsync(Proj, "A", t0, TimeSpan.FromSeconds(600))).Should().BeTrue();
+
+		// Past the ORIGINAL ttl, inside the renewed one: still A's.
+		(await store.TryAcquireLeaseAsync(Proj, "B", t0.AddSeconds(120), TimeSpan.FromSeconds(60))).Should().BeFalse(
+			"the renewal is what keeps a long pass holding its lease");
+		(await store.RenewLeaseAsync(Proj, "B", t0.AddSeconds(120), TimeSpan.FromSeconds(600))).Should().BeFalse(
+			"a lease is renewed by its owner, never by whoever asks");
+
+		// Past the renewed expiry it is free again — renewal extends, it does not entrench.
+		(await store.TryAcquireLeaseAsync(Proj, "B", t0.AddSeconds(700), TimeSpan.FromSeconds(60))).Should().BeTrue();
+	}
+
 	// ── observability ────────────────────────────────────────────────────────────────────────
 
 	[Fact]
@@ -447,10 +557,34 @@ public sealed class ObservationDedupSweepTests : IDisposable
 		await _tasks.EnqueueObservationDedupAsync(Proj, SystemBoards.Observations,
 			[new ObservationDedupPendingInput(node.Key, node.NodeId, node.Version, node.Status, excludeNodeId)], sessionId);
 
-	async Task<int> SweepAsync(CountingLlmClient llm, ObservationDedupOptions? options = null,
+	async Task<int> SweepAsync(ILlmClient llm, ObservationDedupOptions? options = null,
 		TimeProvider? time = null, DecisionLogCapture? logger = null) =>
 		await new ObservationDedupSweepJob(new StubCatalog([Proj]), _tasks, llm, logger,
 			Options.Create(options ?? new ObservationDedupOptions()), time).DrainAllAsync(CancellationToken.None);
+
+	// A judge that reproduces the probe/merge race deterministically: the candidate it is about to
+	// name is deleted WHILE it "thinks", so the sweep's own snapshot still holds it and the merge
+	// finds it gone.
+	sealed class VanishingCanonicalJudge(Func<Task<string>> vanishAndName) : ILlmClient
+	{
+		public int ChatCalls { get; private set; }
+
+		public Task<EmbedResult> EmbedAsync(string projectKey, EmbedRequest request, CancellationToken ct = default) =>
+			Task.FromResult(HashedBagOfWords.Embed(request.Inputs));
+
+		public Task<bool> IsAvailableAsync(string projectKey, LlmCapability capability, CancellationToken ct = default) =>
+			Task.FromResult(true);
+
+		public Task<RerankResult> RerankAsync(string projectKey, RerankRequest request, CancellationToken ct = default) =>
+			throw new NotSupportedException();
+
+		public async Task<ChatResult> ChatAsync(string projectKey, ChatRequest request, CancellationToken ct = default)
+		{
+			ChatCalls++;
+			var key = await vanishAndName();
+			return new ChatResult($"SAME {key}", new ModelIdentity("fake-chat", 0), new ServedBy("fake", "fake-chat", 1, Degraded: false));
+		}
+	}
 
 	// The board's OPEN view by default; `includeClosed: true` for a node that is legitimately
 	// terminal (`fixed` is a terminal status on this board, so a plain read does not list it).

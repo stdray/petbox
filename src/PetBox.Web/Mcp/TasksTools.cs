@@ -1758,11 +1758,32 @@ public static class TasksTools
 		{
 			foreach (var added in outcome.Result.Added)
 				await tasks.RecordObservationFirstSeenAsync(projectKey, added.NodeId, ct);
-			await tasks.EnqueueObservationDedupAsync(projectKey, board,
-				outcome.Result.Added
-					.Select(added => new ObservationDedupPendingInput(added.Key, added.NodeId, added.Version, added.Status,
-						pendingDedup.FirstOrDefault(p => string.Equals(p.Key, added.Key, StringComparison.Ordinal))?.ExcludeNodeId))
-					.ToList(), sessionId, ct);
+			// The create above is COMMITTED. A queue write that fails afterwards must NOT turn a write
+			// that actually landed into an MCP error: the caller would see a failure, retry, and fork
+			// the twin this whole mechanism exists to prevent. So the enqueue is deliberately
+			// non-fatal, and the debt it leaves behind is made DISCOVERABLE instead of silently lost —
+			// the warning names project/board/key so the semantic check can be re-queued by hand.
+			//
+			// NOT made transactional on purpose: the enqueue happens after TasksService.UpsertAsync has
+			// returned (it needs the NodeIds/versions that call produced), and folding the queue into
+			// that write's transaction would make every create pay for a per-project file write it
+			// mostly never uses. The exact-text pass — the only synchronous authority — already ran.
+			try
+			{
+				await tasks.EnqueueObservationDedupAsync(projectKey, board,
+					outcome.Result.Added
+						.Select(added => new ObservationDedupPendingInput(added.Key, added.NodeId, added.Version, added.Status,
+							pendingDedup.FirstOrDefault(p => string.Equals(p.Key, added.Key, StringComparison.Ordinal))?.ExcludeNodeId))
+						.ToList(), sessionId, ct);
+			}
+			catch (Exception ex) when (ex is not OperationCanceledException)
+			{
+				http.HttpContext?.RequestServices.GetService<ILoggerFactory>()
+					?.CreateLogger("PetBox.Web.Mcp.TasksTools")
+					.LogWarning(ex,
+						"observation dedupe enqueue failed after a committed create — these nodes never get their semantic check project={Project} board={Board} keys={Keys}",
+						projectKey, board, string.Join(",", outcome.Result.Added.Select(a => a.Key)));
+			}
 		}
 		// card size-warning-not-wired-to-write-verbs, mirroring MemoryTools.UpsertAsync point 4:
 		// only warn about size on a write that actually landed — a refused/conflicted call already

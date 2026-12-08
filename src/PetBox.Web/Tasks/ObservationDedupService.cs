@@ -1,4 +1,3 @@
-using Microsoft.Extensions.Options;
 using PetBox.Tasks.Contract;
 using PetBox.Web.Mcp.Contract;
 using PetBox.Web.Search;
@@ -61,7 +60,8 @@ public sealed class ObservationDedupOptions
 	public int SweepBatchSize { get; set; } = 20;
 
 	// Judge attempts before the sweep gives up on a node: after the last one it leaves the visible
-	// `dedupe not checked: judge unavailable (<token>)` mark and clears the queue entry. Never
+	// `dedupe not checked: judge unavailable (<token>)` mark and clears the queue entry. The same
+	// budget covers a candidate that vanished between probe and merge (deferred, not decided). Never
 	// unbounded — an endpoint that has been down for a week must not hold a node hostage forever.
 	public int MaxAttempts { get; set; } = 3;
 
@@ -70,7 +70,9 @@ public sealed class ObservationDedupOptions
 	public int BackoffSeconds { get; set; } = 60;
 
 	// The per-project sweep lease. Long enough to cover a full batch of judge calls, short enough
-	// that a sweep which died mid-pass does not stall the queue behind it.
+	// that a sweep which died mid-pass does not stall the queue behind it. The sweep RENEWS it before
+	// every item, so a pass that outlives this value still keeps it — the TTL bounds a DEAD sweep,
+	// not a slow one.
 	public int LeaseSeconds { get; set; } = 300;
 }
 

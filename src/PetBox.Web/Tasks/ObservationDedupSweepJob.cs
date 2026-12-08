@@ -30,7 +30,17 @@ namespace PetBox.Web.Tasks;
 //                                      keeps the visible `dedupe not checked: judge unavailable
 //                                      (<token>)` mark and the entry is cleared. Never blocks a
 //                                      write — there is no write here to block.
+//   canonical gone                   → the candidate vanished between the probe and the merge, so
+//                                      there is nothing to merge onto: backoff, exactly like an
+//                                      unavailable judge, and the LAST attempt leaves the same
+//                                      visible mark (`canonical-gone`) and clears the entry. The
+//                                      entry is KEPT until the budget runs out — clearing it on the
+//                                      first miss silently abandoned the node unchecked for good.
 //   merge lost its CAS               → the node moved under us; cleared, nothing merged.
+//
+// The lease is renewed PER ITEM, not just taken once: one pass can be far longer than the TTL
+// (SweepBatchSize items x the judge budget), and a lease that quietly expired stops protecting
+// anything. The merge's own revision CAS stays the real guard either way.
 //
 // Shape: one IBackgroundIndexJob, so it rides the existing enrichment BackgroundService tick
 // (interval, cancellation, a fresh DI scope per pass) exactly like the vector and digest jobs. Its
@@ -90,7 +100,8 @@ public sealed partial class ObservationDedupSweepJob : IBackgroundIndexJob
 		// must not both fold the same node. Whoever loses simply skips — the queue is durable, so
 		// waiting one tick loses nothing.
 		var owner = $"{Environment.MachineName}:{Guid.NewGuid():N}";
-		if (!await _tasks.TryAcquireObservationDedupLeaseAsync(project, owner, TimeSpan.FromSeconds(Math.Max(1, _options.LeaseSeconds)), ct))
+		var leaseTtl = TimeSpan.FromSeconds(Math.Max(1, _options.LeaseSeconds));
+		if (!await _tasks.TryAcquireObservationDedupLeaseAsync(project, owner, leaseTtl, ct))
 			return 0;
 		try
 		{
@@ -105,7 +116,15 @@ public sealed partial class ObservationDedupSweepJob : IBackgroundIndexJob
 			foreach (var p in due)
 			{
 				ct.ThrowIfCancellationRequested();
-				await SweepOneAsync(project, p, now, ct);
+				// Renew before each item: an item can spend a whole judge budget, and a pass of
+				// SweepBatchSize of them outlives any sane TTL. Losing the renewal means another sweep
+				// owns the project now — stop, rather than keep deciding under somebody else's lease.
+				if (!await _tasks.RenewObservationDedupLeaseAsync(project, owner, leaseTtl, ct))
+				{
+					if (_logger is not null) LogLeaseLost(_logger, project, processed);
+					break;
+				}
+				await SweepOneAsync(project, p, ct);
 				processed++;
 			}
 			return processed;
@@ -118,7 +137,7 @@ public sealed partial class ObservationDedupSweepJob : IBackgroundIndexJob
 		}
 	}
 
-	async Task SweepOneAsync(string project, ObservationDedupPendingView p, DateTime now, CancellationToken ct)
+	async Task SweepOneAsync(string project, ObservationDedupPendingView p, CancellationToken ct)
 	{
 		var candidates = await _tasks.ListObservationDedupCandidatesAsync(project, p.Board, ct);
 		var own = candidates.FirstOrDefault(c => string.Equals(c.NodeId, p.NodeId, StringComparison.Ordinal));
@@ -171,7 +190,8 @@ public sealed partial class ObservationDedupSweepJob : IBackgroundIndexJob
 		var probe = await AutocaptureDedup.ProbeAsync(project, own.Text, pool, _llm, ct, topN: Math.Max(1, _options.JudgeTopN));
 		if (!probe.IsSemantic)
 		{
-			await UnavailableAsync(project, p, probe, now, ObservationDedupJudge.UnavailableNoRoute, "no-route", judgeMs: null, ct);
+			await DeferAsync(project, p, "backoff", probe, probe.Ranked.Count, chosen: null, ObservationDedupJudge.UnavailableNoRoute,
+				"no-route", judgeMs: null, ct);
 			return;
 		}
 
@@ -202,7 +222,7 @@ public sealed partial class ObservationDedupSweepJob : IBackgroundIndexJob
 
 		if (!answer.Available)
 		{
-			await UnavailableAsync(project, p, probe, now,
+			await DeferAsync(project, p, "backoff", probe, probe.Ranked.Count, chosen: null,
 				answer.UnjudgedToken ?? ObservationDedupJudge.UnavailableError, answer.Verdict, judgeMs, ct);
 			return;
 		}
@@ -223,33 +243,52 @@ public sealed partial class ObservationDedupSweepJob : IBackgroundIndexJob
 		var canonical = candidates.FirstOrDefault(c => string.Equals(c.Key, canonicalKey, StringComparison.Ordinal));
 		if (canonical is null)
 		{
-			await DoneAsync(project, p, "canonical-gone", probe, poolCount, chosen: canonicalKey, judge: judge, judgeMs: judgeMs, ct);
+			// The named candidate vanished between the probe and now. The contract says "ask again
+			// later", so this DEFERS on the ordinary backoff schedule — clearing the entry here (what
+			// this used to do) retired the node unchecked, permanently and silently.
+			await CanonicalGoneAsync(project, p, probe, poolCount, canonicalKey, judge, judgeMs, ct);
 			return;
 		}
 		var merged = await _tasks.MergeObservationDedupAsync(project, p.Board, p.NodeId, p.EnqueuedVersion, canonical.NodeId, p.SessionId, ct);
+		if (merged.Result == ObservationMergeResults.CanonicalGone)
+		{
+			// Same race, one step later: the canonical was live when the candidate list was read and
+			// gone by the time the merge looked. Nothing was touched (the merge returns before it
+			// moves anything), so this is a deferral too, not a decision.
+			await CanonicalGoneAsync(project, p, probe, poolCount, canonicalKey, judge, judgeMs, ct);
+			return;
+		}
 		await DoneAsync(project, p, merged.Result == ObservationMergeResults.Merged ? decision : merged.Result,
 			probe, poolCount, chosen: canonicalKey, judge: judge, judgeMs: judgeMs, ct);
 	}
 
-	// No verdict this pass: count the attempt, schedule the retry, and — on the LAST attempt — leave
-	// the node the visible mark it would otherwise never get (the reason travels the ordinary
-	// `artifact:reason` comment path, CAS'd on the enqueued revision so a node that moved since is
-	// not retouched).
-	async Task UnavailableAsync(string project, ObservationDedupPendingView p, DedupProbe probe, DateTime now,
-		string token, string judge, long? judgeMs, CancellationToken ct)
+	// The candidate the verdict pointed at is not there any more: no verdict is possible THIS pass,
+	// so spend one bounded attempt and keep the entry (see DeferAsync).
+	Task CanonicalGoneAsync(string project, ObservationDedupPendingView p, DedupProbe probe, int poolCount,
+		string? chosen, string judge, long? judgeMs, CancellationToken ct) =>
+		DeferAsync(project, p, ObservationMergeResults.CanonicalGone, probe, poolCount, chosen,
+			ObservationDedupJudge.UnavailableCanonicalGone, judge, judgeMs, ct);
+
+	// No usable answer this pass — the judge was silent, the embedder is down, or the named canonical
+	// vanished. Count the attempt, schedule the retry, and KEEP the entry; on the LAST attempt leave
+	// the node the visible mark it would otherwise never get and clear it. The budget is what makes
+	// "ask again later" finite: a canonical that never comes back cannot be retried forever.
+	async Task DeferAsync(string project, ObservationDedupPendingView p, string deferredDecision, DedupProbe probe,
+		int poolCount, string? chosen, string token, string judge, long? judgeMs, CancellationToken ct)
 	{
 		var backoff = TimeSpan.FromSeconds(Math.Max(1, _options.BackoffSeconds) * Math.Pow(4, Math.Max(0, p.Attempts)));
+		var now = _time.GetUtcNow().UtcDateTime;
 		var attempts = await _tasks.RecordObservationDedupAttemptAsync(project, p.NodeId, now + backoff, judge, ct);
 		if (attempts < Math.Max(1, _options.MaxAttempts))
 		{
-			Log(project, p, "backoff", probe, probe.Ranked.Count, chosen: null, judge: judge, judgeMs: judgeMs, attempts: attempts);
+			Log(project, p, deferredDecision, probe, poolCount, chosen, judge, judgeMs, attempts);
 			return;
 		}
 
 		if (!string.IsNullOrWhiteSpace(p.NodeKey))
 			await _tasks.UpsertAsync(project, p.Board,
 				[new NodePatch { Key = p.NodeKey, Version = p.EnqueuedVersion, Reason = $"{ObservationDedupJudge.UnjudgedReasonPrefix} ({token})" }], ct: ct);
-		Log(project, p, "gave-up", probe, probe.Ranked.Count, chosen: null, judge: judge, judgeMs: judgeMs, attempts: attempts);
+		Log(project, p, "gave-up", probe, poolCount, chosen, judge, judgeMs, attempts);
 		await _tasks.ClearObservationDedupPendingAsync(project, p.NodeId, ct);
 	}
 
@@ -287,4 +326,7 @@ public sealed partial class ObservationDedupSweepJob : IBackgroundIndexJob
 
 	[LoggerMessage(Level = LogLevel.Error, Message = "observation dedup sweep failed for project {Project}")]
 	static partial void LogProjectFailed(ILogger logger, string project, Exception ex);
+
+	[LoggerMessage(Level = LogLevel.Warning, Message = "observation dedup sweep lost its lease for project {Project} after {Processed} node(s); the rest of the queue waits for the next pass")]
+	static partial void LogLeaseLost(ILogger logger, string project, int processed);
 }
