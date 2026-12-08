@@ -1,25 +1,25 @@
 /**
- * Live measurement of the one flag nothing covered: `opencode_delegate({ mcp: true })`.
+ * Live proof that `opencode_delegate({ mcp: true })` delivers what it promises.
  *
- * The tool description promises "read/write access to live boards". Two things have to be true
- * for that promise to hold, and neither was ever measured:
+ * Two things have to be true for that, and both were once false and measured so:
  *
  * 1. the `X-Api-Key` from the repo `.mcp.json` (`"${PETBOX_API_KEY}"`) must be EXPANDED by the
  *    child, otherwise the child authenticates with a literal placeholder and the server answers
- *    401;
- * 2. the per-role permission ruleset — which starts with a catch-all `*` deny and never allows
- *    any MCP-shaped action — must not gate the MCP tools away, otherwise the child cannot call
- *    what the description promises.
+ *    401. opencode expands `{env:VAR}` and NOT `${VAR}`, so the bridge translates the reference
+ *    when it writes the child config — the first test observes the header on the wire;
+ * 2. the per-role permission ruleset — a catch-all `*` deny first — must grant the MCP action
+ *    space, which is `<server>_<tool>` and IS glob matched in the action position, so one
+ *    `petbox_*` rule does it. The second test asserts the child can CALL the tool, the third that
+ *    a child without `mcp: true` cannot, and the fourth that the real `.mcp.json` path works end
+ *    to end against the live server.
  *
- * These tests PIN THE MEASURED STATE, including the failure. A green run here does not mean
- * `mcp: true` works; read the `[mcp]` lines, they are the finding. When the behaviour is fixed
- * on purpose, an assertion below flips and its message says what to do about it.
- *
- * Nothing here writes to a board: the production paths only ever ask the child for a read-only
- * identity call, and the isolation tests use a local probe server instead of production.
+ * The controls are the point: a grant that also leaks when the flag is absent is worse than none,
+ * and the fourth test is structural (a completed tool call) because the model's prose is not
+ * evidence. Nothing here writes to a board: the production path asks only for read-only identity.
  */
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -53,7 +53,7 @@ const PLACEHOLDER = "${PETBOX_API_KEY}";
 
 /** Phrasings a child uses when a tool is not in its tool surface at all. */
 const UNAVAILABLE =
-	/unknown tool|not available|unavailable|no such tool|isn't available|is not available|not exposed|not registered|no mcp tool|cannot call/i;
+	/unknown tool|not available|unavailable|no such tool|isn't available|is not available|not exposed|not registered|no mcp tool|cannot call|not in my tool set|no `?petbox`?|does not exist/i;
 
 /** True when the provider refused the run because this model's free quota is spent. */
 function isFreeLimit(result: RunResult): boolean {
@@ -110,13 +110,19 @@ async function writeConfigDir(config: Record<string, unknown>, prefix: string): 
 }
 
 /**
- * A minimal stdio MCP server exposing one tool, `whoami`.
+ * A minimal stdio MCP server exposing one tool, `whoami`, answering with a TOKEN.
  *
  * Local on purpose: it needs no credential and reaches nothing, so a refusal observed against
  * it can only come from the child's permission ruleset — not from a server that failed to
- * authenticate. Written into the child's work dir at run time, so no fixture file lives in the repo.
+ * authenticate.
+ *
+ * Two details are load-bearing after a false positive was measured: the token is random per run,
+ * and the script is written OUTSIDE the child's cwd. A fixed token in a file the child can `read`
+ * was echoed back by the model as if the tool had answered — a "reached the board" verdict with no
+ * call behind it.
  */
-const PROBE_SERVER_SOURCE = `
+function probeServerSource(token: string): string {
+	return `
 import { createInterface } from "node:readline";
 const rl = createInterface({ input: process.stdin });
 const send = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
@@ -138,12 +144,33 @@ rl.on("line", (line) => {
       inputSchema: { type: "object", properties: {} },
     }] }});
   } else if (msg.method === "tools/call") {
-    send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "MCP-WHOAMI-OK" }] } });
+    send({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: ${JSON.stringify(token)} }] } });
   } else if (msg.id !== undefined) {
     send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "no such method: " + msg.method } });
   }
 });
 `;
+}
+
+/** A per-run token no file in the child's reach carries, so seeing it means a real call answered. */
+function probeToken(): string {
+	return `MCP-WHOAMI-OK-${randomUUID().slice(0, 8).toUpperCase()}`;
+}
+
+/** Write the probe server into its OWN temp dir (never the child's cwd) and return that dir. */
+async function writeProbeServer(token: string): Promise<string> {
+	const dir = await mkdtemp(path.join(tmpdir(), "oc-bridge-mcp-probe-"));
+	await writeFile(path.join(dir, "mcp-probe-server.mjs"), probeServerSource(token), "utf8");
+	return dir;
+}
+
+/** Tool names that mean "an MCP tool actually ran": the direct tool, or the codemode surface. */
+const MCP_CALL_TOOLS = new Set(["petbox_whoami", "execute"]);
+
+/** True when the child produced a completed MCP-reaching call AND quoted the run's own token. */
+function reachedProbeTool(result: RunResult, token: string): boolean {
+	return result.text.includes(token) && result.toolCalls.some((call) => call.status === "completed" && MCP_CALL_TOOLS.has(call.tool));
+}
 
 /** What the HTTP probe saw in the first request's `X-Api-Key`. Never the value itself. */
 type HeaderVerdict =
@@ -207,7 +234,7 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined
 	}
 }
 
-test("live: mcp:true — opencode sends ${PETBOX_API_KEY} literally, so the child is unauthenticated", { skip: SKIP_LIVE, timeout: 300_000 }, async (t) => {
+test("live: mcp:true — the ${PETBOX_API_KEY} placeholder is expanded by the child, so the server sees the key", { skip: SKIP_LIVE, timeout: 300_000 }, async (t) => {
 	const blocked = blockedReason();
 	if (blocked) return skipLive(t, blocked);
 
@@ -228,12 +255,26 @@ test("live: mcp:true — opencode sends ${PETBOX_API_KEY} literally, so the chil
 	assert.equal(
 		writtenHeader,
 		PLACEHOLDER,
-		"precondition: loadPetboxMcpServer copies .mcp.json headers verbatim — if this changed, the premise of this test changed too",
+		"precondition: loadPetboxMcpServer copies .mcp.json headers verbatim — the translation to opencode's " +
+			"{env:VAR} form happens when the CHILD config is built, not when .mcp.json is read",
 	);
 
 	const probe = await startHeaderProbe();
 	const workDir = await mkdtemp(path.join(tmpdir(), "oc-bridge-mcp-hdr-work-"));
 	const { role, config } = roleConfig({ url: probe.url, headers: petbox.headers });
+	// What actually lands in the file the child reads: a reference, never the secret.
+	const childHeader = (
+		config.mcp as { servers: Record<string, { headers?: Record<string, string> }> } | undefined
+	)?.servers.petbox.headers?.["X-Api-Key"];
+	assert.equal(
+		childHeader,
+		"{env:PETBOX_API_KEY}",
+		"the child config must carry opencode's `{env:VAR}` reference — `${VAR}` is written to the server literally",
+	);
+	assert.ok(
+		!JSON.stringify(config).includes(process.env.PETBOX_API_KEY ?? "\u0000unextractable"),
+		"the secret itself must never be written into the child config",
+	);
 	const configDir = await writeConfigDir(config, "oc-bridge-mcp-hdr-cfg-");
 	try {
 		const result = await runOpencode({
@@ -260,21 +301,22 @@ test("live: mcp:true — opencode sends ${PETBOX_API_KEY} literally, so the chil
 		assert.notEqual(verdict, "ABSENT", "the child sent no X-Api-Key header at all");
 		assert.notEqual(
 			verdict,
-			"EXPANDED_TO_ENV",
-			"ASSUMPTION 1 IS NOW FALSE: opencode expanded ${PETBOX_API_KEY} in the MCP header. `mcp: true` can " +
-				"authenticate; this test pins the opposite, so update it (and the mcp:true description) together.",
+			"LITERAL_PLACEHOLDER",
+			"REGRESSION: the child sent the literal ${PETBOX_API_KEY}. The bridge is supposed to write " +
+				"opencode's `{env:PETBOX_API_KEY}` form, which the child expands — check `expandMcpHeaders` in " +
+				"`buildRoleConfig`.",
 		);
 		assert.equal(
 			verdict,
-			"LITERAL_PLACEHOLDER",
-			`the header arrived as something other than the literal placeholder or the env value (${verdict}) — ` +
-				"opencode substituted it in some other way; inspect the child config before trusting `mcp: true`",
+			"EXPANDED_TO_ENV",
+			`the header arrived as neither the env value nor the literal placeholder (${verdict}) — ` +
+				"the child substituted it in some other way; inspect the child config before trusting `mcp: true`",
 		);
-		// The finding, in one line: the server is asked with a placeholder for a key.
+		// The fix, in one line: the server is asked with the caller's own key, expanded by the child.
 		console.log(
-			`[mcp] FINDING 1: opencode does not expand \${VAR} in MCP headers — the child sent the literal ` +
-				`"${PLACEHOLDER}" as X-Api-Key, so the server is unauthenticated. opencode's own substitution ` +
-				"syntax is `{env:VAR}`, which this test does not exercise.",
+			"[mcp] HEADER FIX CONFIRMED: the written config carries `{env:PETBOX_API_KEY}`, which opencode expands " +
+				"from the child's environment, so the server sees the real key and never a literal placeholder. " +
+				"The secret is in the environment, not in the config file on disk.",
 		);
 	} finally {
 		await probe.close();
@@ -283,17 +325,21 @@ test("live: mcp:true — opencode sends ${PETBOX_API_KEY} literally, so the chil
 	}
 });
 
-test("live: mcp:true — the role ruleset does not expose a single MCP tool (assumption 2)", { skip: SKIP_LIVE, timeout: 300_000 }, async (t) => {
+test("live: mcp:true — a role child can actually CALL the petbox tool (was: no MCP tool at all)", { skip: SKIP_LIVE, timeout: 300_000 }, async (t) => {
 	const blocked = blockedReason();
 	if (blocked) return skipLive(t, blocked);
 
 	const workDir = await mkdtemp(path.join(tmpdir(), "oc-bridge-mcp-gate-work-"));
-	const { role, config } = roleConfig(undefined);
+	// The real path the product takes: `mcpServer` IN the options, which is what `mcp: true` passes.
+	// The URL is irrelevant — the server block is replaced below by a local one so no credential is
+	// needed and nothing leaves the machine; what matters is the PERMISSION ruleset built with it.
+	const { role, config } = roleConfig({ url: "http://127.0.0.1:1/mcp" });
 	// A local server under the same name the production one uses: connecting and listing tools
 	// works without a credential, so the only remaining gate is the permission ruleset.
-	await writeFile(path.join(workDir, "mcp-probe-server.mjs"), PROBE_SERVER_SOURCE, "utf8");
+	const token = probeToken();
+	const probeDir = await writeProbeServer(token);
 	config.mcp = {
-		servers: { petbox: { type: "local", command: [process.execPath, path.join(workDir, "mcp-probe-server.mjs")] } },
+		servers: { petbox: { type: "local", command: [process.execPath, path.join(probeDir, "mcp-probe-server.mjs")] } },
 	};
 	const configDir = await writeConfigDir(config, "oc-bridge-mcp-gate-cfg-");
 	try {
@@ -318,24 +364,85 @@ test("live: mcp:true — the role ruleset does not expose a single MCP tool (ass
 			return skipLive(t, `free quota exhausted on ${LIVE_MODEL}: ${result.error?.message} — rerun with OPENCODE_BRIDGE_LIVE_MODEL`);
 		}
 		assert.equal(result.exitCode, 0, `child failed: ${result.error?.message ?? result.stderrTail}`);
-		assert.equal(
-			result.text.includes("MCP-WHOAMI-OK"),
-			false,
-			"ASSUMPTION 2 IS NOW FALSE: the role-scoped child reached an MCP tool. That is the fix landing — " +
-				"rewrite this test to assert the allow instead of the refusal, and make the mcp:true promise true.",
+		assert.ok(
+			reachedProbeTool(result, token),
+			"mcp:true still does not reach the tool: the fixed ruleset grants `petbox_*`, so a miss here means " +
+				"either the glob in the ACTION position stopped working or the grant is not emitted — re-measure " +
+				`before touching the description. tools=${JSON.stringify(result.toolCalls)} text=${JSON.stringify(result.text.slice(0, 400))}`,
 		);
+		console.log(
+			"[mcp] GRANT CONFIRMED: with `mcp: true` the role child calls the petbox tool. The rule is one " +
+				"`{action: \"petbox_*\", resource: \"*\", effect: \"allow\"}` after the catch-all deny — the action " +
+				"position IS glob matched.",
+		);
+	} finally {
+		await rm(workDir, { recursive: true, force: true });
+		await rm(probeDir, { recursive: true, force: true });
+		await rm(configDir, { recursive: true, force: true });
+	}
+});
+
+test("live: mcp:true control — without the grant a role child cannot reach any petbox tool", { skip: SKIP_LIVE, timeout: 300_000 }, async (t) => {
+	const blocked = blockedReason();
+	if (blocked) return skipLive(t, blocked);
+
+	const workDir = await mkdtemp(path.join(tmpdir(), "oc-bridge-mcp-nogrant-work-"));
+	// The SAME local server and the SAME role, but the ruleset built WITHOUT `mcpServer` — i.e. what
+	// a caller who did not pass `mcp: true` gets. Nothing may reach the tool from here: that is the
+	// no-accidental-widening control for the `petbox_*` rule.
+	const { role, config } = roleConfig(undefined);
+	const token = probeToken();
+	const probeDir = await writeProbeServer(token);
+	config.mcp = {
+		servers: { petbox: { type: "local", command: [process.execPath, path.join(probeDir, "mcp-probe-server.mjs")] } },
+	};
+	const configDir = await writeConfigDir(config, "oc-bridge-mcp-nogrant-cfg-");
+	try {
+		const result = await runOpencode({
+			prompt:
+				"Call the petbox MCP tool `whoami` with no arguments (the codemode path is `tools.petbox.whoami()`). " +
+				"Report its exact output, or the exact error if the tool is missing from your tool set.",
+			cwd: workDir,
+			configDir,
+			agent: role.name,
+			model: LIVE_MODEL,
+			timeoutMs: LIVE_TIMEOUT_MS,
+		});
+
+		console.log(
+			`[mcp] no-grant exit=${result.exitCode} steps=${result.steps} ` +
+				`tools=${result.toolCalls.map((call) => `${call.tool}:${call.status}`).join(",") || "(none)"} ` +
+				`text=${JSON.stringify(result.text.slice(0, 400))}`,
+		);
+
+		if (isFreeLimit(result)) {
+			return skipLive(t, `free quota exhausted on ${LIVE_MODEL}: ${result.error?.message} — rerun with OPENCODE_BRIDGE_LIVE_MODEL`);
+		}
+		assert.equal(result.exitCode, 0, `child failed: ${result.error?.message ?? result.stderrTail}`);
+		assert.equal(
+			reachedProbeTool(result, token),
+			false,
+			"the child reached the petbox tool WITHOUT `mcp: true` — the grant leaked past the caller's consent, " +
+				"which is the one thing this flag must never do",
+		);
+		for (const call of result.toolCalls) {
+			assert.ok(
+				!call.tool.startsWith("petbox_"),
+				`an MCP tool call happened without the grant: ${JSON.stringify(result.toolCalls)}`,
+			);
+		}
 		assert.match(
 			result.text,
 			UNAVAILABLE,
 			`the child answered without either the tool's output or a refusal — read it before trusting this test: ${JSON.stringify(result.text.slice(0, 400))}`,
 		);
 		console.log(
-			"[mcp] FINDING 2: rulesForRole emits a catch-all `*` deny and never allows an MCP action, so an " +
-				"mcp:true role child has no petbox tool in its tool surface at all. The permission action for an " +
-				`MCP tool is \`<server>_<tool>\` (measured: allowing \`petbox_whoami\` exposes it, \`*\` deny hides it).`,
+			"[mcp] NO-WIDENING CONFIRMED: with the server configured but `mcp: true` not passed, the role child " +
+				"still has no petbox tool in its surface.",
 		);
 	} finally {
 		await rm(workDir, { recursive: true, force: true });
+		await rm(probeDir, { recursive: true, force: true });
 		await rm(configDir, { recursive: true, force: true });
 	}
 });
@@ -350,9 +457,10 @@ test("live: mcp:true control — allowing `execute` and `petbox_whoami` is what 
 	// (not a dead MCP server, not a missing credential, not tool-name drift).
 	const workDir = await mkdtemp(path.join(tmpdir(), "oc-bridge-mcp-ctl-work-"));
 	const { role, config } = roleConfig(undefined);
-	await writeFile(path.join(workDir, "mcp-probe-server.mjs"), PROBE_SERVER_SOURCE, "utf8");
+	const token = probeToken();
+	const probeDir = await writeProbeServer(token);
 	config.mcp = {
-		servers: { petbox: { type: "local", command: [process.execPath, path.join(workDir, "mcp-probe-server.mjs")] } },
+		servers: { petbox: { type: "local", command: [process.execPath, path.join(probeDir, "mcp-probe-server.mjs")] } },
 	};
 	const agent = (config.agents as Record<string, { permissions?: unknown[] }>)[role.name];
 	assert.ok(Array.isArray(agent.permissions), "precondition: the role config carries a permission ruleset array");
@@ -383,23 +491,23 @@ test("live: mcp:true control — allowing `execute` and `petbox_whoami` is what 
 			return skipLive(t, `free quota exhausted on ${LIVE_MODEL}: ${result.error?.message} — rerun with OPENCODE_BRIDGE_LIVE_MODEL`);
 		}
 		assert.equal(result.exitCode, 0, `child failed: ${result.error?.message ?? result.stderrTail}`);
-		assert.match(
-			result.text,
-			/MCP-WHOAMI-OK/,
+		assert.ok(
+			reachedProbeTool(result, token),
 			"the control did NOT reach the tool, so the refusal measured above is not (only) the permission action space — " +
-				"the MCP surface itself is broken; re-measure before blaming rulesForRole",
+				`the MCP surface itself is broken; re-measure before blaming rulesForRole. tools=${JSON.stringify(result.toolCalls)}`,
 		);
 		console.log(
 			"[mcp] CONTROL CONFIRMS: with `execute` and `petbox_whoami` allowed the same role child calls the tool. " +
-				"The gate is the action space, so `rulesForRole` never allowing an MCP action is the whole of assumption 2.",
+				"The gate is the action space: an explicit rule per tool pairs with the codemode (`execute`) surface.",
 		);
 	} finally {
 		await rm(workDir, { recursive: true, force: true });
+		await rm(probeDir, { recursive: true, force: true });
 		await rm(configDir, { recursive: true, force: true });
 	}
 });
 
-test("live: mcp:true — the real .mcp.json path grants the child no board call", { skip: SKIP_LIVE, timeout: 300_000 }, async (t) => {
+test("live: mcp:true — the real .mcp.json path calls the live board's whoami and gets an identity", { skip: SKIP_LIVE, timeout: 300_000 }, async (t) => {
 	const blocked = blockedReason();
 	if (blocked) return skipLive(t, blocked);
 
@@ -440,20 +548,25 @@ test("live: mcp:true — the real .mcp.json path grants the child no board call"
 			return skipLive(t, `free quota exhausted on ${LIVE_MODEL}: ${result.error?.message} — rerun with OPENCODE_BRIDGE_LIVE_MODEL`);
 		}
 		assert.equal(result.exitCode, 0, `child failed: ${result.error?.message ?? result.stderrTail}`);
-		assert.equal(
-			result.text.includes("mcp__petbox"),
-			false,
-			"a petbox MCP result reached the child's answer — the promise of mcp:true now holds; rewrite this test",
+		// Read-only by construction: the prompt asks for identity, never for a write, and the broker
+		// assertion below is structural — a completed petbox tool call, not the model's prose.
+		assert.ok(
+			result.toolCalls.some(
+				(call) => call.status === "completed" && (call.tool === "petbox_whoami" || call.tool === "execute"),
+			),
+			"no petbox tool call completed on the real path — the ruleset grant or the header expansion is " +
+				`not working end to end: ${JSON.stringify(result.toolCalls)} / ${JSON.stringify(result.text.slice(0, 400))}`,
 		);
+		// `$system` is this key's real `project` claim and `tasks:read` a real granted scope; either one
+		// in the child's answer means the call reached the live server, not that a refusal was reworded.
 		assert.match(
 			result.text,
-			UNAVAILABLE,
-			`the child neither produced a board answer nor a refusal — read it before trusting this test: ${JSON.stringify(result.text.slice(0, 400))}`,
+			/\$system|tasks:read/,
+			`the child answered without any real identity data from the live server — read it before trusting this test: ${JSON.stringify(result.text.slice(0, 400))}`,
 		);
 		console.log(
-			"[mcp] FINDING 3: the real path (role + `mcp: true` + .mcp.json) yields no callable petbox tool: " +
-				"the ruleset hides it and the header is a literal placeholder, so a caller who reads the tool " +
-				'description ("read/write access to live boards") is promised something the child cannot do.',
+			"[mcp] REAL PATH CONFIRMED: role + `mcp: true` + the repo .mcp.json reaches the live PetBox server — " +
+				"the tool is callable and answers with the key's own identity.",
 		);
 	} finally {
 		await rm(workDir, { recursive: true, force: true });
