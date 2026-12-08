@@ -175,6 +175,7 @@ export function registerDelegateTool(pi: ExtensionAPI): void {
 		promptSnippet: "Route a prompt to pi's subagent or opencode, and report which ran and why",
 		promptGuidelines: [
 			"Use delegate when another agent should do the work but it does not matter which harness runs it.",
+			"`delegate` without `background: true` BLOCKS your turn until the child finishes — pass `background: true` when your next action does not depend on the answer, then collect it with delegate_result. A background run always takes the opencode leg, so the mode is also a harness choice, not only a waiting one.",
 			"delegate's first line is `[route target=… provider=… model=… reason=…]` — quote it instead of guessing which leg ran.",
 			"Pass resetRoute: true to delegate to forget a route marked dead; a spent quota comes back when the account is reconnected, not on a timer.",
 		],
@@ -206,8 +207,9 @@ export function registerDelegateTool(pi: ExtensionAPI): void {
 			background: Type.Optional(
 				Type.Boolean({
 					description:
-						"Return a steerable handle instead of waiting: the run stays reachable, so steer_delegate, " +
-						"abort_delegate and delegate_result can act on it. Background runs use the opencode server leg " +
+						"Return a steerable handle instead of blocking the turn: the run stays reachable, so steer_delegate, " +
+						"abort_delegate and delegate_result can act on it. This is the choice when the answer is not needed by " +
+						"your very next action. Background runs use the opencode server leg " +
 						"(the pi leg's session lives inside this process, so it cannot be addressed from outside).",
 				}),
 			),

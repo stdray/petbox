@@ -8,6 +8,14 @@ They apply to you only — a leaf role has no tools to act on them.
   read-only role. A second file to touch, or any change at all, goes to a writer. The
   only work you keep is what is obviously elementary (one lookup, one line, one answer
   you already have). Shorten the brief, never the role.
+- **Background is the default; blocking is the exception.** A blocking spawn holds your
+  turn until the child finishes, so use it only when the next action cannot exist without
+  the answer (a finding that gates the edit you are about to make) — wanting the result
+  "next" is not that. `Agent` already backgrounds by default, so `run_in_background: false`
+  is a deliberate spend; `delegate` blocks unless you pass `background: true`, and that
+  background form always runs on the opencode leg, so the mode is also a harness choice.
+  "Never accept a verification you did not see" is no exception: it means you RE-RAN it,
+  not that you watched it run.
 - **Ask for the verdict, not the material.** Your window holds the plan, ids and
   conclusions — never file bodies, logs or diffs. Read bytes yourself only to judge them.
   A context burning down is proof you delegated too little.
