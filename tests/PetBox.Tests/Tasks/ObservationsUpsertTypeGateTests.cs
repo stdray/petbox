@@ -67,7 +67,7 @@ public sealed class ObservationsUpsertTypeGateTests : IDisposable
 		var id = new ClaimsIdentity([new Claim("project", Proj), new Claim("scopes", "tasks:write")], "test");
 		var services = new ServiceCollection()
 			.AddSingleton<IProjectCatalog>(TestProjectCatalog.Instance)
-			.AddSingleton<IObservationDedupService>(new ObservationDedupService(tasks, llm: null))
+			.AddSingleton<IObservationDedupService>(new ObservationDedupService(tasks))
 			.BuildServiceProvider();
 		return new HttpContextAccessor
 		{

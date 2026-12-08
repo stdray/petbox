@@ -171,36 +171,41 @@ A create carrying another type (e.g. `issue`, a type of a different board) is re
 error naming `observation`, and refused *before* the dedup pass below — a mistyped write can
 neither create a node nor bump an existing observation's recurrence.
 
-**Dedup with accumulating recurrence.** A create-time write — automatic (the session-facts
-extractor's judge, on a fourth verdict `observe`: defect-like material is routed here instead
-of into memory) or manual (a plain `tasks_upsert` to the board) — is checked against every
-open+fixed+declined observation on the board in two passes: an exact match on normalized text
-(case/punctuation/whitespace folded) first, then, only if that misses, cosine similarity over
-on-the-fly embeddings of title+body (`ObservationDedupOptions.SemanticThreshold`, default
-0.75 — a separate, lower tunable than memory-fact dedup's 0.92, because a free-form incident
-narrative scores lower on cosine for a genuine paraphrase than an atomic extracted fact does;
-degrades to the text-only pass when no embedder is available). The exact pass decides on its
-own. The cosine score only RANKS: past the threshold the top-3 candidates go to an LLM judge
-(`JudgeTopN`, `JudgeEnabled`, default on) that answers which of them — if any — is the same
-problem, and being near the top is never by itself grounds to dedupe. This is what stops a
-merely-wordy unrelated finding (measured at 0.8511 against a different one) from swallowing a
-real finding while a genuine twin sits at 0.776. An unreachable, timed-out or unparseable judge
-CREATES the node rather than risk a lost finding (`created-judge-unavailable`); the memory-fact
-path dedupes on score alone and has no judge. The judge is synchronous on the write path under a
-5-second ABSOLUTE budget covering the route check, the first call and the one corrective retry
-— a policy ceiling, not a measured p95, and deliberately nothing like the facts job's
-three-minute background budget — and that retry fires only when a reply arrived but did not
-parse; a timeout, a transport error or a missing route creates the node on the first attempt.
-Such a node is VISIBLY marked, not merely logged: its reason reads `dedupe not checked: judge
-unavailable (<token>)` with `<token>` from `no-route` / `timeout` / `unparseable` / `error` and
-never model text, which lands as an `artifact:reason` system comment beside the node — so an
-unjudged node is distinguishable from one the judge cleared without opening a log. Every
-decision is logged with its pass, best candidate and score, the candidate the merge actually
-landed on and its score, the threshold and the judge verdict, so `deduped` vs `created` vs
-`created-judge-differs` vs `created-judge-unavailable` is queryable after the fact. Either
-pass hitting does not create a duplicate: it bumps the existing node's `recurrenceCount` and
-`lastSeenAt` instead, reported back as `deduped:[{requestedKey, existingKey, existingNodeId,
-recurrenceCount}]`.
+**Dedup with accumulating recurrence — and it never makes the write wait.** A create-time
+write — automatic (the session-facts extractor's judge, on a fourth verdict `observe`:
+defect-like material is routed here instead of into memory) or manual (a plain `tasks_upsert` to
+the board) — is split into two halves. **The write path is textual only, with no LLM call at
+all:** the candidate is compared by exact normalized text (case/punctuation/whitespace folded)
+against every open+fixed+declined observation on the board, and a hit dedupes — bumping the
+existing node's `recurrenceCount`/`lastSeenAt` and unioning the write's session into its
+`originSessions` — reported back as `deduped:[{requestedKey, existingKey, existingNodeId,
+recurrenceCount}]`. A miss creates the node IMMEDIATELY and queues it durably
+(`observation_dedup_pending`). **The semantic half runs off the write path**, in
+`ObservationDedupSweepJob` on the background enrichment tick: queued nodes are taken
+oldest-first, compared by cosine over on-the-fly embeddings of title+body against OLDER
+observations of every status (`ObservationDedupOptions.SemanticThreshold`, default 0.75 — a
+separate, lower tunable than memory-fact dedup's 0.92, because a free-form incident narrative
+scores lower on cosine for a genuine paraphrase than an atomic extracted fact does), and the top
+3 are put to an LLM judge (`JudgeTopN`, `JudgeEnabled`, default on). A cosine score only RANKS,
+never decides: that is what stops a merely-wordy unrelated finding (measured at 0.8511 against a
+different one) from swallowing a real finding while a genuine twin sits at 0.776. This split is
+not a preference — running the judge inline under a 5-second budget measured 3 of 4 judged
+decisions hitting the ceiling, one of them a genuine duplicate.
+The judge answers `NONE` (the entry is cleared, the node stands), or `SAME <key>` — a MERGE: the
+duplicate's recurrence count and session provenance move onto the canonical node, which reopens
+from `fixed` to `seen` if it was terminal (exactly like a live recurrence, flagging the task that
+had fixed it), and the duplicate is SOFT-deleted with a `merged into <key>` audit comment — never
+physically removed, never marked `declined`. An unreachable, timed-out or unparseable judge backs
+off a bounded number of times and then leaves the node VISIBLY marked, not merely logged: its
+reason reads `dedupe not checked: judge unavailable (<token>)` with `<token>` from `no-route` /
+`timeout` / `unparseable` / `error` and never model text, which lands as an `artifact:reason`
+system comment beside the node. A node a human or the engine moved since it was queued is skipped
+untouched, and a per-project lease plus the enqueued revision as CAS baseline keep two sweeps
+from merging the same node twice. Every decision of either half is logged with its pass, best
+candidate and score, the candidate a merge actually landed on, the threshold, the judge verdict
+and the judge's wall clock (`judgeMs`), so `deduped` / `created-pending` / `created-judge-differs`
+/ `merged-judge` / `gave-up` are queryable after the fact. The memory-fact path is untouched and
+still dedupes on score alone at 0.92 with no judge.
 This only fires on a purely-creating batch (every node at `version:0`, no deletes) — don't
 mix creates with edits in the same call.
 
