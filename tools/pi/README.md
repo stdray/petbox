@@ -12,6 +12,7 @@ loads live in `~/.pi/agent/`, outside the repo, and are refreshed by `deploy.sh`
 ```
 tools/pi/extensions/petbox-pi.ts   ──▶  ~/.pi/agent/extensions/petbox-pi.ts
 tools/pi/extensions/agent-rules.ts ──▶  ~/.pi/agent/extensions/agent-rules.ts
+tools/pi/extensions/strata-models.ts ──▶  ~/.pi/agent/extensions/strata-models.ts
 tools/pi/extensions/<name>/        ──▶  ~/.pi/agent/extensions/<name>/   (whole directory)
 tools/pi/agents/*.md               ──▶  ~/.pi/agent/agents/*.md
 tools/pi/rules/amd-*.md            ──▶  ~/.pi/agent/skills/amd-*.md
@@ -110,6 +111,7 @@ from `src/common/default-agents.json`.
 |---|---|
 | `extensions/petbox-pi.ts` | session mirror + memory banner + recall nudge (see below) |
 | `extensions/agent-rules.ts` | assembles `rules/amd-*.md` into the `agent_rules` prompt section for the main session; reports an unreadable or missing fragment once to the log and the UI instead of dropping the whole section silently, and checks that every role's `skills:` resolves to an installed fragment — in the same roots `pi-subagents` searches (the session's `.pi/skills` and `.agents/skills`, then the user scope), `<name>.md` or `<name>/SKILL.md` |
+| `extensions/strata-models.ts` | registers the local Strata server (`strata`) as a provider whose model list comes from `GET /v1/models`, so `contextWindow`/`maxTokens` follow the profile that is actually serving (262K/512K/704K/1M) instead of a hand-kept value in `models.json` |
 | `extensions/pwsh-tool.ts` | the built-in PowerShell tool registered a second time as `pwsh` — see "Why a second PowerShell tool" below |
 | `extensions/session-id-status.ts` | one extra footer line: `sid:xxxxxxxx · up 12m · compact×2` |
 | `extensions/review-scope/` | `review_scope` + `review_coverage`: compute `git diff --name-status <base>..HEAD` classified by this repo's policy (tests and markdown in; generated, snapshot, lockfile, vendored, binary and `data/` out with a reason) and cross-check a reviewer's coverage ledger against it — read-only, git only (directory extension: `index.ts` + `scope.ts`) |
