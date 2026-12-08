@@ -69,8 +69,12 @@ to `seen` if it was terminal, exactly like a live recurrence), and the duplicate
 with a `merged into <key>` audit comment, never physically deleted and never `declined`; a judge
 that is unreachable, times out or answers unparseably backs off a bounded number of times and then
 leaves the visible mark `dedupe not checked: judge unavailable (<token>)` (`<token>` from
-`no-route` / `timeout` / `unparseable` / `error`, never a fragment of the model's reply) through
-the ordinary reason plumbing as an `artifact:reason` system comment, and clears the entry. A node
+`no-route` / `timeout` / `unparseable` / `error` / `canonical-gone`, never a fragment of the model's
+reply) through the ordinary reason plumbing as an `artifact:reason` system comment, and clears the
+entry. "Bounded" is the whole point of the counter: a candidate the judge names that is GONE by the
+moment the merge looks it up (deleted in between) is not a verdict — the queue entry SURVIVES and is
+retried on the same backoff schedule, spending the same attempt budget, so the node is deferred
+rather than silently retired unchecked. A node
 a human or the engine has touched since enqueue (revision or status moved) is SKIPPED untouched,
 the exact pass stays the only synchronous authority, and a per-project lease + the enqueued
 revision as CAS baseline keep two sweeps from merging the same node twice. Threshold/top-N/budget/

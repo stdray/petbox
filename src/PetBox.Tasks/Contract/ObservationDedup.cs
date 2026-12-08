@@ -25,7 +25,9 @@ public static class ObservationMergeResults
 	// The node is gone (already soft-deleted, or its board no longer holds it) — nothing to do.
 	public const string NodeGone = "node-gone";
 	// The candidate the judge named vanished between the probe and the merge — ask again later
-	// rather than merging onto something else.
+	// rather than merging onto something else. "Later" is literal: the sweep KEEPS the queue entry
+	// and re-tries it on the ordinary bounded backoff schedule, so the node is not silently
+	// abandoned unchecked (the bug this constant's caller used to have: it cleared the entry).
 	public const string CanonicalGone = "canonical-gone";
 	// No recurrence store is wired (a TasksService built without IObservationSignalStore): the
 	// merge cannot move a counter, so it is refused rather than half-done.

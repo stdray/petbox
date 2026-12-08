@@ -584,18 +584,21 @@ public sealed partial class TasksService : ITasksService
 		string? lastError = null, CancellationToken ct = default)
 	{
 		if (_observationDedupQueue is null) return 0;
-		var current = (await _observationDedupQueue.ListAsync(projectKey, ct))
-			.FirstOrDefault(p => string.Equals(p.NodeId, nodeId, StringComparison.Ordinal));
-		if (current is null) return 0;
-		var attempts = current.Attempts + 1;
-		await _observationDedupQueue.RecordAttemptAsync(projectKey, nodeId, attempts, nextAttemptAt, lastError, ct);
-		return attempts;
+		// One statement, counted BY THE STORE: reading the row here and writing back what we read is
+		// exactly the lost-update two overlapping sweeps used to perform on the attempt budget.
+		return await _observationDedupQueue.IncrementAttemptAsync(projectKey, nodeId, nextAttemptAt, lastError, ct);
 	}
 
 	public async Task<bool> TryAcquireObservationDedupLeaseAsync(string projectKey, string owner, TimeSpan ttl, CancellationToken ct = default)
 	{
 		if (_observationDedupQueue is null) return false;
 		return await _observationDedupQueue.TryAcquireLeaseAsync(projectKey, owner, DateTime.UtcNow, ttl, ct);
+	}
+
+	public async Task<bool> RenewObservationDedupLeaseAsync(string projectKey, string owner, TimeSpan ttl, CancellationToken ct = default)
+	{
+		if (_observationDedupQueue is null) return false;
+		return await _observationDedupQueue.RenewLeaseAsync(projectKey, owner, DateTime.UtcNow, ttl, ct);
 	}
 
 	public async Task ReleaseObservationDedupLeaseAsync(string projectKey, string owner, CancellationToken ct = default)

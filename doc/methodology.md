@@ -198,8 +198,10 @@ had fixed it), and the duplicate is SOFT-deleted with a `merged into <key>` audi
 physically removed, never marked `declined`. An unreachable, timed-out or unparseable judge backs
 off a bounded number of times and then leaves the node VISIBLY marked, not merely logged: its
 reason reads `dedupe not checked: judge unavailable (<token>)` with `<token>` from `no-route` /
-`timeout` / `unparseable` / `error` and never model text, which lands as an `artifact:reason`
-system comment beside the node. A node a human or the engine moved since it was queued is skipped
+`timeout` / `unparseable` / `error` / `canonical-gone` and never model text, which lands as an
+`artifact:reason` system comment beside the node. The same bounded backoff applies when the
+candidate the answer pointed at has VANISHED by merge time (`canonical-gone`) — that is "ask again
+later", not a verdict, so the queue entry is kept and retried instead of retired unchecked. A node a human or the engine moved since it was queued is skipped
 untouched, and a per-project lease plus the enqueued revision as CAS baseline keep two sweeps
 from merging the same node twice. Every decision of either half is logged with its pass, best
 candidate and score, the candidate a merge actually landed on, the threshold, the judge verdict

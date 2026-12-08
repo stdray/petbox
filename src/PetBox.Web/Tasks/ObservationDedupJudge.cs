@@ -1,7 +1,5 @@
-using System.Diagnostics;
 using System.Text;
 using PetBox.LlmRouter.Contract;
-using PetBox.Web.Search;
 
 namespace PetBox.Web.Tasks;
 
@@ -27,6 +25,11 @@ internal sealed class ObservationDedupJudge(ILlmClient? llm)
 	internal const string UnavailableTimeout = "timeout";
 	internal const string UnavailableUnparseable = "unparseable";
 	internal const string UnavailableError = "error";
+	// Not a judge failure at all, but the same "no verdict this pass" class: the candidate the probe
+	// (or the judge) named had vanished by the time the merge looked it up, so there was nothing to
+	// merge onto. Its own token because none of the four above describes it, and a token is the only
+	// thing allowed to reach the board — never the key, and never a fragment of the model's reply.
+	internal const string UnavailableCanonicalGone = "canonical-gone";
 
 	// The visible mark a node gets when the judge never answered — the SAME prefix the write path
 	// used before the move, so existing boards, log queries and reader expectations still hold.
