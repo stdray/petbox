@@ -927,6 +927,11 @@ public partial class Program
 		builder.Services.Configure<PetBox.Web.Tasks.ObservationDedupOptions>(
 			builder.Configuration.GetSection("ObservationDedup"));
 		builder.Services.AddScoped<PetBox.Web.Tasks.IObservationDedupService, PetBox.Web.Tasks.ObservationDedupService>();
+		// The OFF-WRITE half of that guard (work chore-dedupe-off-write): the semantic leg + judge,
+		// riding the enrichment tick as one more IBackgroundIndexJob. Registered here, beside the
+		// guard whose queue it drains, rather than in the job block above — the two halves are one
+		// feature and a reader who finds one must find the other.
+		builder.Services.AddScoped<PetBox.Web.Search.IBackgroundIndexJob, PetBox.Web.Tasks.ObservationDedupSweepJob>();
 		// unlinked-intake-twin's semantic branch (idea discipline-rules-warn-in-tool-response,
 		// spec unlinked-intake-twin-warns): same DI shape as ObservationDedupService just above,
 		// its own threshold (UnlinkedIntakeTwinWarnOptions — a short title-copy is closer in
