@@ -19,8 +19,17 @@
 // `session_start`. Consequence, by design: editing a rule takes effect at the next pi start,
 // exactly like editing a context file. Same reasoning as the banner freeze in petbox-pi.ts.
 //
-// Children do NOT need this extension: pi-subagents overrides the child system prompt, so a
-// section set here never reaches them; their preload comes from the `skills:` field.
+// Which session gets what: the MAIN session gets everything, a SUBAGENT CHILD gets only the
+// rule files its own `skills:` frontmatter names, and that split is the point — a child is
+// spawned for one narrow job and must not pay for rules written for an orchestrator.
+//
+// It took three wrong diagnoses to see that the split needs this file's help: `prompt_mode:
+// replace` in a role file replaces the child's PREAMBLE, not the sections an extension appends
+// afterwards, and pi-subagents children load normal extensions. Measured on a child's own
+// transcript before the guard below existed: every child carried `agent_rules` = 24 521 chars
+// and `petbox_rules` = 3 992 chars, whatever its `skills:` list said. So the handler refuses a
+// prompt that carries the subagent role tag — the child's half of the split is enforced HERE,
+// not by the role file. Maintained reader surface for the role side: `tools/pi/README.md`.
 
 import type { Dirent } from "node:fs";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
