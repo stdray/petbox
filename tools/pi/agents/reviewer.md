@@ -4,7 +4,7 @@ description: "Disciplined review of code diffs and plans, evidence-based."
 tools: read, grep, find, ls, bash, powershell, codemode
 model: opencode-go/glm-5.3
 thinking: max
-skills: amd-common, amd-tool-usage, amd-tool-schema, amd-verification, amd-codebases, amd-failing-tests, amd-review-method
+skills: amd-common, amd-tool-usage, amd-tool-schema, amd-verification, amd-codebases, amd-failing-tests, amd-review-method, amd-network
 prompt_mode: replace
 ---
 

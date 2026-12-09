@@ -4,7 +4,7 @@ description: "Same mandate as worker, on the local 262k model — the context-co
 tools: read, grep, find, ls, bash, powershell, edit, write, codemode, block_end, block_read
 model: strata/qwen4-35b-a3b-gsq-rco-iq3_xxs
 thinking: xhigh
-skills: amd-common, amd-tool-usage, amd-tool-schema, amd-exit-codes, amd-loops, amd-failing-tests, amd-verification, amd-codebases, amd-destructive-actions, amd-risky-scripts, amd-delegation, amd-sources, amd-compact-history
+skills: amd-common, amd-tool-usage, amd-tool-schema, amd-exit-codes, amd-loops, amd-failing-tests, amd-verification, amd-codebases, amd-destructive-actions, amd-risky-scripts, amd-delegation, amd-sources, amd-compact-history, amd-network
 prompt_mode: replace
 ---
 

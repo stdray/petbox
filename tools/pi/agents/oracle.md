@@ -5,7 +5,7 @@ tools: read, grep, find, ls, bash, powershell, codemode
 model: openrouter/openai/gpt-6.1-sol
 thinking: high
 allowed_subagents: scout
-skills: amd-common, amd-tool-usage, amd-tool-schema, amd-verification, amd-delegation, amd-autonomy
+skills: amd-common, amd-tool-usage, amd-tool-schema, amd-verification, amd-delegation, amd-autonomy, amd-network
 prompt_mode: replace
 inherit_context: true
 ---

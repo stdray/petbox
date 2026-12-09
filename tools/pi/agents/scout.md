@@ -4,7 +4,7 @@ description: "Read-only recon: locate code, gather evidence, report findings —
 tools: read, grep, find, ls, bash, powershell, codemode
 model: opencode-go/hy4-flash-free
 thinking: low
-skills: amd-common, amd-tool-usage, amd-tool-schema, amd-loops, amd-verification, amd-codebases, amd-sources
+skills: amd-common, amd-tool-usage, amd-tool-schema, amd-loops, amd-verification, amd-codebases, amd-sources, amd-network
 prompt_mode: replace
 ---
 
