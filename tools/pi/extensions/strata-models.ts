@@ -25,7 +25,7 @@ export const DEFAULT_BASE = "http://127.0.0.1:8080/v1";
 
 // Generous for a 35B-A3B local model, and small enough that a stray request cannot ask the server
 // to reserve the whole context for output.
-export const MAX_OUTPUT_CAP = 32768;
+export const MAX_OUTPUT_CAP = 65536;
 
 // Values pi sends for each thinking level. Strata accepts off/low/high/xhigh for its effort; the
 // levels it does not have fold onto the nearest one it does.
