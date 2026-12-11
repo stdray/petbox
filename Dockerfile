@@ -52,6 +52,12 @@ COPY src/common/ ./src/common/
 # TARGETARCH -> dotnet RID. Repeated in the publish step below because a Dockerfile ARG cannot be
 # computed from another ARG; an unknown architecture must FAIL the build, never quietly publish for
 # a RID nobody asked for.
+#
+# NB: this mapping decides what gets COMPILED, nothing else. Vendored native assets are a separate
+# axis and are NOT architecture-checked here — an arm64 image is only as good as the binaries it
+# ships. Known gap today: sqlean's regexp extension is vendored for win-x64/linux-x64 only, so the
+# Log module is broken on linux-arm64 (and unsupported outright on macOS) until observation
+# `log-sqlean-vendored-x64-only` is closed.
 RUN case "${TARGETARCH:-amd64}" in \
 		amd64) RID=linux-x64 ;; \
 		arm64) RID=linux-arm64 ;; \
