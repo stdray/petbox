@@ -3,7 +3,22 @@
 # 10.0.201 while CI installed 10.0.202 and a dev box ran 10.0.301 — three SDKs on one commit,
 # and `dotnet format` disagrees across feature bands, so the format gate's verdict depended on
 # where it ran. Bump this and global.json together.
-FROM mcr.microsoft.com/dotnet/sdk:10.0.103 AS build
+#
+# --platform=$BUILDPLATFORM: this stage always runs on the BUILDER's architecture, natively,
+# whoever the target is — only the final stage is picked by TARGETPLATFORM. Without it an arm64
+# host emulates the whole SDK stage (Rosetta/QEMU) just to produce bytes it could compile natively.
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0.103 AS build
+# The RID follows the TARGET architecture instead of being pinned to linux-x64. Both base images
+# are multi-arch (amd64/arm/v7/arm64), so on an arm64 host an unpinned `docker build` used to pick
+# the arm64 bases while `-r linux-x64` dropped an x64 ELF inside them: the container died at start
+# with "exec format error", invisible until it ran because the build itself was green. `amd64` maps
+# to the RID this file always produced, so the prod/x64 path stays byte-for-byte unchanged.
+#
+# NO DEFAULT ON THIS ARG, deliberately: `ARG TARGETARCH=amd64` makes BuildKit use the default and
+# DISCARD the automatic target value, so an arm64 build would cache-hit and republish an x64 image
+# (measured: with the default, `--platform linux/arm64` still expanded to TARGETARCH=amd64). The
+# fallback for a builder that never defines it lives in `${TARGETARCH:-amd64}` on the RUN lines.
+ARG TARGETARCH
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends curl unzip \
 	&& rm -rf /var/lib/apt/lists/*
@@ -34,7 +49,15 @@ COPY src/PetBox.Web/package.json src/PetBox.Web/bun.lock ./src/PetBox.Web/
 # out and only the image build dies (at CSC, "could not be found"), while every local gate stays
 # green because they build the whole tree.
 COPY src/common/ ./src/common/
-RUN dotnet restore src/PetBox.Web/PetBox.Web.csproj -r linux-x64
+# TARGETARCH -> dotnet RID. Repeated in the publish step below because a Dockerfile ARG cannot be
+# computed from another ARG; an unknown architecture must FAIL the build, never quietly publish for
+# a RID nobody asked for.
+RUN case "${TARGETARCH:-amd64}" in \
+		amd64) RID=linux-x64 ;; \
+		arm64) RID=linux-arm64 ;; \
+		*) echo "unsupported TARGETARCH=${TARGETARCH:-amd64}: this image builds for amd64 and arm64 only" >&2; exit 1 ;; \
+	esac \
+	&& dotnet restore src/PetBox.Web/PetBox.Web.csproj -r "$RID"
 
 COPY src/PetBox.Core/ ./src/PetBox.Core/
 COPY src/PetBox.Config/ ./src/PetBox.Config/
@@ -49,12 +72,17 @@ COPY src/PetBox.Deploy/ ./src/PetBox.Deploy/
 COPY src/PetBox.LlmRouter.Contract/ ./src/PetBox.LlmRouter.Contract/
 COPY src/PetBox.LlmRouter/ ./src/PetBox.LlmRouter/
 COPY src/PetBox.Web/ ./src/PetBox.Web/
-RUN dotnet publish src/PetBox.Web/PetBox.Web.csproj \
-	-c Release \
-	-r linux-x64 \
-	--self-contained \
-	--no-restore \
-	-o /app/publish
+RUN case "${TARGETARCH:-amd64}" in \
+		amd64) RID=linux-x64 ;; \
+		arm64) RID=linux-arm64 ;; \
+		*) echo "unsupported TARGETARCH=${TARGETARCH:-amd64}: this image builds for amd64 and arm64 only" >&2; exit 1 ;; \
+	esac \
+	&& dotnet publish src/PetBox.Web/PetBox.Web.csproj \
+		-c Release \
+		-r "$RID" \
+		--self-contained \
+		--no-restore \
+		-o /app/publish
 
 RUN mkdir -p /app/publish/data
 
