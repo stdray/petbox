@@ -284,6 +284,7 @@ PETBOX_WIRE_ROOT=/opt/petbox/wire tools/pi/deploy.sh --dry-run   # what would ch
 | `tools/pi/extensions/agent-rules.ts` | assembles `rules/amd-*.md` into the `agent_rules` prompt section |
 | `tools/pi/agents/*.md` | subagent roles (`worker`, `scout`, `oracle`, `reviewer`, `researcher`) |
 | `tools/pi/rules/amd-*.md` | operating rules, one topic per file |
+| `tools/pi/skills/model-tuning/` | `model-tuning` skill: quota-aware role/model tuning — `model-tune.mjs` (zero-dependency) collects the pi catalog, opencode-go meters/activity, nominal costs vs Go caps and effective roles by tier, and generates virtual-model fallback chains and an `opencode-go2` provider snippet |
 | `tools/pi/skills.mjs` | renders `petbox-methodology`, `petbox-write-economy` and `petbox-node-authoring` from the kit's own templates (`src/clients-ts/petbox-wire/src/templates`) through the kit's own `renderSkillTemplate`, applies the pi-specific deltas (each pinned to an anchor, so an upstream template edit fails the install loudly instead of silently dropping a delta), and writes `<target>/skills/<name>/SKILL.md` plus its `extraFiles` (`validate-body.mjs` and `page-render.mjs` for `petbox-node-authoring`) — `<target>` is `$PI_AGENT_DIR` or `~/.pi/agent`, same as `deploy.sh` |
 | `tools/pi/deploy.sh` | installs all of the above into `~/.pi/agent` |
 | `.pi/mcp.json` | pi MCP config for **this** project — the template for others |

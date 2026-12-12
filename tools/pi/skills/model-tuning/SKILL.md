@@ -1,0 +1,95 @@
+---
+name: model-tuning
+description: >-
+  Collect pi catalog, opencode-go subscription meters/activity, nominal cost
+  estimates vs Go per-model caps, and effective subagent roles; then propose
+  quota-aware model/thinking assignments and generate pi virtual-model router
+  extensions with per-role fallback chains. Use when tuning which model each
+  role runs, checking Go quota burn, or wiring fallback chains.
+---
+
+# Model tuning — quota-aware role/model assignment
+
+Drive the bundled zero-dependency script:
+
+```sh
+node ~/.pi/agent/skills/model-tuning/model-tune.mjs <command>
+# or, in this repo: node tools/pi/skills/model-tuning/model-tune.mjs <command>
+```
+
+## Workflow
+
+1. **Collect a report first.** Run `report` (roles + subscription meters/activity
+   for both accounts + configured catalog counts). Use the narrower subcommands
+   when you need one slice: `catalog [--json]`, `subscription`, `costs`,
+   `roles [--cwd DIR]`.
+2. **Analyze roles and quota.** Read the effective roles by tier (project >
+   workspace > global; the winning file is whole-file effective, lower files
+   are shadowed). Compare meter burn (fiveHour/week/month used vs limit) with
+   the activity top models. Run `costs --requests-per-day N
+   --input-per-request K --output-per-request K [--days 30]` for a nominal
+   what-if per Go model against the embedded Go caps (default $15/mo; the
+   script flags anything over 80% of its cap).
+3. **Propose, then wait.** Present a concrete proposal: per role, model +
+   thinking level + fallback chain, and the quota reasoning behind it. **Apply
+   nothing until the owner confirms the proposal.**
+4. **Apply only after owner confirmation.** Edit the winning-tier role file
+   only (the file `roles` reports as effective for that name — never a
+   shadowed copy). Then generate virtual chains:
+
+   ```sh
+   node model-tune.mjs virtual --config chains.json --out <extension.ts>
+   ```
+
+   with config `{roles:{<role>:{provider,id,levels:[...],chain:[{model:"provider/id",thinkingLevel},...]}}}`.
+   The generated extension routes `user` requests to chain[0], `continuation`/
+   `direct` to the chain item matching the previous model, and `retry` to the
+   next item after the failed model (clamped at the last).
+5. **Re-verify with a fresh report.** Re-run `report` and compare meters,
+   effective roles, and configured catalog against the proposal before calling
+   the tuning done.
+
+A second Go account can be exposed as a pi provider without ever writing its
+key into a file:
+
+```sh
+node model-tune.mjs providers2            # print the opencode-go2 snippet only
+node model-tune.mjs providers2 --apply    # merge into ~/.pi/agent/models.json (backs up first)
+```
+
+The snippet references `$OPENCODE_GO2_KEY` by env-var name only; the key value
+itself lives in the owner's environment, never in `models.json`, logs, or chat.
+
+## Guardrails
+
+- **Secrets never printed.** Keys live in `~/.pi/agent/auth.json` and
+  `$OPENCODE_GO_KEY2` at runtime. Never echo a key, subscriber id, org/workspace
+  id, or email — the script selects subscription fields explicitly so id fields
+  in the payload cannot leak; keep it that way.
+- **Configured-only models.** Only propose models whose provider is configured
+  (a credential in `auth.json`, or a hand-written provider in `models.json`).
+  A catalog entry alone is not callable.
+- **Thinking level must exist for the model.** Check the model's
+  `thinkingLevels` in the catalog (`thinkingLevelMap` entries that are strings;
+  `null` hides a level). Never assign a level the model does not offer; a role
+  with missing/unknown thinking inherits the session default.
+- **Edit the winning-tier role file only.** Project beats workspace beats
+  global by name, whole-file. Editing a shadowed file changes nothing.
+- **Allowance != nominal cost.** The `costs` estimate is nominal USD at catalog
+  prices. Go plan allowance debits at per-model rates that differ from nominal
+  prices, so the meters are the truth for quota pressure — use `costs` only to
+  compare models against each other and against the per-model caps.
+- The embedded Go caps table is a dated snapshot (owner plan screenshots,
+  2026-12-12, Go tier); re-verify caps in the console before acting on a flag.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `catalog [--json]` | pi catalog + custom providers; per model: type, reasoning, input, thinking levels, context window, cost in/out |
+| `subscription` | Go meters (fiveHour/week/month), term end, last-7-days activity and top models, per account |
+| `costs --requests-per-day N --input-per-request K --output-per-request K [--days 30]` | nominal monthly estimate per Go model vs its cap, flagging >80% |
+| `roles [--cwd DIR]` | effective roles by tier, shadowed files, dead `subagents.agentOverrides`, session default |
+| `report [--cwd DIR]` | markdown: roles + subscription + activity + configured catalog counts |
+| `virtual --config chains.json --out ext.ts` | generate a pi virtual-model router extension with fallback chains |
+| `providers2 [--apply] [--models a,b,c]` | print (or merge) an `opencode-go2` provider snippet referencing `$OPENCODE_GO2_KEY` |
