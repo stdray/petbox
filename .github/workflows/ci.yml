@@ -445,14 +445,19 @@ jobs:
             --dockerCacheFrom=type=gha,scope=arm64 \
             --dockerCacheTo=type=gha,mode=max,scope=arm64
 
-      # Publication, verified from OUTSIDE the build: the ghcr manifest for this exact tag must
-      # say linux/arm64. Also proof that the push job's login and the Cake GHCR path agree.
-      - name: Verify the PUBLISHED manifest is linux/arm64
+      # Publication, verified from OUTSIDE the build: pull the PUBLISHED name (not the local tag),
+      # so this proves the ghcr reference resolves AND yields an arm64 image. `imagetools inspect`
+      # is printed for the record but deliberately NOT grepped for `linux/arm64` — for a
+      # SINGLE-platform image it prints only Name/MediaType/Digest with no platform line at all
+      # (measured: the grep that used to live here failed on an image that was in fact arm64).
+      - name: Verify the PUBLISHED image is linux/arm64
         run: |
           set -euo pipefail
-          docker buildx imagetools inspect "$IMAGE" | tee "$RUNNER_TEMP/manifest.txt"
-          grep -q 'linux/arm64' "$RUNNER_TEMP/manifest.txt" \
-            || { echo "::error::published manifest is not linux/arm64"; exit 1; }
+          docker buildx imagetools inspect "$IMAGE"
+          docker pull --quiet "$IMAGE"
+          PUBLISHED_ARCH=$(docker image inspect --format '{{.Architecture}}' "$IMAGE")
+          echo "published: $IMAGE ($PUBLISHED_ARCH)"
+          [ "$PUBLISHED_ARCH" = "arm64" ] || { echo "::error::published image is $PUBLISHED_ARCH, not arm64"; exit 1; }
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/tags/deploy'
