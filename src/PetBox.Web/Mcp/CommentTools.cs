@@ -47,6 +47,11 @@ public static class CommentTools
 		`body` is GFM markdown — `##` headings and REAL newlines, NOT
 		literal `\n`, NOT `==headings==`. `applied` is the SINGLE source of truth — false = nothing
 		written, see conflicts[]. Requires tasks:write.
+		`board` is TOP-LEVEL (one board per call, never per item) and may be omitted when the
+		items' `node`/`id` references resolve unambiguously for this key — the server derives the
+		board (and projectKey, if the key spans projects). Every item must agree on ONE board; an
+		ambiguous or unresolved batch is an error naming the candidates, and passing board
+		explicitly always wins.
 		`slug` is an OPTIONAL human-readable address for the comment, unique WITHIN ITS OWNING NODE
 		(not globally): it is what lets a body write `[[#slug]]` and get a link that survives a
 		reorder — a position never does. Shape `[a-z][a-z0-9_-]{0,99}`. WRITE-ONCE: a comment that
