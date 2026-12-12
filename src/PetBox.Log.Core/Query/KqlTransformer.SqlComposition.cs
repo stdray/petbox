@@ -2100,9 +2100,11 @@ public static partial class KqlTransformer
 						return true;
 					}
 
-					// DuckDB: native quantile_disc(x, P/100) — spike-verified equal to the nearest-rank formula
-					// on every group (nulls ignored; empty/all-null → NULL). Composed like the other custom
-					// aggregates: g.Select(x => arg).QuantileDisc(p).
+					// DuckDB: native quantile_disc(x, P/100) — verified equal to the nearest-rank formula on every
+					// group (nulls ignored; empty/all-null → NULL). Composed like the other custom aggregates:
+					// g.Select(x => arg).QuantileDisc(p). The fraction is a DECIMAL, never a double: DuckDB's
+					// discrete rank is arch-dependent when it rides on a double (v=[1..10], p=0.9 → 9 on win-x64
+					// but 10 on linux-arm64), while the decimal form is rank-exact on both — see QuantileDisc.
 					if (!TryCompileStorage(args[0].Element, ctx, out var argStorage))
 						return false;
 					var qT = Nullable(argStorage.Type);
@@ -2110,7 +2112,7 @@ public static partial class KqlTransformer
 					agg = (name, Nullable(argLogical), g =>
 					{
 						Expr selected = Expr.Call(SelectM(source, qT), g, qSel);
-						return Expr.Call(AggExtM(nameof(KqlAggregateExpressions.QuantileDisc), qT), selected, Expr.Constant(p / 100.0));
+						return Expr.Call(AggExtM(nameof(KqlAggregateExpressions.QuantileDisc), qT), selected, Expr.Constant((decimal)p / 100m));
 					}
 					);
 					return true;

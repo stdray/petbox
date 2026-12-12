@@ -42,17 +42,26 @@ public static class KqlAggregateExpressions
 		throw new NotSupportedException("KqlAggregateExpressions.MakeSet is SQL-only (native per-dialect json array aggregate)");
 
 	// percentile(x, P) — DuckDB's exact discrete quantile: quantile_disc(x, p) returns the element at the
-	// 1-based nearest rank MAX(1, ceil(n·p)) of the group's non-null values sorted ascending, EXACTLY the
-	// engine's nearest-rank contract (spec kql-percentile: exact nearest-rank, NOT KustoLoco's type-5
-	// interpolation — spike-verified equal to the MAX(1, ceil(n·P/100)) formula on every group). NULLs are
-	// ignored natively; an empty/all-null group yields NULL. DuckDB-only: SQLite has no quantile primitive,
-	// so the transformer routes SQLite percentile through a ROW_NUMBER/COUNT window pre-stage instead.
-	// InlineParameters renders the fraction as a LITERAL (the quantile must be a constant); the CAST AS
-	// DOUBLE is ESSENTIAL: linq2db prints the double G17 (e.g. 0.90000000000000002), which DuckDB would
-	// otherwise type DECIMAL(18,17) and quantile over the EXACT decimal — one rank above the intended
-	// fraction (probe-pinned: quantile_disc(v, 0.90000000000000002) → rank ceil(9.000…2)=10, while
-	// CAST(… AS DOUBLE) restores the original double 0.9 → rank 9, the nearest-rank contract).
-	[Sql.Extension(ProviderName.DuckDB, "quantile_disc({source}, CAST({p} AS DOUBLE))", IsAggregate = true, ServerSideOnly = true, InlineParameters = true)]
-	public static T QuantileDisc<T>([ExprParameter] this IEnumerable<T> source, [ExprParameter] double p) =>
+	// 1-based nearest rank MAX(1, ceil(n·p)) of the group's non-null values sorted ascending, the engine's
+	// nearest-rank contract (spec kql-percentile: exact nearest-rank, NOT KustoLoco's type-5 interpolation —
+	// spike-verified equal to the MAX(1, ceil(n·P/100)) formula on every group). NULLs are ignored natively;
+	// an empty/all-null group yields NULL. DuckDB-only: SQLite has no quantile primitive, so the transformer
+	// routes SQLite percentile through a ROW_NUMBER/COUNT window pre-stage instead, in INTEGER arithmetic.
+	//
+	// The FRACTION MUST STAY A DECIMAL (no `CAST(… AS DOUBLE)` — that form is what this comment used to
+	// recommend, and it is wrong):
+	//   * a DECIMAL fraction is rank-exact. quantile_disc(x, 0.9) = the nearest-rank value in all 36
+	//     (n, p) cases probed — n ∈ {3,5,10,100} × p ∈ {0, .1, .11, .5, .7, .9, .95, .999, 1} — on BOTH
+	//     win-x64 and linux-arm64;
+	//   * a DOUBLE fraction is ARCH-DEPENDENT at the boundary, because the engine's rank then rides on
+	//     float rounding. Measured on DuckDB 1.5.5, same version, same SQL: quantile_disc(x, CAST(0.9 AS
+	//     DOUBLE)) over v=[1..10] is 9 on win-x64 and 10 on linux-arm64; over v=[1..100] it is 90 vs 91.
+	//     (ceil(0.9*10) itself returns 9.0 on both — the rounding happens inside the aggregate, not in the
+	//     literal expression — so this is not something a wider CAST would fix.)
+	// The neighbouring trap is an EXACT-decimal literal rendered from the raw double, e.g. G17
+	// 0.90000000000000002 typed DECIMAL(18,17): that is a rank ABOVE 0.9 and computes rank 10 everywhere.
+	// Hence the transformer passes (decimal)P / 100m — the value 0.9, at decimal scale — not a double.
+	[Sql.Extension(ProviderName.DuckDB, "quantile_disc({source}, {p})", IsAggregate = true, ServerSideOnly = true, InlineParameters = true)]
+	public static T QuantileDisc<T>([ExprParameter] this IEnumerable<T> source, [ExprParameter] decimal p) =>
 		throw new NotSupportedException("KqlAggregateExpressions.QuantileDisc is SQL-only (DuckDB quantile_disc)");
 }

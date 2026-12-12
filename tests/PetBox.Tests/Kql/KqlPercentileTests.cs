@@ -8,6 +8,11 @@ namespace PetBox.Tests.Kql;
 // from the KustoLoco differential (KustoLoco computes a type-5 INTERPOLATED percentile); correctness is
 // pinned here instead by (a) SQLite == DuckDB value-exact cross-backend equality on EVERY query and
 // (b) hand-computed nearest-rank expectations from the MAX(1, ceil(n·P/100)) formula.
+//
+// That cross-backend pin has already earned its keep: it caught DuckDB's discrete rank being
+// ARCHITECTURE-DEPENDENT when the fraction is passed as a double (v=[1..10], p=0.9 → 9 on win-x64, 10 on
+// linux-arm64; v=[1..100], p=0.9 → 90 vs 91). Both boundaries are exercised below, so the pin fails if the
+// DuckDB fraction ever leaves decimal form again (KqlAggregateExpressions.QuantileDisc).
 public sealed class KqlPercentileTests
 {
 	static LogEntryRecord Rec(long id, int level = 2, string serviceKey = "s", string props = "{}") => new()
@@ -84,6 +89,22 @@ public sealed class KqlPercentileTests
 
 		rows.Should().HaveCount(1);
 		rows[0][0].Should().Be(expected);
+	}
+
+	// The SAME kind of boundary on a bigger group, where the failure is unmistakable: n=100, P=90 →
+	// MAX(1, ceil(90.0)) = 90. This is the case that pinned an ARCHITECTURE-DEPENDENT DuckDB rank: with the
+	// fraction passed as a DOUBLE, quantile_disc returned 91 here (and 10 for the n=10 case above) on
+	// linux-arm64, while win-x64 returned 90/9 — the engine's discrete rank riding on float rounding. The
+	// fix lives on OUR side (the fraction is emitted as a DECIMAL — KqlAggregateExpressions.QuantileDisc),
+	// so this also fails if anyone switches the DuckDB fraction back to CAST(… AS DOUBLE).
+	[Fact]
+	public async Task BoundaryOnLargerGroup_IsExactNotFloatRounded()
+	{
+		var data = Enumerable.Range(1, 100).Select(i => Rec(i, i)).ToArray();
+		var rows = await RunBoth(data, "events | summarize P = percentile(Level, 90)");
+
+		rows.Should().HaveCount(1);
+		rows[0][0].Should().Be(90);
 	}
 
 	// A fractional P: [1,2,3], P=99.9 → r = ceil(3·0.999) = ceil(2.997) = 3.
