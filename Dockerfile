@@ -55,9 +55,11 @@ COPY src/common/ ./src/common/
 #
 # NB: this mapping decides what gets COMPILED, nothing else. Vendored native assets are a separate
 # axis and are NOT architecture-checked here — an arm64 image is only as good as the binaries it
-# ships. Known gap today: sqlean's regexp extension is vendored for win-x64/linux-x64 only, so the
-# Log module is broken on linux-arm64 (and unsupported outright on macOS) until observation
-# `log-sqlean-vendored-x64-only` is closed.
+# ships. sqlean's `regexp` extension is vendored per RID (win-x64/linux-x64/linux-arm64/osx-arm64),
+# and a wrong-arch ELF only fails at the FIRST LogDb connection, which a green /health hides — that
+# is exactly why the `arm64` tag's CI job runs SqleanRegexpProbeTests natively BEFORE pushing an
+# arm64 image (`.github/workflows/ci.yml`, job `publish-arm64`). musl is not supported: sqlean
+# publishes glibc assets only.
 RUN case "${TARGETARCH:-amd64}" in \
 		amd64) RID=linux-x64 ;; \
 		arm64) RID=linux-arm64 ;; \

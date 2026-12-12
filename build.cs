@@ -9,6 +9,11 @@ var target = Argument("target", "Default");
 var configuration = Argument("configuration", "Release");
 var dockerImage = Argument("dockerImage", "petbox");
 var dockerTagArgument = Argument("dockerTag", string.Empty);
+// Appended to the computed GitVersion tag, e.g. `arm64` -> `1.2.3-arm64`. For the image built on a
+// non-default platform (`arm64` tag push, native arm64 runner): the plain `<version>` tags are what
+// `deploy` pins prod to and stay amd64, and two architectures must never share a tag or whichever
+// pushes last silently re-points the other.
+var dockerTagSuffix = Argument("dockerTagSuffix", string.Empty);
 var dockerPushEnabled = Argument("dockerPush", false);
 var ghcrRepositoryArgument = Argument("ghcrRepository", string.Empty);
 var dockerTagOutputArgument = Argument("dockerTagOutput", string.Empty);
@@ -233,6 +238,8 @@ Task("Docker")
 	{
 		var gitVersionTag = gitVersion.FullSemVer.Replace('+', '-');
 		var finalTag = string.IsNullOrWhiteSpace(dockerTagArgument) ? gitVersionTag : dockerTagArgument;
+		if (!string.IsNullOrWhiteSpace(dockerTagSuffix))
+			finalTag = $"{finalTag}-{dockerTagSuffix}";
 		computedDockerTag = finalTag;
 		var imageWithTag = $"{dockerImage}:{finalTag}";
 

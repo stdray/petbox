@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['deploy', 'nuget', 'npm', 'npm-wire', 'pypi']
+    tags: ['deploy', 'arm64', 'nuget', 'npm', 'npm-wire', 'pypi']
   # Manual trigger so a `test`-job timing measurement (e.g. an xunit parallelism A/B)
   # doesn't cost a commit to main — before this, every measurement meant pushing
   # something just to get a run, and reading the wall-clock back out via `gh api`
@@ -30,11 +30,15 @@ jobs:
   # Correctness gate. Runs in PARALLEL with `publish` (image build) — `deploy` needs
   # both — so tests and the image build no longer run back-to-back. The image build
   # may still push even if tests fail (harmless: `deploy` is gated on this job).
-  # Skipped on the package-publish tags (nuget/npm/npm-wire/pypi), which carry no app change.
+  # Skipped on the publish-only tags (nuget/npm/npm-wire/pypi, and `arm64`): they carry no
+  # app change of their own — each just moves a pointer onto a commit that already ran this
+  # gate on `main` — while running the full suite again on an x64 runner for an arm-image
+  # request is pure duplicate spend. The `arm64` tag has its own targeted arm64 tests in
+  # `publish-arm64` below, which is where its architecture-specific risk actually lives.
   # `workflow_dispatch` is always allowed through regardless of ref/tag — a manual run
   # is by definition someone deliberately asking for a `test`-job measurement.
   test:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref != 'refs/tags/nuget' && github.ref != 'refs/tags/npm' && github.ref != 'refs/tags/npm-wire' && github.ref != 'refs/tags/pypi')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref != 'refs/tags/nuget' && github.ref != 'refs/tags/npm' && github.ref != 'refs/tags/npm-wire' && github.ref != 'refs/tags/pypi' && github.ref != 'refs/tags/arm64')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -122,7 +126,7 @@ jobs:
   # reachable via `Verify`, which no workflow called. Its own job (not a step in `test`) so the
   # bun/uv toolchains and the SDK checks run in PARALLEL with the .NET suite.
   sdk:
-    if: github.event_name == 'push' && github.ref != 'refs/tags/nuget' && github.ref != 'refs/tags/npm' && github.ref != 'refs/tags/npm-wire' && github.ref != 'refs/tags/pypi'
+    if: github.event_name == 'push' && github.ref != 'refs/tags/nuget' && github.ref != 'refs/tags/npm' && github.ref != 'refs/tags/npm-wire' && github.ref != 'refs/tags/pypi' && github.ref != 'refs/tags/arm64'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -210,7 +214,7 @@ jobs:
     uses: ./.github/workflows/inspect.yml
 
   publish:
-    if: github.event_name == 'push' && github.ref != 'refs/tags/nuget' && github.ref != 'refs/tags/npm' && github.ref != 'refs/tags/npm-wire' && github.ref != 'refs/tags/pypi'
+    if: github.event_name == 'push' && github.ref != 'refs/tags/nuget' && github.ref != 'refs/tags/npm' && github.ref != 'refs/tags/npm-wire' && github.ref != 'refs/tags/pypi' && github.ref != 'refs/tags/arm64'
     runs-on: ubuntu-latest
     outputs:
       dockerTag: ${{ steps.publish.outputs.dockerTag }}
@@ -297,6 +301,153 @@ jobs:
             --dockerCacheFrom=type=gha \
             --dockerCacheTo=type=gha,mode=max
           echo "dockerTag=$(cat "$TAG_FILE")" >> "$GITHUB_OUTPUT"
+
+  # ─── linux-arm64 image on the `arm64` tag: NATIVE arm64 runner, no QEMU ───
+  # A separate tag/job rather than a matrix leg inside `publish`, for one reason that is not
+  # stylistic: the image build runs `GenerateOpenApiDocuments` INSIDE the container, which
+  # EXECUTES the freshly published app. On an x64 host that means running an arm64 binary under
+  # QEMU — slow at best, and the cross path fails outright (work/dockerfile-image-follows-target-arch,
+  # P2). A native arm64 runner removes both problems, and putting it behind its own tag keeps
+  # arm work entirely off the `deploy` critical path: `deploy` still builds, smokes and pins the
+  # amd64 image exactly as before (its `needs:` does not include this job).
+  #
+  # THE TAG: `arm64` — one word, in the row with deploy/nuget/npm/npm-wire/pypi, because the
+  # convention here is "one tag per publish channel". The image tag carries the architecture as
+  # a SUFFIX (`<version>-arm64`, see --dockerTagSuffix below): plain `<version>` tags are what
+  # `deploy` pins prod to and must stay amd64; two architectures must never share a tag, or whichever
+  # pushes last silently re-points the other. No multi-arch manifest here — that is a separate
+  # question (intake/arm64-tests-in-ci-open-questions), and a manifest would change what
+  # `ghcr.io/<repo>:<version>` MEANS for existing pullers.
+  publish-arm64:
+    if: github.event_name == 'push' && github.ref == 'refs/tags/arm64'
+    # GitHub-hosted NATIVE arm64 runner (free on this public repo). Deliberately not an
+    # emulated arm leg on ubuntu-latest: QEMU is what this job exists to avoid.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Same detached-HEAD GitVersion fix as `publish` and the package jobs: a tag checkout is
+      # DETACHED, and without a branch GitVersion stamps the image's APP_VERSION from a synthetic
+      # "no-branch" label instead of main/ci. `arm64` only ever tags a commit that is on `main`
+      # (exactly like `deploy`), so resetting the branch to this commit changes nothing else.
+      - name: Give GitVersion a branch to resolve (tag checkout is otherwise detached HEAD)
+        run: git checkout -B main
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      # Caches are ARCH-SCOPED (the runner.arch value in every key). `runner.os` is "Linux" on
+      # too, so the existing keys would collide with the x64 jobs': reusable for NuGet packages,
+      # actively wrong for the Cake runfile cache, which holds COMPILED per-arch bootstrap output
+      # (restoring the x64 apphost here would hand `dotnet run` a binary this runner cannot exec).
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.csproj', 'Directory.Packages.props', 'global.json') }}
+          restore-keys: nuget-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache Cake runfile build dir
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/dotnet/runfile
+          key: cake-runfile-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.cs', 'global.json', '.config/dotnet-tools.json') }}
+
+      # BEFORE anything is published. These two classes are the ones that have actually caught
+      # architecture divergence: SquleanRegexpProbeTests EXECUTES the vendored per-RID sqlean
+      # `regexp` binary over SQLite (a wrong-arch blob fails only at the first LogDb connection),
+      # and KqlPercentileTests pins the nearest-rank percentile contract, which diverged between
+      # DuckDB on x64 and arm64 until the fraction became DECIMAL. Both are cheap and native here
+      # — no QEMU anywhere in this job.
+      # NOT the full suite, deliberately: `test` already gated this same commit on x64 (the tag
+      # moves onto main's tip), and the arm-specific risk is concentrated in these two classes.
+      - name: Arm64 tests before publish (sqlean + percentile pins, native)
+        run: |
+          set -euo pipefail
+          dotnet test tests/PetBox.Tests/PetBox.Tests.csproj \
+            --filter "FullyQualifiedName~KqlPercentileTests|FullyQualifiedName~SqleanRegexpProbeTests"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # No --platform is passed anywhere, on purpose: the Dockerfile takes TARGETARCH from the
+      # build, so on this NATIVE arm64 runner BuildKit resolves it to arm64 and the publish step
+      # picks `-r linux-arm64` (the Dockerfile fails loudly on any TARGETARCH it does not know).
+      # The Cake `Docker` task passes no --platform either — it never has; adding one would be the
+      # only way to get an amd64 binary out of an arm64 runner, and the verification below fails
+      # the job if that ever happens.
+      # --dockerCacheFrom/To carry scope=arm64 so arm layers never evict or poison the amd64
+      # layer cache that `publish` uses for the deploy image.
+      #
+      # TWO Cake invocations, not one, because PUSH happens between them: the tag suffix and the
+      # architecture are both asserted while the image still exists ONLY locally. A single
+      # `DockerPush` run would already have pushed by the time either could be checked — and the
+      # suffix is the check that matters most: without it the arm build lands on the plain
+      # `<version>` tag that prod's amd64 image owns, and an architecture-only check would happily
+      # approve that clobber. The second invocation rebuilds from the GHA layer cache, so the cost
+      # is the bake plus one more smoke boot, not a second full build.
+      - name: Cake DockerSmoke (build + smoke; NOTHING is pushed yet)
+        id: build-arm64
+        run: |
+          set -euo pipefail
+          chmod +x ./build.sh
+          TAG_FILE="$RUNNER_TEMP/docker-tag.txt"
+          ./build.sh --target=DockerSmoke \
+            --dockerTagSuffix=arm64 \
+            --dockerTagOutput="$TAG_FILE" \
+            --dockerCacheFrom=type=gha,scope=arm64 \
+            --dockerCacheTo=type=gha,mode=max,scope=arm64
+          TAG=$(cat "$TAG_FILE")
+          echo "dockerTag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "IMAGE=ghcr.io/${{ github.repository }}:$TAG" >> "$GITHUB_ENV"
+          echo "built image tag: $TAG"
+          case "$TAG" in
+            *-arm64) ;;
+            *) echo "::error::docker tag '$TAG' does not end in -arm64 (--dockerTagSuffix did not reach the Cake Docker task)"; exit 1 ;;
+          esac
+
+      # Prove the artefact, do not assume it. A native runner makes any answer other than arm64
+      # impossible, which is exactly why it is worth asserting: the cheap check is the one that
+      # catches "someone later pins --platform linux/amd64" or "the runner label changed".
+      - name: Verify the built image is linux/arm64 (before any push)
+        run: |
+          set -euo pipefail
+          LOCAL_ARCH=$(docker image inspect --format '{{.Architecture}}' "$IMAGE")
+          echo "local image: $IMAGE ($LOCAL_ARCH)"
+          [ "$LOCAL_ARCH" = "arm64" ] || { echo "::error::built image is $LOCAL_ARCH, not arm64"; exit 1; }
+
+      - name: Cake DockerPush (push the image built above, same tag)
+        run: |
+          set -euo pipefail
+          ./build.sh --target=DockerPush \
+            --dockerPush=true \
+            --dockerTagSuffix=arm64 \
+            --ghcrRepository=${{ github.repository }} \
+            --dockerCacheFrom=type=gha,scope=arm64 \
+            --dockerCacheTo=type=gha,mode=max,scope=arm64
+
+      # Publication, verified from OUTSIDE the build: the ghcr manifest for this exact tag must
+      # say linux/arm64. Also proof that the push job's login and the Cake GHCR path agree.
+      - name: Verify the PUBLISHED manifest is linux/arm64
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$IMAGE" | tee "$RUNNER_TEMP/manifest.txt"
+          grep -q 'linux/arm64' "$RUNNER_TEMP/manifest.txt" \
+            || { echo "::error::published manifest is not linux/arm64"; exit 1; }
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/tags/deploy'

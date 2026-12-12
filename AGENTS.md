@@ -359,7 +359,10 @@ history now, while the current plan and status are the boards above.
 - **CI:** `.github/workflows/ci.yml` on push to `main` runs the `Test` target; a
   parallel job builds and pushes the Docker image to ghcr.io. Tags trigger extra
   jobs: `deploy` (SSH deploy + post-deploy health smoke), `nuget`/`npm`/`npm-wire`/`pypi`
-  (client publish). Every publishing tag is moved the same way as `deploy`:
+  (client publish), and `arm64` (a linux-arm64 image built on a native arm64 runner and
+  published as `<version>-arm64` — `test`/`sdk`/`publish` are skipped there; the arm job
+  runs its own sqlean+percentile tests before pushing). Every publishing tag is moved
+  the same way as `deploy`:
   `git tag -f <tag> <sha> && git push origin <tag> --force`.
 - **Deploy:** manual `deploy` tag only — move the tag to the target commit and push
   it (`git tag -f deploy <sha> && git push origin deploy --force`). The tag run is a
