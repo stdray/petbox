@@ -1,10 +1,13 @@
 // petbox: managed
 // validate-body.mjs — author-side self-check for a PetBox node/comment body draft.
 //
-// Zero dependencies, no PetBox sources needed. Usage:  node validate-body.mjs <draft.md>
+// Zero dependencies, no PetBox sources needed. Usage:  node validate-body.mjs [--page] <draft.md>
 // Exit: 0 = clean, 1 = violations listed below, 2 = bad usage.
 // A WARNING (missing Why/Зачем lead on a long body, SKILL.md section (e)) is a separate,
 // softer class: it prints to stdout but never changes the exit code, even alone.
+// With --page the draft must also carry leading YAML frontmatter with a `doc:` value
+// (algo | sysdesign | generic) and satisfy that doc type's structural section requirements
+// (see the --page block below); without --page only the checks that were always here run.
 //
 // Shipped as a REAL FILE next to SKILL.md (skill-files.ts's `extraFiles`), materialized by
 // `petbox-wire apply`/`wire` on every skill surface (.claude/skills/petbox-node-authoring/,
@@ -35,9 +38,11 @@ const allowed = new Set(ALLOWED_TAGS.split(" "));
 const forbidden = new Set(FORBIDDEN_TAGS.split(" "));
 const urlFnAttrs = ["fill", "stroke", "marker-start", "marker-mid", "marker-end"];
 
-const file = process.argv[2];
+const argv = process.argv.slice(2);
+const pageMode = argv.includes("--page");
+const file = argv.find((a) => a !== "--page");
 if (!file) {
-  console.error("usage: node validate-body.mjs <draft.md>");
+  console.error("usage: node validate-body.mjs [--page] <draft.md>");
   process.exit(2);
 }
 const raw = readFileSync(file, "utf8");
@@ -102,6 +107,79 @@ for (const m of text.matchAll(tagRx)) {
     if (value && /url\(/i.test(value) && !/^url\(#[A-Za-z][\w:.-]*\)$/.test(value.trim()))
       flag(m.index, attr + '="' + value + '" carries a non-local url(...) — the whole attribute is stripped unless it is exactly url(#id)');
   }
+}
+
+// --- --page: structural checks by document type (doc: frontmatter) ---
+// Opt-in via --page; without the flag none of this runs and behavior above is unchanged.
+// Sections are split on `## ` headings in the fence-blanked `text`, so a heading or a list
+// item inside a code fence never counts — the same exclusion every check above relies on.
+if (pageMode) {
+  const rawLines = raw.split(/\r?\n/);
+  let doc = null;
+  let docLine = 1;
+  let frontmatterClosed = false;
+  const hasFrontmatter = rawLines[0] != null && rawLines[0].replace(/^\uFEFF/, "").trim() === "---";
+  if (hasFrontmatter) {
+    for (let i = 1; i < rawLines.length; i++) {
+      if (rawLines[i].trim() === "---") {
+        frontmatterClosed = true;
+        break;
+      }
+      const m = /^\s*doc\s*:\s*(.*?)\s*$/.exec(rawLines[i]);
+      if (m && doc === null) {
+        doc = m[1].replace(/^["']|["']$/g, "");
+        docLine = i + 1;
+      }
+    }
+  }
+
+  const sectionByName = new Map();
+  let current = null;
+  text.split("\n").forEach((line, i) => {
+    const h = /^##[ \t]+(.*)$/.exec(line);
+    if (h) {
+      const name = h[1].trim();
+      current = sectionByName.get(name) ?? { name, line: i + 1, lines: [] };
+      if (!sectionByName.has(name)) sectionByName.set(name, current);
+    } else if (current) {
+      current.lines.push(line);
+    }
+  });
+  const requireSection = (name) => {
+    if (!sectionByName.has(name))
+      problems.push("line 1: --page doc=" + doc + ": missing required `## " + name + "` section");
+  };
+
+  if (!hasFrontmatter || !frontmatterClosed) {
+    problems.push("line 1: --page requires leading YAML frontmatter (`---` ... `---`) with a `doc:` value");
+  } else if (!doc) {
+    problems.push("line 1: --page frontmatter is missing a `doc:` value (allowed: algo, sysdesign, generic)");
+  } else if (doc !== "algo" && doc !== "sysdesign" && doc !== "generic") {
+    problems.push('line ' + docLine + ': --page unknown doc value "' + doc + '" (allowed: algo, sysdesign, generic)');
+  } else if (doc === "algo") {
+    requireSection("Условие");
+    requireSection("Ловушки");
+    const traps = sectionByName.get("Ловушки");
+    if (traps) {
+      const items = traps.lines.filter((line) => /^\s*(?:[-*+]|\d+[.)])\s+/.test(line)).length;
+      if (items < 2)
+        problems.push(
+          "line " + traps.line + ": --page doc=algo: `## Ловушки` section has fewer than 2 list items (found " + items + ")",
+        );
+    }
+    if (!sectionByName.has("Схема") && !sectionByName.has("Шаги"))
+      problems.push("line 1: --page doc=algo: missing required `## Схема` or `## Шаги` section");
+    const condition = sectionByName.get("Условие");
+    if (condition && !/вернуть|нужно|найти|посчитать|требуется/i.test(condition.lines.join("\n")))
+      console.log(
+        "warning: --page doc=algo: `## Условие` does not say what to return, find or compute " +
+        "(none of вернуть|нужно|найти|посчитать|требуется) — the reader should not have to guess the expected output",
+      );
+  } else if (doc === "sysdesign") {
+    requireSection("Что спросят");
+    requireSection("Как отвечать");
+  }
+  // doc=generic: no section requirements beyond the frontmatter/`doc:` checks above.
 }
 
 // --- warning: a long body should lead with a Why/Зачем section (SKILL.md section (e)) ---
