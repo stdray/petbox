@@ -32,19 +32,40 @@
 
 	<!--
 		Vendored sqlean `regexp` extension (nalgeon/sqlean 0.28.3), loaded per SQLite connection by
-		LoadSqleanRegexpInterceptor. We copy BOTH RID binaries into the output under `sqlean/<rid>/`
-		(win-x64/regexp.dll + linux-x64/regexp.so) regardless of build RID — that keeps the MSBuild
-		simple and RID-agnostic: a plain dev/test build on win-x64 gets win-x64 (used), a
-		`-r linux-x64` self-contained publish gets linux-x64 (used). The extra other-OS file is a
-		harmless few hundred KB that never loads. The interceptor's path resolver picks the right one at
-		runtime by OS (AppContext.BaseDirectory + `sqlean/<rid>/regexp.<ext>`). Prebuilt binaries are
-		glibc-only (no musl asset); prod runtime is Ubuntu-noble-chiseled (glibc), so this loads there.
+		LoadSqleanRegexpInterceptor. We copy ALL FOUR RID binaries into the output under `sqlean/<rid>/`
+		(win-x64/regexp.dll, linux-x64/regexp.so, linux-arm64/regexp.so, osx-arm64/regexp.dylib)
+		regardless of build RID — that keeps the MSBuild simple and RID-agnostic: a plain dev/test build
+		gets all four (used: the one matching the host), a `-r linux-arm64` self-contained publish gets
+		linux-arm64 (used) and the rest are a harmless ~1.7 MB that never loads. The interceptor's path
+		resolver picks one at runtime by (OS, ARCHITECTURE) — not OS alone: an arm64 process loading an
+		x64 blob dies inside dlopen on the first connection — via AppContext.BaseDirectory +
+		`sqlean/<rid>/regexp.<ext>`, and an unsupported pair throws PlatformNotSupportedException that
+		names the pair and points at Features__Logging=false.
+
+		Provenance — straight out of the nalgeon/sqlean 0.28.3 release zips. sha256 OF THE SOURCE ZIP,
+		one line per binary, so a future vendor drop can be re-checked without guessing the release:
+		  native\sqlean-regexp\linux-arm64\regexp.so  (410 688 B)
+		      sqlean-linux-arm64.zip sha256 f35834b444316202e2bbe6f009904e242de84cb2af3d322c22ba8abbe26676f0
+		  native\sqlean-regexp\osx-arm64\regexp.dylib  (391 600 B)
+		      sqlean-macos-arm64.zip sha256 dd0ee79dc1f3ee03c1b5dd4f766a4ab36c395862c3d068f0b2f3c882196d3288
+		The win-x64/linux-x64 binaries came in with an earlier drop and were not re-verified against their
+		own release zips here; re-check them the same way if they are ever re-vendored.
+
+		Prebuilt binaries are glibc-only (sqlean publishes no musl asset, so there is no linux-musl-*
+		RID and Alpine is not supported); prod runtime is Ubuntu-noble-chiseled (glibc), so this loads
+		there.
 	-->
 	<ItemGroup>
 		<None Include="native\sqlean-regexp\win-x64\regexp.dll" Link="sqlean\win-x64\regexp.dll">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 		<None Include="native\sqlean-regexp\linux-x64\regexp.so" Link="sqlean\linux-x64\regexp.so">
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</None>
+		<None Include="native\sqlean-regexp\linux-arm64\regexp.so" Link="sqlean\linux-arm64\regexp.so">
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</None>
+		<None Include="native\sqlean-regexp\osx-arm64\regexp.dylib" Link="sqlean\osx-arm64\regexp.dylib">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
 	</ItemGroup>

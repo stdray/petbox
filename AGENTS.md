@@ -153,6 +153,11 @@ history now, while the current plan and status are the boards above.
    `dotnet test` is fine for the FAST INNER LOOP while
    iterating on one failing test — it runs NONE of those dependencies, so being green on
    it proves nothing about mergeability; always finish on the Cake gate before pushing.
+   **One platform-specific run is deliberately outside the gate:** the Log module loads a
+   vendored native sqlean `regexp` binary chosen by (OS, architecture), so the arm64 half is
+   invisible to a win-x64 host gate — locally it is `bash scripts/test-linux-arm64.sh`
+   (linux-arm64 container under emulation, Kql + Log subset, 20–40 min), while the gate
+   itself stays `./build.ps1 -Target Test`.
    This has bitten main twice from running less than the gate: it went red on formatting
    (`0c768826` "style(tests): format MutationFeedbackPageTests, unbreaking main" — the
    deploy tag run correctly refused to deploy that state), and on 2026-07-13 the deploy
