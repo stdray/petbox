@@ -40,10 +40,19 @@ namespace PetBox.Web.Mcp;
 //
 // WHERE IT SITS (Program.cs): right AFTER McpProjectDefaultFilter, so it sees the RESOLVED
 // projectKey (an injected default is indistinguishable from an explicit one, which is exactly the
-// candidate order this filter promises: explicit projectKey → key default → cross-project scan),
+// candidate order this filter promises: explicit projectKey → key default → cross-project scan — a
+// HARD PREFERENCE, not a union: the first of those that yields a project is the ONLY one scanned),
 // and right BEFORE McpTenantEnforcementFilter, whose authorization must see a projectKey this
 // filter supplied. It is INSIDE McpTracingFilter, so the ambient Activity here is the
 // `mcp.tool <name>` span the injection markers belong on.
+//
+// IT IS OUTSIDE McpToolScopeFilter's CALL GATE, which is why it opens by asking the same question the
+// gate will: a caller that does not hold the tool's declared scope gets NOTHING from this filter — no
+// scan, no injection, no refusal of its own. The verdicts below are deliberately distinguishable
+// ("ambiguous — it matches 'project/board'" vs "could not locate …"), so emitting one before the
+// scope refusal would turn this filter into an existence oracle for a key with no business asking
+// (`McpToolScopeFilter.cs:56-58`: the scope refusal must precede anything that learns about what
+// exists).
 //
 // FAIL-OPEN vs FAIL-CLOSED — the split is deliberate:
 //   * a needed SERVICE missing from request.Services (no project catalog, no tasks service, no
@@ -70,6 +79,14 @@ static class McpNodeAddressFilter
 	public const string BoardInjectedTag = "petbox.arg.board_injected";
 
 	const string ProjectKeyArg = McpProjectDefaultFilter.ProjectKeyArg;
+
+	// Derivation costs one identity-leg call — and its per-project connection — per (authorized project ×
+	// distinct identifier). Proportional at this scale, but not unbounded: past this many DISTINCT
+	// identifiers in ONE call the argument is a batch listing, not an addressed call, and the filter
+	// refuses instead of turning one call into hundreds of scans. Only reachable when something is
+	// actually missing (a caller who passes projectKey+board is never asked), and only for a caller who
+	// HOLDS this tool's scope — the scope check runs first.
+	internal const int MaxDerivationIdentifiers = 128;
 
 	// The tools that address ONE existing node or comment: the identifier they carry is the thing the
 	// (project, board) pair is read off. Everything else is deliberately outside this set — see the
@@ -104,10 +121,36 @@ static class McpNodeAddressFilter
 
 	// ── leg 1: tools/call ──────────────────────────────────────────────────────────────────────
 
+	// Does the caller hold the scope this tool DECLARES? One source — McpToolScopes.Declared, the same
+	// FrozenDictionary the invocation gate and the tools/list trim read — so this filter can never
+	// disagree with the gate about what will be refused, and there is no hand-kept tool→scope table to
+	// fall behind. False (⇒ abstain) on an UNDECLARED tool and on any error reading the claims: the gate
+	// refuses undeclared tools anyway, and abstaining is always the safe direction for a filter that is
+	// not the security boundary.
+	static bool ScopeSatisfied(ClaimsPrincipal? user, string tool)
+	{
+		try
+		{
+			return McpToolScopes.Declared.TryGetValue(tool, out var requirement)
+				&& requirement.IsSatisfiedBy(ApiKeyScopes.GrantedSet(user));
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
 	static async ValueTask InjectAsync(RequestContext<CallToolRequestParams> request, CancellationToken ct)
 	{
 		if (request.Params is not { } p) return;
 		if (p.Name is not { Length: > 0 } tool || !AddressedTools.Contains(tool)) return;
+
+		// SCOPE FIRST. McpToolScopeFilter's call gate is INNER to this filter, so a caller without the
+		// tool's declared scope would otherwise get this filter's verdicts before the refusal it deserves
+		// — and those verdicts are distinguishable ("ambiguous — it matches 'home/work'" vs "could not
+		// locate"), which is an existence oracle for a caller that may not even call the tool. So: no
+		// scope, no derivation at all. The gate then refuses exactly as it did before this filter existed.
+		if (!ScopeSatisfied(request.User, tool)) return;
 
 		// BLANK ≡ ABSENT, before anything else reads the argument — the same reading the sibling filter
 		// applies to projectKey. When this filter runs the sibling has already stripped a blank
@@ -178,9 +221,13 @@ static class McpNodeAddressFilter
 
 	// Which projects may be asked "is this reference yours?", in the promised order:
 	//   explicit projectKey → the key's default project → the projects the CLAIM authorizes.
-	// The third leg is only reached when neither of the first two exists — for a cross-project ("*")
-	// key with no DefaultProjectKey that is every project in the registry, which is the case this card
-	// is about. A SCOPED key never enumerates anything: its claim is its project.
+	// A HARD PREFERENCE, not a union: the first leg that yields a project is the ONLY one that is ever
+	// scanned, so a key whose default names a project never sees a same-named node in someone else's
+	// project — which is also what makes the ambiguity below containable (2+ hits can only ever come
+	// from boards of ONE project, or from the wildcard scan). The third leg is only reached when neither
+	// of the first two resolves — for a cross-project ("*") key with no DefaultProjectKey that is every
+	// project that has a board, which is the case this card is about. A SCOPED key never enumerates
+	// anything: its claim is its project.
 	//
 	// The scan list is ListTaskProjectKeysAsync, not ListProjectKeysAsync: a project with no board row
 	// in core.db cannot hold a node or a comment, and every per-project lookup below opens (and so
@@ -224,7 +271,11 @@ static class McpNodeAddressFilter
 		var refs = new List<string>();
 		if (Text(args, "node") is { } single) refs.Add(single);
 		refs.AddRange(Texts(args, "nodes"));
+		// Dedup BEFORE anything counts or scans: the tool DEDUPS and preserves order, so the same address
+		// repeated three times must cost one lookup — and must not count toward the cap.
+		refs = [.. refs.Distinct(StringComparer.Ordinal)];
 		if (refs.Count == 0) return Decision.None;   // the tool's own "node or nodes is required"
+		if (TooManyToDerive(refs.Count) is { } tooMany) return tooMany;
 
 		var hits = await NodeHitsAsync(tasks, candidates, refs, board, ct);
 		if (hits.Count == 0)
@@ -251,6 +302,7 @@ static class McpNodeAddressFilter
 
 		var addresses = items.Where(Addressed).Select(i => Prop(i, "key")).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
 		if (addresses.Count == 0) return Decision.None;
+		if (TooManyToDerive(addresses.Count) is { } tooMany) return tooMany;
 
 		var perItem = new List<(string Address, IReadOnlyList<Hit> Hits)>();
 		foreach (var address in addresses)
@@ -272,18 +324,24 @@ static class McpNodeAddressFilter
 		if (items.Count == 0) return Decision.None;
 
 		var comments = request.Services?.GetService<ICommentService>();
+		if (items.Any(i => Prop(i, "id") is not null) && comments is null)
+			return Decision.None;   // no comment service — fail open
+
+		// The cap is judged over every DISTINCT address the batch carries, BEFORE any scan.
+		var distinct = items
+			.Select(i => Prop(i, "id") ?? Prop(i, "node"))
+			.OfType<string>()
+			.Distinct(StringComparer.Ordinal)
+			.Count();
+		if (TooManyToDerive(distinct) is { } tooMany) return tooMany;
+
 		var perItem = new List<(string Address, IReadOnlyList<Hit> Hits)>();
 		foreach (var item in items)
 		{
 			if (Prop(item, "id") is { } id)
-			{
-				if (comments is null) return Decision.None;   // no comment service — fail open
-				perItem.Add(($"comment '{id}'", await CommentHitsAsync(comments, tasks, candidates, id, board, ct)));
-			}
+				perItem.Add(($"comment '{id}'", await CommentHitsAsync(comments!, tasks, candidates, id, board, ct)));
 			else if (Prop(item, "node") is { } node)
-			{
 				perItem.Add(($"node '{node}'", await NodeHitsAsync(tasks, candidates, [node], board, ct)));
-			}
 		}
 
 		return Batch(perItem, candidates, needProject, needBoard, new BatchWording("comment", "comments_upsert", "items"));
@@ -373,6 +431,16 @@ static class McpNodeAddressFilter
 		return new Decision(needProject ? all[0].Project : null, needBoard ? all[0].Board : null, null);
 	}
 
+	// The cap, as a verdict: `null` = under it, carry on. Deliberately an ERROR rather than a silent
+	// fallback to "no derivation" — the call asked for one and cannot get it, and a caller that never
+	// passes board/projectKey would otherwise see the binder's opaque `board: missing` again.
+	static Decision? TooManyToDerive(int distinct) =>
+		distinct <= MaxDerivationIdentifiers
+			? null
+			: Decision.Fail(
+				$"cannot derive the board/project from {distinct} distinct identifiers (the cap is "
+				+ $"{MaxDerivationIdentifiers}) — pass board and projectKey explicitly, or split the call.");
+
 	// A reference that resolves to a PROJECT but whose board must not be derived (comments_search).
 	static Decision ProjectOnly(
 		string noun, string address, List<string> projects, IReadOnlyList<string> candidates, IReadOnlyList<Hit> hits)
@@ -440,11 +508,18 @@ static class McpNodeAddressFilter
 	static string Ambiguous(string noun, IReadOnlyList<Hit> hits, string advice) =>
 		$"{noun} is ambiguous — it matches {Describe(hits)}. {advice}.";
 
+	// Cross-project batches get their own noun: "the same board name in two projects" and "two boards in
+	// one project" fail for different reasons, and the wording has to say which one happened.
 	static string BatchConflict(
-		IReadOnlyList<(string Address, IReadOnlyList<Hit> Hits)> perItem, BatchWording wording) =>
-		$"the batch spans more than one board ({string.Join("; ", perItem.Select(x => $"{x.Address} → {Describe(x.Hits)}"))}) — "
-		+ $"a {wording.Verb} call targets ONE board: `{wording.Arg}` is top-level, not per item. Split the batch by board, "
-		+ "or pass board explicitly.";
+		IReadOnlyList<(string Address, IReadOnlyList<Hit> Hits)> perItem, BatchWording wording)
+	{
+		var hits = perItem.SelectMany(x => x.Hits).Distinct().ToList();
+		var axis = hits.Select(h => h.Project).Distinct(StringComparer.Ordinal).Count() > 1 ? "project" : "board";
+		return $"the batch spans more than one {axis} "
+			+ $"({string.Join("; ", perItem.Select(x => $"{x.Address} → {Describe(x.Hits)}"))}) — "
+			+ $"a {wording.Verb} call targets ONE {(axis == "project" ? "project and board" : "board")}: `{wording.Arg}` is top-level, "
+			+ "not per item. Split the batch by board, or pass board explicitly.";
+	}
 
 	static string BoardRequiredToCreate(IReadOnlyList<string> keys) =>
 		$"board is required to create: this batch creates {Quote(keys)} and a create has no existing node to read a board from. "

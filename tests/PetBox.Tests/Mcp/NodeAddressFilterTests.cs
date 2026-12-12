@@ -33,6 +33,7 @@ public sealed class NodeAddressFilterFixture : IAsyncLifetime
 
 	const string ScopedKey = "yb_key_na_scoped";
 	const string StarKey = "yb_key_na_star";   // "*" claim, NO DefaultProjectKey — the derivation case
+	const string NoScopeKey = "yb_key_na_noscope";   // no tasks scope at all — the existence-oracle probe
 	const string Scopes = "tasks:read,tasks:write";
 
 	readonly WebApplicationFactory<Program> _factory;
@@ -42,6 +43,9 @@ public sealed class NodeAddressFilterFixture : IAsyncLifetime
 
 	public McpClient Scoped { get; private set; } = null!;
 	public McpClient Star { get; private set; } = null!;
+	// In the fixture's own project, but WITHOUT tasks:read — every addressed call must be refused by the
+	// scope gate with ONE fixed message, whatever the identifier names.
+	public McpClient NoScope { get; private set; } = null!;
 
 	// Seeded addresses the tests address BY.
 	public string AlphaId { get; private set; } = "";      // nahome/work/alpha (unique slug in its project)
@@ -91,10 +95,18 @@ public sealed class NodeAddressFilterFixture : IAsyncLifetime
 				Scopes = Scopes,
 				CreatedAt = DateTime.UtcNow,
 			});
+			await db.InsertAsync(new ApiKey
+			{
+				Key = NoScopeKey,
+				ProjectKey = Home,
+				Scopes = "memory:read",
+				CreatedAt = DateTime.UtcNow,
+			});
 		}
 
 		Scoped = await ConnectAsync(ScopedKey);
 		Star = await ConnectAsync(StarKey);
+		NoScope = await ConnectAsync(NoScopeKey);
 		foreach (var tool in await Star.ListToolsAsync()) _starTools[tool.Name] = tool;
 
 		// Seeded with EXPLICIT projectKey+board on every call, so the fixture itself never depends on
@@ -207,6 +219,32 @@ public sealed class NodeAddressFilterTests : IClassFixture<NodeAddressFilterFixt
 
 	static string Text(CallToolResult result) => NodeAddressFilterFixture.Text(result);
 
+	// ── the scope gate comes FIRST ─────────────────────────────────────────────────────────────
+
+	// McpNodeAddressFilter sits OUTSIDE McpToolScopeFilter's call gate, so without its own scope check
+	// its verdicts would arrive before the refusal a scope-less caller deserves — and they are
+	// distinguishable. This is the oracle test: an EXISTING identifier and a NONEXISTENT one must produce
+	// the byte-identical scope refusal, and it must name no project or board.
+	[Fact]
+	public async Task MissingScope_AnswersIdentically_ForAnExistingAndAMissingIdentifier()
+	{
+		var existing = await _fx.NoScope.CallToolAsync(
+			"tasks_node_get", NodeAddressFilterFixture.ToArgs(new { node = _fx.AlphaId, bodyLen = 0 }));
+		var missing = await _fx.NoScope.CallToolAsync(
+			"tasks_node_get", NodeAddressFilterFixture.ToArgs(new { node = new string('0', 32), bodyLen = 0 }));
+
+		existing.IsError.Should().Be(true);
+		missing.IsError.Should().Be(true);
+		Text(existing).Should().Be(Text(missing),
+			"the refusal must not depend on whether the identifier exists — that difference IS the oracle");
+		// The refusal must be the gate's, not this filter's: no project/board name, no ambiguity or
+		// not-found verdict. (The envelope's `detail` carries the stack trace, so the check is on the
+		// fixture's own identifiers plus this filter's vocabulary, not on the word "work".)
+		Text(existing).Should().Contain("lacks required scope")
+			.And.NotContain(Home).And.NotContain(Other)
+			.And.NotContain("ambiguous").And.NotContain("could not locate").And.NotContain("cap is");
+	}
+
 	// ── leg 1: board derivation ────────────────────────────────────────────────────────────────
 
 	// THE headline case from the card: a project-scoped key addresses a node by its NodeId and omits
@@ -220,6 +258,61 @@ public sealed class NodeAddressFilterTests : IClassFixture<NodeAddressFilterFixt
 		var node = result.StructuredContent!.Value.GetProperty("nodes")[0];
 		node.GetProperty("board").GetString().Should().Be("work");
 		node.GetProperty("node").GetProperty("key").GetString().Should().Be("alpha");
+	}
+
+	// A blank argument is ABSENT (the sibling filter's reading of projectKey, applied to board too).
+	[Fact]
+	public async Task BlankBoard_IsTreatedAsAbsent_AndDerived()
+	{
+		var result = await ScopedAsync("tasks_node_get", new { node = _fx.AlphaId, board = "", bodyLen = 0 });
+
+		result.IsError.Should().NotBe(true, Text(result));
+		result.StructuredContent!.Value.GetProperty("nodes")[0].GetProperty("board").GetString().Should().Be("work");
+	}
+
+	// The same address repeated is ONE lookup: the derivation cost must not grow with a sloppy batch.
+	[Fact]
+	public async Task RepeatedRefs_DeriveOnce()
+	{
+		var result = await ScopedAsync("tasks_node_get", new
+		{
+			nodes = new[] { _fx.AlphaId, _fx.AlphaId, _fx.AlphaId },
+			bodyLen = 0,
+		});
+
+		result.IsError.Should().NotBe(true, Text(result));
+		var nodes = result.StructuredContent!.Value.GetProperty("nodes");
+		nodes.GetArrayLength().Should().Be(1);
+		nodes[0].GetProperty("board").GetString().Should().Be("work");
+	}
+
+	// …and dedup happens BEFORE the cap, so a big batch of the SAME address still derives.
+	[Fact]
+	public async Task RepeatedRefs_DoNotCountTowardTheCap()
+	{
+		var result = await ScopedAsync("tasks_node_get", new
+		{
+			nodes = Enumerable.Repeat(_fx.AlphaId, 200).ToArray(),
+			bodyLen = 0,
+		});
+
+		result.IsError.Should().NotBe(true, Text(result));
+		result.StructuredContent!.Value.GetProperty("nodes").GetArrayLength().Should().Be(1);
+	}
+
+	// A batch of DISTINCT addresses is a listing, not an addressed call: past the cap the filter refuses
+	// instead of turning one call into hundreds of scans.
+	[Fact]
+	public async Task DistinctRefsOverTheCap_AreRefused()
+	{
+		var ids = Enumerable.Range(0, 200).Select(i => i.ToString("x8").PadLeft(32, '0')).ToArray();
+
+		var result = await ScopedAsync("tasks_node_get", new { nodes = ids, bodyLen = 0 });
+
+		result.IsError.Should().Be(true);
+		Text(result).Should().Contain("200 distinct identifiers")
+			.And.Contain(McpNodeAddressFilter.MaxDerivationIdentifiers.ToString())
+			.And.Contain("pass board and projectKey explicitly");
 	}
 
 	// A slug is derived the same way, board by board within the authorized project.
