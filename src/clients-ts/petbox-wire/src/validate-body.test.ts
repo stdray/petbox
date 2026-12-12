@@ -1,5 +1,6 @@
-// Behaviour tests for petbox-node-authoring's validate-body.mjs — specifically the WARNING level
-// (work: node-authoring-why-and-term-definitions). The validator's structural checks (SVG
+// Behaviour tests for petbox-node-authoring's validate-body.mjs — the WARNING level
+// (work: node-authoring-why-and-term-definitions) and the opt-in `--page` structural checks
+// by doc type (work: unified-format-validator-structural). The validator's structural checks (SVG
 // allowlist, pseudo-headings, ...) are pinned against MarkdownRenderer by the .NET drift guard
 // (NodeAuthoringSkillSvgDriftTests.cs); this file covers the softer, non-mechanical norm added on
 // top of that: a long body should lead with a `## Why` / `## Зачем` section, and a violation of
@@ -18,12 +19,15 @@ import { test } from "node:test";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const VALIDATOR = join(HERE, "templates", "petbox-node-authoring", "validate-body.mjs");
 
-function runValidator(draft: string): { stdout: string; stderr: string; status: number | null } {
+function runValidator(
+  draft: string,
+  args: readonly string[] = [],
+): { stdout: string; stderr: string; status: number | null } {
   const dir = mkdtempSync(join(tmpdir(), "petbox-validate-body-"));
   const draftPath = join(dir, "draft.md");
   try {
     writeFileSync(draftPath, draft, "utf8");
-    const res = spawnSync(process.execPath, [VALIDATOR, draftPath], { encoding: "utf8" });
+    const res = spawnSync(process.execPath, [VALIDATOR, ...args, draftPath], { encoding: "utf8" });
     return { stdout: res.stdout ?? "", stderr: res.stderr ?? "", status: res.status };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -59,6 +63,36 @@ const LONG_BODY_WITH_ZACHEM = [
 
 const SHORT_BODY_NO_WHY = "## Mechanism\n\nOne short paragraph, well under the line threshold.";
 
+const pageDraft = (frontmatter: readonly string[], body: readonly string[]): string =>
+  ["---", ...frontmatter, "---", "", ...body].join("\n");
+
+// A complete doc=algo page: Условие states the expected output (нужно/вернуть), Ловушки has
+// two items, Схема present. Exactly 10 non-empty lines, so the unrelated Why warning stays out.
+const ALGO_OK = pageDraft(["doc: algo"], [
+  "## Условие",
+  "",
+  "Нужно вернуть сумму двух чисел.",
+  "",
+  "## Ловушки",
+  "",
+  "- Граница пустого входа.",
+  "- Переполнение на больших значениях.",
+  "",
+  "## Схема",
+  "",
+  "Вход -> сумма.",
+]);
+
+const ALGO_NO_TRAPS = pageDraft(["doc: algo"], [
+  "## Условие",
+  "",
+  "Нужно вернуть сумму двух чисел.",
+  "",
+  "## Схема",
+  "",
+  "Вход -> сумма.",
+]);
+
 test("validate-body.mjs: long body without a Why/Зачем lead warns on stdout, exit 0", () => {
   const { stdout, status } = runValidator(LONG_BODY_NO_WHY);
   assert.equal(status, 0, "a missing Why lead is a warning, not a violation — exit must stay 0");
@@ -90,4 +124,121 @@ test("validate-body.mjs: a real violation still exits 1 even when the Why warnin
   assert.equal(status, 1, "a real violation must still fail the gate");
   assert.match(stderr, /pseudo-heading/, "the violation itself is reported on stderr as before");
   assert.match(stdout, /warning:/, "the warning is independent and still prints alongside the violation");
+});
+
+test("validate-body.mjs --page: missing frontmatter is a violation", () => {
+  const body = ALGO_OK.slice(ALGO_OK.indexOf("## Условие"));
+  const { stderr, status } = runValidator(body, ["--page"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /--page requires leading YAML frontmatter/);
+});
+
+test("validate-body.mjs --page: frontmatter without doc: is a violation", () => {
+  const draft = pageDraft(["title: Без типа"], ["## Условие", "", "Нужно вернуть сумму."]);
+  const { stderr, status } = runValidator(draft, ["--page"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /missing a `doc:` value/);
+});
+
+test("validate-body.mjs --page: an unknown doc value is a violation", () => {
+  const draft = pageDraft(["doc: essay"], ["## Условие", "", "Нужно вернуть сумму."]);
+  const { stderr, status } = runValidator(draft, ["--page"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /line 2: --page unknown doc value "essay"/);
+});
+
+test("validate-body.mjs --page doc=algo: a missing Ловушки section is a violation", () => {
+  const { stderr, status } = runValidator(ALGO_NO_TRAPS, ["--page"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /missing required `## Ловушки` section/);
+});
+
+test("validate-body.mjs --page doc=algo: Ловушки with only one list item is a violation", () => {
+  const draft = pageDraft(["doc: algo"], [
+    "## Условие",
+    "",
+    "Нужно вернуть сумму двух чисел.",
+    "",
+    "## Ловушки",
+    "",
+    "- Только одна ловушка.",
+    "",
+    "## Схема",
+    "",
+    "Вход -> сумма.",
+  ]);
+  const { stderr, status } = runValidator(draft, ["--page"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /`## Ловушки` section has fewer than 2 list items \(found 1\)/);
+});
+
+test("validate-body.mjs --page doc=algo: list items inside a code fence do not count toward Ловушки", () => {
+  const draft = pageDraft(["doc: algo"], [
+    "## Условие",
+    "",
+    "Нужно вернуть сумму двух чисел.",
+    "",
+    "## Ловушки",
+    "",
+    "- Только одна настоящая ловушка.",
+    "",
+    "```md",
+    "- Фейковая ловушка в коде.",
+    "- Вторая фейковая.",
+    "```",
+    "",
+    "## Схема",
+    "",
+    "Вход -> сумма.",
+  ]);
+  const { stderr, status } = runValidator(draft, ["--page"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /fewer than 2 list items \(found 1\)/, "fenced items are blanked before counting");
+});
+
+test("validate-body.mjs --page doc=algo: a complete page is clean", () => {
+  const { stdout, stderr, status } = runValidator(ALGO_OK, ["--page"]);
+  assert.equal(status, 0);
+  assert.doesNotMatch(stderr, /violation/);
+  assert.match(stdout, /OK — no author-facing violations/);
+});
+
+test("validate-body.mjs --page doc=algo: Условие without an expected-output verb warns but keeps exit 0", () => {
+  const draft = pageDraft(["doc: algo"], [
+    "## Условие",
+    "",
+    "Даны два числа a и b.",
+    "",
+    "## Ловушки",
+    "",
+    "- Граница пустого входа.",
+    "- Переполнение на больших значениях.",
+    "",
+    "## Схема",
+    "",
+    "Вход -> сумма.",
+  ]);
+  const { stdout, status } = runValidator(draft, ["--page"]);
+  assert.equal(status, 0, "the Условие wording check is a warning, not a violation");
+  assert.match(stdout, /warning: --page doc=algo: `## Условие` does not say what to return/);
+});
+
+test("validate-body.mjs --page doc=sysdesign: a missing Как отвечать section is a violation", () => {
+  const draft = pageDraft(["doc: sysdesign"], ["## Что спросят", "", "Как спроектировать короткий URL."]);
+  const { stderr, status } = runValidator(draft, ["--page"]);
+  assert.equal(status, 1);
+  assert.match(stderr, /missing required `## Как отвечать` section/);
+});
+
+test("validate-body.mjs --page doc=generic: no section requirements", () => {
+  const draft = pageDraft(["doc: generic"], ["## Заметки", "", "Одна секция — и этого достаточно."]);
+  const { stdout, status } = runValidator(draft, ["--page"]);
+  assert.equal(status, 0);
+  assert.match(stdout, /OK — no author-facing violations/);
+});
+
+test("validate-body.mjs without --page: structural page requirements do not apply", () => {
+  const { stdout, status } = runValidator(ALGO_NO_TRAPS);
+  assert.equal(status, 0, "the same draft that fails --page must pass Profile N unchanged");
+  assert.match(stdout, /OK — no author-facing violations/);
 });
