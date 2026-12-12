@@ -311,6 +311,10 @@ jobs:
   # arm work entirely off the `deploy` critical path: `deploy` still builds, smokes and pins the
   # amd64 image exactly as before (its `needs:` does not include this job).
   #
+  # THIS JOB RUNS THE FULL GATE, exactly like the x64 `test` job (owner decision): every
+  # architecture proves the whole suite on itself and nothing is delegated between them. The arm
+  # suite runs FIRST, before the image build and push, so a red arm run publishes nothing.
+  #
   # THE TAG: `arm64` — one word, in the row with deploy/nuget/npm/npm-wire/pypi, because the
   # convention here is "one tag per publish channel". The image tag carries the architecture as
   # a SUFFIX (`<version>-arm64`, see --dockerTagSuffix below): plain `<version>` tags are what
@@ -344,9 +348,10 @@ jobs:
           bun-version: latest
 
       # Caches are ARCH-SCOPED (the runner.arch value in every key). `runner.os` is "Linux" on
-      # too, so the existing keys would collide with the x64 jobs': reusable for NuGet packages,
-      # actively wrong for the Cake runfile cache, which holds COMPILED per-arch bootstrap output
-      # (restoring the x64 apphost here would hand `dotnet run` a binary this runner cannot exec).
+      # this arm64 runner too, so the existing keys would collide with the x64 jobs': reusable for
+      # NuGet packages, actively wrong for the Cake runfile cache, which holds COMPILED per-arch
+      # bootstrap output (restoring the x64 apphost here would hand `dotnet run` a binary this
+      # runner cannot exec).
       - name: Cache NuGet packages
         uses: actions/cache@v4
         with:
@@ -360,19 +365,48 @@ jobs:
           path: ~/.local/share/dotnet/runfile
           key: cake-runfile-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build.cs', 'global.json', '.config/dotnet-tools.json') }}
 
-      # BEFORE anything is published. These two classes are the ones that have actually caught
-      # architecture divergence: SquleanRegexpProbeTests EXECUTES the vendored per-RID sqlean
-      # `regexp` binary over SQLite (a wrong-arch blob fails only at the first LogDb connection),
-      # and KqlPercentileTests pins the nearest-rank percentile contract, which diverged between
-      # DuckDB on x64 and arm64 until the fraction became DECIMAL. Both are cheap and native here
-      # — no QEMU anywhere in this job.
-      # NOT the full suite, deliberately: `test` already gated this same commit on x64 (the tag
-      # moves onto main's tip), and the arm-specific risk is concentrated in these two classes.
-      - name: Arm64 tests before publish (sqlean + percentile pins, native)
-        run: |
-          set -euo pipefail
-          dotnet test tests/PetBox.Tests/PetBox.Tests.csproj \
-            --filter "FullyQualifiedName~KqlPercentileTests|FullyQualifiedName~SqleanRegexpProbeTests"
+      # Playwright's browsers are per-ARCH binaries, so this cache is arch-scoped too — restoring
+      # the x64 chromium here would hand the E2E suite an executable this runner cannot start.
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: echo "version=$(grep -oP '(?<=Include="Microsoft.Playwright" Version=")[^"]+' Directory.Packages.props)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
+
+      - name: Ensure build script is executable
+        run: chmod +x ./build.sh
+
+      # THE FULL GATE, on arm, before anything is published — the same single `Test` target the
+      # `test` job runs on x64 (format + build + unit + E2E + the Category=Slow tests), not a
+      # hand-picked subset. Owner decision: each architecture runs its OWN complete suite, because
+      # a subset only re-checks what is already known to pass — the divergences worth finding are
+      # in the classes nobody thought to name. The earlier targeted filter
+      # (KqlPercentileTests|SqleanRegexpProbeTests) is gone; both classes are part of this run
+      # anyway.
+      #
+      # `--playwrightWithDeps=true` is the ONE deliberate difference from the x64 `test` job, which
+      # passes false because its hosted image is documented to carry Chrome's shared libraries. The
+      # arm64 hosted image is not covered by that assumption, and a missing libnss3/libgbm1 shows up
+      # as a chromium that will not launch — i.e. as a red E2E suite that says nothing about the
+      # code. `install-deps` is Playwright's own supported path and costs about a minute here.
+      # `--slowTests=true` mirrors the x64 job: without it the Category=Slow race repro would be
+      # skipped on BOTH architectures and silently stop running anywhere.
+      - name: Cake Test target on arm64 (format + build + unit + E2E + slow)
+        run: ./build.sh --target=Test --playwrightWithDeps=true --slowTests=true
+
+      # Same `if: always()` reasoning as the x64 job: a red run is the run whose telemetry matters.
+      # Distinct artifact name so the two architectures can never collide on one run.
+      - name: Upload TRX test-result artifacts (arm64)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trx-test-results-arm64
+          path: artifacts/test-results/**/*.trx
+          if-no-files-found: warn
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
