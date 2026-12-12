@@ -413,8 +413,13 @@ jobs:
             --dockerCacheTo=type=gha,mode=max,scope=arm64
           TAG=$(cat "$TAG_FILE")
           echo "dockerTag=$TAG" >> "$GITHUB_OUTPUT"
+          # TWO names for the same image: the Cake `Docker` task tags it LOCALLY under `dockerImage`
+          # (build.cs default `petbox`), and `DockerPush` is what adds the ghcr path when it pushes.
+          # Checking the ghcr name before the push would just be "no such image" (measured, first
+          # run of this job).
+          echo "LOCAL_IMAGE=petbox:$TAG" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${{ github.repository }}:$TAG" >> "$GITHUB_ENV"
-          echo "built image tag: $TAG"
+          echo "built image tag: $TAG (local: petbox:$TAG)"
           case "$TAG" in
             *-arm64) ;;
             *) echo "::error::docker tag '$TAG' does not end in -arm64 (--dockerTagSuffix did not reach the Cake Docker task)"; exit 1 ;;
@@ -426,8 +431,8 @@ jobs:
       - name: Verify the built image is linux/arm64 (before any push)
         run: |
           set -euo pipefail
-          LOCAL_ARCH=$(docker image inspect --format '{{.Architecture}}' "$IMAGE")
-          echo "local image: $IMAGE ($LOCAL_ARCH)"
+          LOCAL_ARCH=$(docker image inspect --format '{{.Architecture}}' "$LOCAL_IMAGE")
+          echo "local image: $LOCAL_IMAGE ($LOCAL_ARCH); ghcr target: $IMAGE"
           [ "$LOCAL_ARCH" = "arm64" ] || { echo "::error::built image is $LOCAL_ARCH, not arm64"; exit 1; }
 
       - name: Cake DockerPush (push the image built above, same tag)
