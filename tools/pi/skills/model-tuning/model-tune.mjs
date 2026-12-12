@@ -153,7 +153,7 @@ export function formatActivity(activity, days = 7) {
       date: entryDate(e),
       cost: entryCostUsd(e),
       tokens: entryNumber(e, ["tokens", "totalTokens", "tokenCount"]),
-      requests: entryNumber(e, ["requests", "requestCount", "request_count"]),
+      requests: entryNumber(e, ["totalRequests", "requests", "requestCount", "request_count"]),
     }))
     .sort((a, b) => a.date.localeCompare(b.date));
   const sliced = Number.isFinite(days) && days > 0 ? rows.slice(-days) : rows;
@@ -185,9 +185,12 @@ export function formatTopModels(activity) {
               ? e.name
               : undefined;
       if (!model) return undefined;
-      const req = entryNumber(e, ["requests", "requestCount", "count"]);
+      const req = entryNumber(e, ["totalRequests", "requests", "requestCount", "count"]);
       const tok = entryNumber(e, ["tokens", "totalTokens"]);
-      return `${model}: ${req} requests${tok ? ` tokens ${tok}` : ""} cost ${fmtUsd(entryCostUsd(e))}`;
+      const hasCost = ["costMicroCents", "totalCostMicroCents", "microCents", "costUsd", "costUSD", "usd", "cost"].some(
+        (k) => e[k] !== undefined,
+      );
+      return `${model}: ${req} requests${tok ? ` tokens ${tok}` : ""}${hasCost ? ` cost ${fmtUsd(entryCostUsd(e))}` : ""}`;
     })
     .filter(Boolean);
   return lines.length ? `top models by requests:\n${lines.join("\n")}` : "";

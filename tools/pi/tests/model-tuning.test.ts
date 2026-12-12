@@ -16,7 +16,9 @@ import {
 	capForModel,
 	decideRoute,
 	estimateMonthlyUsd,
+	formatActivity,
 	formatMeters,
+	formatTopModels,
 	microToUsd,
 	parseFrontmatter,
 	resolveRoles,
@@ -281,6 +283,33 @@ test("buildProviders2Snippet: env-ref apiKey only, correct baseUrl, pi model fie
 });
 
 // --- buildVirtualExtension --------------------------------------------------
+
+// Real /api/activity/go shapes (measured live): numeric fields are STRINGS,
+// daily rows carry "totalRequests", model rows carry NO cost field.
+const ACTIVITY_FIXTURE = {
+	daily: [{ date: "2026-12-09", totalCostMicroCents: "351085670", totalTokens: "132880112", totalRequests: "688" }],
+	models: [{ provider: "opencode-go", model: "deepseek-v4.1-flash", totalRequests: "4367" }],
+};
+
+test("formatActivity parses string totalRequests from the real daily shape", () => {
+	const out = formatActivity(ACTIVITY_FIXTURE);
+	assert.ok(out.includes("2026-12-09:"), out);
+	assert.ok(out.includes("tokens 132880112"), out);
+	assert.ok(out.includes("requests 688"), out);
+	assert.ok(!out.includes("requests 0"), out);
+});
+
+test("formatTopModels parses totalRequests and omits cost when the row has no cost field", () => {
+	const out = formatTopModels(ACTIVITY_FIXTURE);
+	assert.ok(out.includes("deepseek-v4.1-flash: 4367 requests"), out);
+	assert.ok(!out.includes("cost $0.00"), out);
+	assert.ok(!out.includes("cost"), out);
+});
+
+test("formatTopModels still prints cost when a cost field is present", () => {
+	const out = formatTopModels({ models: [{ model: "some-model", totalRequests: "10", totalCostMicroCents: "100000000" }] });
+	assert.ok(out.includes("cost $1.00"), out);
+});
 
 test("buildVirtualExtension embeds decideRoute source and registers each role", () => {
 	const src = buildVirtualExtension({
