@@ -27,6 +27,7 @@ IMAGE=${IMAGE:-mcr.microsoft.com/dotnet/sdk:10.0.103}
 PLATFORM=${PLATFORM:-linux/arm64}
 LOG=${LOG:-.tmp/linux-arm64.log}
 ARTIFACTS_DIR=${ARTIFACTS_DIR:-.tmp/linux-arm64-artifacts}
+LOG_DIR=$(dirname "$LOG")
 
 # Git Bash/MSYS rewrites every argument that LOOKS like a POSIX path: `--entrypoint /bin/sh` arrives at
 # docker as `C:/Program Files/Git/usr/bin/sh`, and `-w /src` would arrive as `C:\src`. Container paths
@@ -46,7 +47,7 @@ command -v docker >/dev/null 2>&1 \
 docker info >/dev/null 2>&1 \
 	|| fail "the docker daemon is not reachable. Start Docker Desktop (or the docker service) and re-run."
 
-mkdir -p .tmp "$ARTIFACTS_DIR" "$HOME/.nuget/packages"
+mkdir -p "$LOG_DIR" "$ARTIFACTS_DIR" "$HOME/.nuget/packages"
 
 # PetBox.Tests.Kql is the Log module's SQL surface (the KQL translator, its SQLite/DuckDB substrate and
 # SqleanRegexpProbeTests, which EXECUTES regexp_like — 1059 tests, ~16 s on an x64 host). Deliberately NOT
@@ -61,12 +62,36 @@ host_path() {
 	if command -v cygpath >/dev/null 2>&1; then cygpath -w "$1"; else printf '%s' "$1"; fi
 }
 
-echo "test-linux-arm64: probing $PLATFORM emulation with $IMAGE (first run pulls the image)..."
-probe=$(docker run --rm --platform "$PLATFORM" --entrypoint /bin/sh "$IMAGE" -c 'uname -m' 2>&1) \
-	|| fail "cannot start a $PLATFORM container:
-$probe
+# Fetch the image BEFORE probing. A cold machine has no image yet, and a probe that doubles as the pull
+# merges docker's progress output into the value it then compares — on a first run the guard below fired
+# with "emulation is not actually active" over an image that was merely still downloading. Pull is its own
+# step, its own failure, and its own message.
+echo "test-linux-arm64: pulling $IMAGE for $PLATFORM (silent unless it fails — a cold pull is ~1 GB)..."
+pull_err="$LOG_DIR/linux-arm64-pull.err"
+if ! docker pull --platform "$PLATFORM" "$IMAGE" >/dev/null 2>"$pull_err"; then
+	fail "cannot pull $IMAGE for $PLATFORM:
+$(cat "$pull_err")
+That is a registry/daemon problem, not emulation: check the docker daemon, network access and 'docker login'. If the text above says the platform or manifest is unavailable, the tag has no $PLATFORM image."
+fi
+
+echo "test-linux-arm64: probing $PLATFORM emulation (image is local now, so anything on stderr is real)..."
+# stderr goes to a file, NOT into $probe: the guard compares $probe against aarch64, and any docker warning
+# mixed into it would read as "wrong architecture". The file is printed only when the guard trips, so no
+# diagnostic is lost.
+probe_err="$LOG_DIR/linux-arm64-probe.err"
+probe_status=0
+probe=$(docker run --rm --platform "$PLATFORM" --entrypoint /bin/sh "$IMAGE" -c 'uname -m' 2>"$probe_err") \
+	|| probe_status=$?
+if [ "$probe_status" -ne 0 ]; then
+	fail "cannot start a $PLATFORM container (exit $probe_status):
+$(cat "$probe_err")
 arm64 emulation is missing: Docker Desktop bundles QEMU (Settings -> General); on a Linux host install qemu-user-static and its binfmt handler (docker run --privileged --rm tonistiigi/binfmt --install arm64)."
+fi
 if [ "$probe" != "aarch64" ] && [ "$probe" != "arm64" ]; then
+	if [ -s "$probe_err" ]; then
+		fail "container reports '$probe' for $PLATFORM, not aarch64 — emulation is not actually active, so a green run here would mean nothing. docker said on stderr:
+$(cat "$probe_err")"
+	fi
 	fail "container reports '$probe' for $PLATFORM, not aarch64 — emulation is not actually active, so a green run here would mean nothing."
 fi
 
@@ -90,7 +115,10 @@ docker run --rm \
 	--artifacts-path "/src/$ARTIFACTS_DIR" \
 	--filter "$FILTER" \
 	2>&1 | tee "$LOG"
-# $? after a pipeline is tee's status, which is why the status is taken from PIPESTATUS.
+# Not $?: after a pipeline $? is tee's status, never dotnet's — PIPESTATUS[0] is the producer. Under
+# `set -e` + `pipefail` a RED run never reaches this line: the failing pipeline already exited the script
+# with dotnet's status, which is the intended path and is why the message below only ever reports green.
+# The explicit exit still stays, so the script's status does not depend on the last echo succeeding.
 status=${PIPESTATUS[0]}
 
 echo "test-linux-arm64: dotnet test exited $status; full log at $LOG"
