@@ -1,19 +1,21 @@
-/**
- * The thin Profile P page renderer (`tools/pi/page-render.mjs`), pinned case by case:
- * the markdown subset it renders, the TOC strip rule, the two QA gates, and the
- * exit codes. Fixtures are inline strings only — drafts land in a temp dir so the
- * real CLI (exit codes, stdout vs `-o` file, no output on failure) is what is tested.
- */
+// Behaviour tests for petbox-node-authoring's Profile P page renderer
+// (`templates/petbox-node-authoring/page-render.mjs`), pinned case by case: the
+// markdown subset it renders, the TOC strip rule, the two QA gates, and the exit
+// codes. Fixtures are inline strings only — drafts land in a temp dir so the real
+// CLI (exit codes, stdout vs `-o` file, no output on failure) is what is tested.
+//
+// Run: node --test src/page-render.test.ts
 
-import { strict as assert } from "node:assert";
+import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "bun:test";
+import { test } from "node:test";
 
-const SCRIPT = fileURLToPath(new URL("../page-render.mjs", import.meta.url));
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SCRIPT = join(HERE, "templates", "petbox-node-authoring", "page-render.mjs");
 
 function runCli(draft: string, name = "draft.md") {
 	const dir = mkdtempSync(join(tmpdir(), "page-render-"));
@@ -21,7 +23,7 @@ function runCli(draft: string, name = "draft.md") {
 		const input = join(dir, name);
 		writeFileSync(input, draft);
 		const out = join(dir, "out.html");
-		const res = spawnSync("node", [SCRIPT, input], { encoding: "utf8" });
+		const res = spawnSync(process.execPath, [SCRIPT, input], { encoding: "utf8" });
 		return {
 			status: res.status,
 			stdout: res.stdout ?? "",
@@ -152,7 +154,7 @@ See the diagram: {{graph}}.
 		const input = join(dir, "draft.md");
 		const out = join(dir, "out.html");
 		writeFileSync(input, "---\ndoc: algo\n---\n\n# T\n\n{{graph}}\n");
-		const res = spawnSync("node", [SCRIPT, input, "-o", out], { encoding: "utf8" });
+		const res = spawnSync(process.execPath, [SCRIPT, input, "-o", out], { encoding: "utf8" });
 		assert.equal(res.status, 1);
 		assert.equal(res.stdout, "");
 		assert.equal(existsSync(out), false);
@@ -311,7 +313,7 @@ test("frontmatter lang wins, and -o writes the page to the file", () => {
 		const input = join(dir, "draft.md");
 		const out = join(dir, "out.html");
 		writeFileSync(input, "---\ndoc: generic\nlang: en\n---\n\n# Заголовок\n\nТекст.\n");
-		const res = spawnSync("node", [SCRIPT, input, "-o", out], { encoding: "utf8" });
+		const res = spawnSync(process.execPath, [SCRIPT, input, "-o", out], { encoding: "utf8" });
 		assert.equal(res.status, 0, res.stderr);
 		assert.equal(res.stdout, "");
 		const html = readFileSync(out, "utf8");
@@ -323,7 +325,7 @@ test("frontmatter lang wins, and -o writes the page to the file", () => {
 });
 
 test("missing argument is usage + exit 2", () => {
-	const res = spawnSync("node", [SCRIPT], { encoding: "utf8" });
+	const res = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8" });
 	assert.equal(res.status, 2);
 	assert.match(res.stderr, /Usage:/);
 	assert.equal(res.stdout, "");

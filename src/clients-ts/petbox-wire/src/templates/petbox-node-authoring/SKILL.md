@@ -143,5 +143,19 @@ it never changes the exit code.
 > real line break as a false violation. Run the file the kit already placed on disk; never
 > reconstruct it by hand.
 
+### Profile P: a standalone page, not a node body
+
+A one-off explainer or cheatsheet-style page — disposable, read once, not filed as a board
+artifact — may be authored as a standalone page instead of a node body. Declare its kind in
+the draft's frontmatter (`doc: algo|sysdesign|generic`), check it in `--page` mode, then render
+one self-contained HTML file. Both scripts ship next to this SKILL.md:
+
+- check: `node validate-body.mjs --page <draft.md>` (structural requirements per doc kind)
+- render: `node page-render.mjs <draft.md> -o <page.html>`
+
+Choose by destination, not by length: content the board must keep, link to, and comment on is
+a node body (sections (a)–(e) above); a page is for a self-contained explainer nobody will
+file or revisit as an artifact. When in doubt, write the node body.
+
 **Tool naming:** base verbs are underscore-delimited (`tasks_upsert`); opencode prefixes
 `petbox_`, Claude Code prefixes `mcp__petbox__`.

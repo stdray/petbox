@@ -613,6 +613,24 @@ test("writeSkillFiles: petbox-node-authoring's validate-body.mjs materializes ne
   }
 });
 
+test("writeSkillFiles: petbox-node-authoring's page-render.mjs materializes next to SKILL.md on every surface, carrying the comment marker", () => {
+  const spec = PROJECT_SKILLS.find((s) => s.dir === "petbox-node-authoring");
+  assert.deepEqual(spec?.extraFiles, ["validate-body.mjs", "page-render.mjs"]);
+  const dir = freshDir();
+  try {
+    writeSkillFiles(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR);
+    for (const surface of SKILL_SURFACES) {
+      const assetPath = join(dir, ...surface, "petbox-node-authoring", "page-render.mjs");
+      assert.equal(existsSync(assetPath), true, `expected ${assetPath} to exist`);
+      const content = readFileSync(assetPath, "utf8");
+      assert.match(content, /^\/\/ petbox: managed\r?\n/, "asset must carry the leading comment marker");
+      assert.ok(content.includes("export function renderPage"), "the renderer must ship intact");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("writeSkillFiles: a foreign validate-body.mjs (no marker) is blocked, byte-for-byte untouched", () => {
   const dir = freshDir();
   const target = join(dir, ...SKILL_SURFACES[0]!, "petbox-node-authoring", "validate-body.mjs");

@@ -136,10 +136,11 @@ export const PROJECT_SKILLS: SkillTemplateSpec[] = [
     needsWorkspace: false,
     digestMode: "auto",
     invocation: "agent",
-    // The zero-dependency validator ships as a REAL FILE, not a fenced code block SKILL.md asks
-    // the reader to retype (spec: bash-quoting-collapses-backslashes-not-just-echo) — a retyped
-    // copy is exactly what a backslash-collapsing write pipeline corrupts.
-    extraFiles: ["validate-body.mjs"],
+    // The zero-dependency validator and the Profile P page renderer ship as REAL FILES, not
+    // fenced code blocks SKILL.md asks the reader to retype (spec:
+    // bash-quoting-collapses-backslashes-not-just-echo) — a retyped copy is exactly what a
+    // backslash-collapsing write pipeline corrupts.
+    extraFiles: ["validate-body.mjs", "page-render.mjs"],
   },
   {
     dir: "petbox-analysis-workspace",

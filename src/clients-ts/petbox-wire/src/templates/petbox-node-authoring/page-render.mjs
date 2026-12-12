@@ -1,9 +1,9 @@
-#!/usr/bin/env node
-// tools/pi/page-render.mjs — thin Profile P page renderer: a markdown draft with YAML
+// petbox: managed
+// page-render.mjs — thin Profile P page renderer: a markdown draft with YAML
 // frontmatter in, one self-contained HTML page out. Zero dependencies, deterministic
 // (no timestamps, no nondeterministic ids), no external assets.
 //
-// Usage: node tools/pi/page-render.mjs <draft.md> [-o out.html]
+// Usage: node page-render.mjs <draft.md> [-o out.html]
 //   Without -o the HTML goes to stdout. Missing argument/file is usage + exit 2.
 //
 // Input (Profile P draft):
@@ -22,8 +22,8 @@
 // escaped as text.
 //
 // QA gates — hard fail (exit 1, no output written) BEFORE anything is emitted:
-//   1. Unresolved `{{name}}` placeholders anywhere in the draft text outside fenced
-//      code (a published page once shipped a literal {{graph}}).
+//   1. Unresolved double-brace placeholders anywhere in the draft text outside fenced
+//      code (a published page once shipped a literal double-brace graph placeholder).
 //   2. Dark text fills inside <svg>: an explicit fill (attribute or style) on
 //      <text>/<tspan> whose relative luminance is < ~0.25 (black, #000/#111/#222,
 //      rgb(0,0,0)-style, dark named colours). Such text vanishes on a dark theme;

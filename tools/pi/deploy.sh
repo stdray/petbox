@@ -154,11 +154,6 @@ for f in "$here"/rules/amd-*.md "$here"/rules/pbx-*.md; do
   install_file "$f" "$target/skills/$(basename "$f")"
 done
 
-# Standalone tools pi invokes by path (not loaded at startup): the Profile P page
-# renderer lands next to the installed config, invoked as
-# `node ~/.pi/agent/page-render.mjs <draft.md> [-o out.html]`.
-install_file "$here/page-render.mjs" "$target/page-render.mjs"
-
 # Skills are RENDERED, not copied: the three PetBox procedures come from the kit's own templates
 # (src/clients-ts/petbox-wire/src/templates) through the kit's own renderer, with the pi-specific
 # differences applied as anchored deltas — skills.mjs's header explains why a hand copy here would
