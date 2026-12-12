@@ -527,31 +527,34 @@ public sealed class NodeAddressFilterTests : IClassFixture<NodeAddressFilterFixt
 	[InlineData("tasks_upsert")]
 	[InlineData("comments_upsert")]
 	[InlineData("comments_delete")]
-	public async Task AddressedTools_AdvertiseBoardAsOptional_WithANote(string tool)
+	public Task AddressedTools_AdvertiseBoardAsOptional_WithANote(string tool)
 	{
 		var served = _fx.StarTool(tool).ProtocolTool;
 
 		NodeAddressFilterFixture.Required(served).Should().NotContain("board");
 		NodeAddressFilterFixture.BoardProp(served).Should().Contain("derives");
+		return Task.CompletedTask;
 	}
 
 	// comments_search's board was ALREADY optional (an absent board = the whole project). Its semantics
 	// and its advertised schema are untouched — no derivation note.
 	[Fact]
-	public async Task CommentsSearch_KeepsItsOwnOptionalBoard_WithNoDerivationNote()
+	public Task CommentsSearch_KeepsItsOwnOptionalBoard_WithNoDerivationNote()
 	{
 		var served = _fx.StarTool("comments_search").ProtocolTool;
 
 		NodeAddressFilterFixture.Required(served).Should().NotContain("board");
 		NodeAddressFilterFixture.BoardProp(served).Should().NotContain("derives");
+		return Task.CompletedTask;
 	}
 
 	// A tool outside the addressed set keeps its honest required board — there is no identifier to
 	// derive one from (both delta verbs are enumerations: no addressee at all).
 	[Fact]
-	public async Task NonAddressedTools_StillRequireBoard()
+	public Task NonAddressedTools_StillRequireBoard()
 	{
 		NodeAddressFilterFixture.Required(_fx.StarTool("tasks_delta").ProtocolTool).Should().Contain("board");
 		NodeAddressFilterFixture.Required(_fx.StarTool("comments_delta").ProtocolTool).Should().Contain("board");
+		return Task.CompletedTask;
 	}
 }
