@@ -788,6 +788,10 @@ public static class TasksTools
 		an inconsistency: `key` there is the node's slug FIELD, the thing a write sets, and only a
 		slug is valid there. Naming this one `key` would promise slug-only addressing and
 		lie about half of what it accepts. Rule of thumb: you WRITE a `key`, you READ BY a `node`.
+		`board` is TOP-LEVEL (one board per call, never per node) and may be omitted when
+		`node`/`nodes` resolves unambiguously for this key — the server derives the board (and
+		projectKey, if the key spans projects) from the reference. An ambiguous or unresolved
+		reference is an error naming the candidates, and passing board explicitly always wins.
 		In a BATCH a node that doesn't resolve on `board` (miss, or a hit that lives on a
 		DIFFERENT board) is silently dropped (soft filter) and an empty result is not an error;
 		rows come back in the REQUESTED order. With a single `node` a miss (or wrong-board hit)

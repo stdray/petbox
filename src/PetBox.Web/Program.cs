@@ -544,6 +544,11 @@ public partial class Program
 																		 // is exactly where the projectKey injection must sit: inside McpTracingFilter, so the
 																		 // ambient Activity is the `mcp.tool <name>` span the misroute marker belongs on.
 				PetBox.Web.Mcp.McpProjectDefaultFilter.Register(filters); // the key's default project: inject + honest schema
+																		  // card mcp-node-address-resolves-project-board: the (project, board) pair is derived from the
+																		  // identifier an addressed tool (tasks_node_get, tasks_upsert, comments_*) already carries —
+																		  // BELOW the default filter, so it reads the RESOLVED projectKey (explicit → key default →
+																		  // authorized scan), and ABOVE the tenant PEP, which must authorize what it injected.
+				PetBox.Web.Mcp.McpNodeAddressFilter.Register(filters);    // the identifier's (project, board), derived
 																		  // ORDER, not taste: the tenant PEP goes here, ABOVE (= outside) the existence check below,
 																		  // so an unauthorized caller gets an authorization refusal instead of "does not exist / did
 																		  // you mean 'X'?". See McpProjectExistsFilter.cs:114-120 — swapping these two lines turns the
