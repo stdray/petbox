@@ -153,6 +153,11 @@ done
 for f in "$here"/rules/amd-*.md "$here"/rules/pbx-*.md; do
   install_file "$f" "$target/skills/$(basename "$f")"
 done
+# The model-tuning skill is a directory skill (SKILL.md + its zero-dependency CLI beside it):
+# both files land together at ~/.pi/agent/skills/model-tuning/ so the script path the skill
+# text names is the one that exists after install.
+install_file "$here/skills/model-tuning/model-tune.mjs" "$target/skills/model-tuning/model-tune.mjs"
+install_file "$here/skills/model-tuning/SKILL.md" "$target/skills/model-tuning/SKILL.md"
 
 # Skills are RENDERED, not copied: the three PetBox procedures come from the kit's own templates
 # (src/clients-ts/petbox-wire/src/templates) through the kit's own renderer, with the pi-specific
