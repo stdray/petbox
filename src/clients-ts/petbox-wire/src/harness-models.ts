@@ -46,6 +46,7 @@
 // Plain TS for native node type-stripping: zero deps.
 
 import type { HarnessId } from "./harness-capabilities.ts";
+import { parseChainRef } from "./chains.ts";
 
 export type HarnessModelPolicy =
   | { readonly kind: "closed"; readonly allowed: readonly string[] }
@@ -130,6 +131,13 @@ function looksLikeClaudeId(model: string): boolean {
  * is legitimate inherit, not a model to classify; see checkRoleModelTruthfulness).
  */
 export function classifyModel(harness: string, model: string): ModelClassification {
+  // Phase 7: a well-formed `chain:<id>` binding is THIS kit's own reference form, known
+  // to every harness by construction — it is resolved against chain atoms + the alias
+  // catalog downstream (chains.ts), never against a harness model list. Without this
+  // carve-out the `:` made every chain binding "foreign" for claude-code (blocking) and
+  // setRoleModel refused the exact form phase 7 exists to accept. A MALFORMED chain:
+  // reference (empty/bad id) deliberately falls through to the foreign-shape rules.
+  if (parseChainRef(model) !== null) return "known";
   const policy = harnessModelPolicy(harness);
   if (policy.kind === "open") return "known";
   const m = stripContextSuffix(model.trim()).toLowerCase();

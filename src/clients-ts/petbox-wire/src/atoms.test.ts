@@ -192,9 +192,11 @@ test("present-but-broken catalog layers are LOUD: bad JSON, missing atoms.json, 
     assert.throws(() => loadCatalogAtoms(noVersion, "public"), /version is required/);
 
     const dup = join(home, "dup");
+    // Valid phase-7 chain payloads, so the DUPLICATE check (not payload validation)
+    // is the failure under test.
     writeCatalog(dup, [
-      { id: "x", kind: "chain", version: "1" },
-      { id: "x", kind: "chain", version: "2" },
+      { id: "x", kind: "chain", version: "1", payload: { candidates: [{ alias: "a" }] } },
+      { id: "x", kind: "chain", version: "2", payload: { candidates: [{ alias: "a" }] } },
     ]);
     assert.throws(() => loadCatalogAtoms(dup, "overlay"), /duplicate atom chain:x/);
   } finally {
@@ -256,7 +258,15 @@ test("missing-required is a direct request absent everywhere; missing depends_on
   try {
     const dirs = emptyDirs(home);
     writeCatalog(dirs.overlayDir, [
-      { id: "fast", kind: "chain", version: "1", depends_on: ["role:ghost", "skill:petbox", "nowhere-atom"] },
+      {
+        id: "fast",
+        kind: "chain",
+        version: "1",
+        // Phase 7: a chain atom must carry a valid chain payload (chains.ts) — the
+        // phase-4 passthrough of an absent payload is gone by design.
+        payload: { candidates: [{ alias: "a" }] },
+        depends_on: ["role:ghost", "skill:petbox", "nowhere-atom"],
+      },
     ]);
     const layers = buildAtomLayers({
       definition: DEFINITION,

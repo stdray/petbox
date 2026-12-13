@@ -73,6 +73,7 @@ import {
 import { HARNESS_IDS } from "./harness-capabilities.ts";
 import { petboxDir } from "./petbox-dir.ts";
 import { resolveAgentRoles, type RolesFile } from "./roles.ts";
+import { parseChainRef } from "./chains.ts";
 import { PROJECT_SKILLS } from "./skill-files.ts";
 
 const KIT_SKILL_IDS = new Set(PROJECT_SKILLS.map((s) => s.dir));
@@ -204,6 +205,15 @@ export function validateAtomProfile(raw: unknown, path: string): AtomProfile {
     }
     if (typeof value !== "string" || !value.trim()) {
       throw new AtomProfileError(path, `${path}: bindings['${key}'] must be a non-empty string (a model id or chain:<id>)`);
+    }
+    // Phase 7: a chain preference must be a well-formed reference — `chain:` with an
+    // empty/illegal id would resolve against nothing and report as a quiet
+    // missing-optional forever instead of failing at the manifest that named it.
+    if (value.trim().startsWith("chain:") && parseChainRef(value) === null) {
+      throw new AtomProfileError(
+        path,
+        `${path}: bindings['${key}'] '${value.trim()}' is not a well-formed chain reference — use chain:<id> with id matching [A-Za-z0-9][A-Za-z0-9._-]*`,
+      );
     }
     bindings[key] = value.trim();
   }
@@ -417,7 +427,29 @@ export function resolveAtomProfile(
   renderable?: { readonly roles: ReadonlySet<string>; readonly skills: ReadonlySet<string> },
 ): AtomProfileResolution {
   const raw = resolveAtomRequests(layers, profileAtomRequests(profile), profile.overrides);
-  const resolutions = raw.map((res) => {
+  // Phase 7: a chain named by a binding PREFERENCE is graded like a binding on it in
+  // roles.json — missing from every layer = missing-required (apply --profile refuses),
+  // not the optional grade profileAtomRequests assigns binding references. A chain the
+  // profile ALSO lists under atoms.chains is already required and untouched here.
+  const preferenceChainIds = new Set<string>();
+  for (const value of Object.values(profile.bindings)) {
+    const id = parseChainRef(value);
+    if (id !== null) preferenceChainIds.add(id);
+  }
+  const graded = raw.map((res) =>
+    res.kind === "chain" &&
+    res.status === "missing-optional" &&
+    preferenceChainIds.has(res.id) &&
+    !(profile.atoms.chains ?? []).includes(res.id)
+      ? {
+          ...res,
+          status: "missing-required" as const,
+          required: true,
+          note: `chain '${res.id}' is named by a binding preference (${Object.entries(profile.bindings).filter(([, v]) => parseChainRef(v) === res.id).map(([k]) => k).join(", ")}) but present in no layer — missing-required for that binding`,
+        }
+      : res,
+  );
+  const resolutions = graded.map((res) => {
     if (renderable === undefined) return res;
     if (res.status !== "resolved" && res.status !== "substituted") return res;
     if (res.kind === "role" && !renderable.roles.has(res.id)) {
@@ -544,8 +576,9 @@ export type BindingPreferenceDiff = {
 
 /**
  * Where profile binding PREFERENCES diverge from roles.json (the machine truth). A matching
- * model preference is not a diff. `chain:` preferences are always reported (phase 7 owns
- * chain execution; phase 4 never applies one as a model). Callers print these and STOP —
+ * model preference is not a diff. `chain:` preferences are always reported as diffs
+ * (apply never writes roles.json from preferences — adopting one is the operator's
+ * `model set`, which phase 7 accepts chain:<id> natively). Callers print these and STOP —
  * adopting a preference is the existing `model set` path, run by the operator, never by
  * apply implicitly.
  */

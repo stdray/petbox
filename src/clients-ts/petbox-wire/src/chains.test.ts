@@ -1,0 +1,271 @@
+// Unit tests for chain atoms, alias resolution, routing and binding gates (chains.ts,
+// phase 7). Run: node --test src/chains.test.ts (via the package test script).
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  decideRoute,
+  findChainAtom,
+  formatChainBindingReport,
+  isRetryableChainError,
+  loadModelAliases,
+  parseChainRef,
+  resolveChainBindings,
+  resolveChainCandidates,
+  validateChainPayload,
+  THINKING_LEVELS,
+  type ChainRuntimeFile,
+} from "./chains.ts";
+import { loadCatalogAtoms, type AtomLayer } from "./atoms.ts";
+import { validateAtomProfile, resolveAtomProfile } from "./atom-profile.ts";
+import { classifyModel } from "./harness-models.ts";
+import { checkModelValidity } from "./model-validity.ts";
+import { parseChainRuntime } from "./chains.ts";
+import type { RolesFile } from "./roles.ts";
+
+function rolesWith(bindings: Record<string, Record<string, string>>): RolesFile {
+  const agents: Record<string, { roles: Record<string, { model: string }> }> = {};
+  for (const [harness, roles] of Object.entries(bindings)) {
+    agents[harness] = { roles: Object.fromEntries(Object.entries(roles).map(([r, m]) => [r, { model: m }])) };
+  }
+  return {
+    formatVersion: 2,
+    activeProfile: "default",
+    profiles: { default: { agents } },
+  } as unknown as RolesFile;
+}
+
+const FAST_CHAIN = {
+  id: "fast",
+  kind: "chain",
+  version: "1",
+  payload: {
+    candidates: [
+      { alias: "go-flash", thinking: "low" },
+      { alias: "go-pro" },
+      { alias: "gone" },
+    ],
+  },
+};
+
+function catalogDir(atoms: unknown[]): string {
+  const dir = mkdtempSync(join(tmpdir(), "petbox-chains-"));
+  writeFileSync(join(dir, "atoms.json"), JSON.stringify({ atoms }), "utf8");
+  return dir;
+}
+
+test("validateChainPayload: normalization, defaults, enum and shape refusals", () => {
+  const ok = validateChainPayload(FAST_CHAIN.payload, "fast");
+  assert.deepEqual(ok.candidates[0], { alias: "go-flash", thinking: "low" });
+  assert.deepEqual(ok.candidates[1], { alias: "go-pro" });
+  assert.deepEqual(ok.triggers, ["user", "retry"]); // absent = pi parity default
+  assert.throws(() => validateChainPayload({ candidates: [] }, "x"), /non-empty/);
+  assert.throws(() => validateChainPayload({ candidates: [{ thinking: "low" }] }, "x"), /alias is required/);
+  assert.throws(() => validateChainPayload({ candidates: [{ alias: "a", thinking: "ultra" }] }, "x"), /thinking must be one of/);
+  assert.throws(() => validateChainPayload({ candidates: [{ alias: "a" }], triggers: ["explode"] }, "x"), /triggers/);
+  assert.throws(() => validateChainPayload(null, "x"), /payload must be an object/);
+  for (const level of THINKING_LEVELS) {
+    assert.equal(validateChainPayload({ candidates: [{ alias: "a", thinking: level }] }, "x").candidates[0]?.thinking, level);
+  }
+});
+
+test("catalog chain atoms: validated at load, bad payloads and ids are loud with the path", () => {
+  const good = catalogDir([FAST_CHAIN]);
+  try {
+    const atoms = loadCatalogAtoms(good, "public");
+    assert.equal(atoms[0]?.kind, "chain");
+    assert.deepEqual((atoms[0]?.payload as any).triggers, ["user", "retry"]);
+  } finally {
+    rmSync(good, { recursive: true, force: true });
+  }
+  const badThinking = catalogDir([{ ...FAST_CHAIN, payload: { candidates: [{ alias: "a", thinking: "ultra" }] } }]);
+  try {
+    assert.throws(() => loadCatalogAtoms(badThinking, "public"), /thinking must be one of/);
+  } finally {
+    rmSync(badThinking, { recursive: true, force: true });
+  }
+  const badId = catalogDir([{ ...FAST_CHAIN, id: "bad/id" }]);
+  try {
+    assert.throws(() => loadCatalogAtoms(badId, "public"), /chain id must match/);
+  } finally {
+    rmSync(badId, { recursive: true, force: true });
+  }
+  const empty = catalogDir([{ ...FAST_CHAIN, payload: { candidates: [] } }]);
+  try {
+    assert.throws(() => loadCatalogAtoms(empty, "public"), /non-empty/);
+  } finally {
+    rmSync(empty, { recursive: true, force: true });
+  }
+});
+
+test("parseChainRef: well-formed refs only", () => {
+  assert.equal(parseChainRef("chain:fast"), "fast");
+  assert.equal(parseChainRef(" chain:fast-2.v1 "), "fast-2.v1");
+  assert.equal(parseChainRef("chain:"), null);
+  assert.equal(parseChainRef("chain:bad/id"), null);
+  assert.equal(parseChainRef("chain:..x"), null);
+  assert.equal(parseChainRef("opus"), null);
+  assert.equal(parseChainRef("provider/model"), null);
+});
+
+test("resolveChainCandidates: opencode split, skipped aliases with reasons, claude-code mapping", () => {
+  const payload = validateChainPayload(FAST_CHAIN.payload, "fast");
+  const aliases = {
+    "go-flash": { opencode: "opencode-go/deepseek-v4.1-flash", "claude-code": "haiku" },
+    "go-pro": { opencode: "opencode-go/deepseek-v4-pro" },
+    noslash: { opencode: "just-a-model" },
+  };
+  const oc = resolveChainCandidates(payload, "opencode", aliases);
+  assert.deepEqual(oc.resolved.map((c) => [c.providerID, c.modelID, c.thinking]), [
+    ["opencode-go", "deepseek-v4.1-flash", "low"],
+    ["opencode-go", "deepseek-v4-pro", undefined],
+  ]);
+  assert.equal(oc.skipped.length, 1);
+  assert.match(oc.skipped[0]!.reason, /not in .*model-aliases/);
+
+  const cc = resolveChainCandidates(payload, "claude-code", aliases);
+  assert.deepEqual(cc.resolved.map((c) => c.model), ["haiku"]);
+  assert.equal(cc.skipped.length, 2);
+  assert.match(cc.skipped[0]!.reason, /no 'claude-code' mapping/);
+
+  const bad = resolveChainCandidates(
+    validateChainPayload({ candidates: [{ alias: "noslash" }] }, "x"),
+    "opencode",
+    aliases,
+  );
+  assert.equal(bad.resolved.length, 0);
+  assert.match(bad.skipped[0]!.reason, /not a provider\/model/);
+});
+
+test("loadModelAliases: absent = {}, broken = loud ChainSourceError naming the path", () => {
+  const home = mkdtempSync(join(tmpdir(), "petbox-aliases-"));
+  try {
+    assert.deepEqual(loadModelAliases(home), {});
+    mkdirSync(join(home, ".petbox"), { recursive: true });
+    writeFileSync(join(home, ".petbox", "model-aliases.json"), "{nope", "utf8");
+    assert.throws(() => loadModelAliases(home), /model-aliases\.json/);
+    writeFileSync(join(home, ".petbox", "model-aliases.json"), JSON.stringify({ a: { opencode: 3 } }), "utf8");
+    assert.throws(() => loadModelAliases(home), /non-empty string/);
+    writeFileSync(join(home, ".petbox", "model-aliases.json"), JSON.stringify({ a: { opencode: "p/m" } }), "utf8");
+    assert.deepEqual(loadModelAliases(home), { a: { opencode: "p/m" } });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("resolveChainBindings: resolved, partial, missing-chain and fully-unresolved verdicts", () => {
+  const layers: AtomLayer[] = [
+    { source: "public", atoms: loadCatalogAtoms(catalogDir([FAST_CHAIN]), "public") },
+  ];
+  try {
+    const roles = rolesWith({ opencode: { worker: "chain:fast", scout: "chain:absent", main: "chain:gone-only" } });
+    // add a chain whose only alias is unmapped
+    const goneAtom = loadCatalogAtoms(
+      catalogDir([{ id: "gone-only", kind: "chain", version: "1", payload: { candidates: [{ alias: "gone" }] } }]),
+      "public",
+    );
+    layers[0] = { source: "public", atoms: [...layers[0]!.atoms, ...goneAtom] };
+    const aliases = { "go-flash": { opencode: "opencode-go/flash" } }; // go-pro unmapped too -> partial
+
+    const res = resolveChainBindings(roles, "opencode", layers, aliases);
+    assert.equal(res.effectiveModels["worker"], "opencode-go/flash");
+    assert.equal(res.effectiveModels["scout"], undefined);
+    assert.deepEqual(res.missingRequired.map((r) => r.role).sort(), ["main", "scout"]);
+    const worker = res.reports.find((r) => r.role === "worker")!;
+    assert.equal(worker.status, "partial");
+    assert.match(formatChainBindingReport(worker).join("\n"), /candidate 'go-pro' skipped/);
+    assert.match(formatChainBindingReport(worker).join("\n"), /candidate 'gone' skipped/);
+    const scout = res.reports.find((r) => r.role === "scout")!;
+    assert.equal(scout.status, "missing-chain");
+    assert.match(formatChainBindingReport(scout).join("\n"), /missing-required/);
+    const main = res.reports.find((r) => r.role === "main")!;
+    assert.equal(main.status, "unresolved");
+    assert.deepEqual(worker.triggers, ["user", "retry"]);
+    assert.equal(findChainAtom(layers, "fast")?.id, "fast");
+  } finally {
+    rmSync(layers[0]!.atoms[0]?.provenance.split(":").slice(1).join(":").split("/atoms.json")[0] ?? "", {
+      recursive: true,
+      force: true,
+    });
+  }
+});
+
+test("decideRoute: pi parity cases (user/continuation/direct/retry, clamping, bare-id match)", () => {
+  const chain = [
+    { model: "opencode-go/m1", thinkingLevel: "low" },
+    { model: "opencode-go/m2", thinkingLevel: "high" },
+    { model: "other/m3" },
+  ];
+  assert.equal(decideRoute(chain, { reason: "user" }).model, "opencode-go/m1");
+  assert.equal(decideRoute(chain, { reason: "continuation", previous: { model: "opencode-go/m2" } }).model, "opencode-go/m2");
+  assert.equal(decideRoute(chain, { reason: "direct", previous: { model: "m3" } }).model, "other/m3");
+  assert.equal(decideRoute(chain, { reason: "continuation", previous: { model: "nope" } }).model, "opencode-go/m1");
+  assert.equal(decideRoute(chain, { reason: "retry", failed: { model: "opencode-go/m1" } }).model, "opencode-go/m2");
+  assert.equal(decideRoute(chain, { reason: "retry", failed: { model: "other/m3" } }).model, "other/m3"); // clamped
+  assert.equal(decideRoute(chain, { reason: "retry", failed: { model: "unknown" } }).model, "opencode-go/m1");
+  assert.throws(() => decideRoute([], { reason: "user" }), /chain is empty/);
+});
+
+test("isRetryableChainError: candidate-local failures advance, request-wide ones do not", () => {
+  for (const status of [401, 403, 404, 408, 409, 425, 429, 500, 502, 503, 504]) {
+    assert.equal(isRetryableChainError({ status }), true, `status ${status}`);
+  }
+  for (const status of [400, 402, 422]) {
+    assert.equal(isRetryableChainError({ status }), false, `status ${status}`);
+  }
+  assert.equal(isRetryableChainError({ message: "fetch failed" }), true);
+  assert.equal(isRetryableChainError({ type: "provider.timeout" }), true);
+  assert.equal(isRetryableChainError({}), false);
+  assert.equal(isRetryableChainError({ message: "something odd" }), false);
+});
+
+test("chain binding form is known to harness policy; validity verdict is form-only", async () => {
+  assert.equal(classifyModel("claude-code", "chain:fast"), "known");
+  assert.equal(classifyModel("opencode", "chain:fast"), "known");
+  assert.equal(classifyModel("claude-code", "chain:"), "foreign"); // malformed falls through
+  const v = await checkModelValidity("opencode", "chain:fast", {
+    runOpencodeModels: async () => ({ ok: true, stdout: "opencode-go/flash\n" }),
+  });
+  assert.equal(v.verdict, "valid");
+  const cc = await checkModelValidity("claude-code", "chain:fast");
+  assert.equal(cc.verdict, "valid");
+});
+
+test("profile bindings: malformed chain ref refused at load; missing preference chain is missing-required", () => {
+  assert.throws(
+    () =>
+      validateAtomProfile(
+        { name: "p1", version: "1", atoms: { protocol: "full" }, bindings: { "worker@opencode": "chain:" } },
+        "/tmp/p1.json",
+      ),
+    /not a well-formed chain reference/,
+  );
+  const profile = validateAtomProfile(
+    { name: "p1", version: "1", atoms: { protocol: "full" }, bindings: { "worker@opencode": "chain:absent" } },
+    "/tmp/p1.json",
+  );
+  const res = resolveAtomProfile(profile, [{ source: "kit", atoms: [] }]);
+  const chainRes = res.resolutions.find((r) => r.kind === "chain" && r.id === "absent")!;
+  assert.equal(chainRes.status, "missing-required");
+  // (protocol:protocol is also missing-required against the empty kit layer — the
+  // assertion that matters is the chain's own grade.)
+  assert.ok(res.missingRequired.includes(chainRes));
+});
+
+test("parseChainRuntime: shape-checked, tolerant of hand-written files", () => {
+  const good: ChainRuntimeFile = {
+    version: 1,
+    agents: { worker: { chainId: "fast", candidates: [{ providerID: "p", id: "m", variant: "low" }] } },
+  };
+  assert.deepEqual(parseChainRuntime(good), good);
+  assert.equal(parseChainRuntime({ version: 2, agents: {} }), null);
+  assert.equal(parseChainRuntime({ version: 1, agents: { w: { chainId: "x", candidates: [{ providerID: "p" }] } } })?.agents["w"], undefined);
+  const withTriggers = parseChainRuntime({
+    version: 1,
+    agents: { w: { chainId: "x", triggers: ["retry"], candidates: [{ providerID: "p", id: "m" }] } },
+  });
+  assert.deepEqual(withTriggers?.agents["w"]?.triggers, ["retry"]);
+});

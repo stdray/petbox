@@ -61,6 +61,7 @@
 import { exec } from "node:child_process";
 
 import { classifyModel } from "./harness-models.ts";
+import { parseChainRef } from "./chains.ts";
 import { canonicalAgentId, type RolesFile } from "./roles.ts";
 
 export type ModelValidityVerdict = "valid" | "invalid" | "unverified";
@@ -278,6 +279,24 @@ export async function checkModelValidity(
   opts: ModelValidityOptions = {},
 ): Promise<ModelValidity> {
   const canon = canonicalAgentId(harness);
+  // Phase 7: a well-formed `chain:<id>` is a binding FORM, not a harness model id — no
+  // live model source (opencode models, the cc alias list) can know it, and grading it
+  // "invalid" there would be a category error repeated on every doctor sweep. The form
+  // is valid here; whether the chain EXISTS and resolves candidates on this machine is
+  // the doctor/apply chain gate (chains.ts resolveChainBindings), which reports it as
+  // missing-required in its own lines. A malformed chain: falls through to the harness
+  // source below (foreign for claude-code, invalid-warn for opencode).
+  const chainId = parseChainRef(model);
+  if (chainId !== null) {
+    return {
+      verdict: "valid",
+      harness: canon,
+      model,
+      source: "chains.ts chain form check (offline)",
+      detail: `'${model.trim()}' is a well-formed chain reference (chain:${chainId}) — its existence and candidate resolution are checked by the doctor/apply chain gate, not against a model list`,
+      blocking: canon === "claude-code",
+    };
+  }
   if (isUnboundValue(model)) {
     return {
       verdict: "valid",

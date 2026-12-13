@@ -245,7 +245,7 @@ test("default profile: every kit role/skill + a roles.json binding snapshot for 
   assert.deepEqual(noBindings.bindings, {});
 });
 
-test("resolution: a named-but-absent atom is missing-required; a chain preference gap is missing-optional", () => {
+test("resolution: a named-but-absent atom is missing-required; a chain preference gap is missing-required too (phase 7)", () => {
   const home = freshHome();
   try {
     const layers = buildAtomLayers({
@@ -262,11 +262,14 @@ test("resolution: a named-but-absent atom is missing-required; a chain preferenc
       roles: new Set(["worker", "scout"]),
       skills: new Set(["petbox"]),
     });
+    // Phase 7 semantics change: a chain named by a binding PREFERENCE grades
+    // missing-required (apply --profile refuses) — a binding on an absent chain
+    // renders nothing. (Phase 4 graded it missing-optional; that contract is retired.)
     assert.deepEqual(
       res.missingRequired.map((r) => r.id),
-      ["ghost"],
+      ["ghost", "absent-chain"],
     );
-    assert.ok(res.missingOptional.some((r) => r.kind === "chain" && r.id === "absent-chain"));
+    assert.ok(res.missingRequired.some((r) => r.kind === "chain" && r.id === "absent-chain"));
     assert.ok(res.resolutions.some((r) => r.kind === "role" && r.id === "worker" && r.status === "resolved"));
   } finally {
     rmSync(home, { recursive: true, force: true });

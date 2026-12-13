@@ -16,8 +16,10 @@
 //   skill    — PROJECT_SKILLS (skill-files.ts), one per template dir; cost is the template
 //              body's chars/4 estimate (the bodies load lazily — this is a size estimate,
 //              not a per-session price; the salience-index price stays delivery-components').
-//   chain    — NO kit atoms in phase 4. The kind exists (type, validation, resolution) so a
-//              catalog can supply chain atoms as data; the chain RUNTIME is phase 7.
+//   chain    — NO kit atoms; catalogs supply chain atoms as data (payload shape +
+//              validation in chains.ts — candidates/triggers/thinking enum). Phase 7:
+//              a binding on a chain renders its first resolved candidate, and the
+//              opencode runtime file (chains.ts) carries the fallback list.
 //   binding  — the machine's LOCAL model bindings from roles.json's ACTIVE profile
 //              (roles.ts), one per `<role>@<harness>` cell that has a binding. roles.json
 //              stays the source of truth for machine bindings; a binding atom is a read
@@ -89,6 +91,7 @@ import { resolveAgentRoles, type RolesFile } from "./roles.ts";
 // the atom registry from drifting off the templates the kit actually delivers.
 import { PROJECT_SKILLS } from "./skill-files.ts";
 import { preloadSkillIds, type PreloadRenderContext } from "./preload-skills.ts";
+import { isChainId, parseChainRef, validateChainPayload } from "./chains.ts";
 
 export type AtomKind = "role" | "skill" | "chain" | "binding" | "protocol" | "delivery" | "mcp";
 
@@ -172,11 +175,29 @@ function parseCatalogAtom(raw: unknown, path: string, source: AtomSourceId, inde
   ) {
     throw new AtomSourceError(path, `${at} (id '${id}'): depends_on must be an array of non-empty strings`);
   }
+  // Chain atoms carry a VALIDATED payload (phase 7, chains.ts): the id shares the
+  // binding-reference grammar (`chain:<id>` must parse unambiguously everywhere it is
+  // read), and the stored payload is the normalized {candidates, triggers} shape — a
+  // catalog file's extra fields never reach resolution as silent opinions.
+  let payload: unknown = "payload" in raw ? raw["payload"] : null;
+  if (kind === "chain") {
+    if (!isChainId(id.trim())) {
+      throw new AtomSourceError(
+        path,
+        `${at} (id '${id}'): chain id must match [A-Za-z0-9][A-Za-z0-9._-]* with no ".." (it is referenced as chain:<id>)`,
+      );
+    }
+    try {
+      payload = validateChainPayload(payload, id.trim());
+    } catch (err) {
+      throw new AtomSourceError(path, `${at} (id '${id}'): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   return {
     id: id.trim(),
     kind,
     version: version.trim(),
-    payload: "payload" in raw ? raw["payload"] : null,
+    payload,
     cost: cost ?? 0,
     depends_on: dependsRaw ?? [],
     provenance: `${source}:${path}`,
@@ -296,6 +317,10 @@ export function buildBindingAtoms(roles: RolesFile): Atom[] {
     const profile = roles.profiles[roles.activeProfile];
     for (const [role, model] of Object.entries(bound)) {
       const binding = profile?.agents[harness]?.roles[role];
+      // Phase 7: a `chain:<id>` binding DEPENDS on its chain atom — resolution below
+      // grades a missing chain dependency of a binding as missing-required (a binding
+      // on an absent chain cannot render anything), unlike other transitive deps.
+      const chainId = parseChainRef(model);
       atoms.push({
         id: `${role}@${harness}`,
         kind: "binding",
@@ -307,7 +332,7 @@ export function buildBindingAtoms(roles: RolesFile): Atom[] {
           rolesProfile: roles.activeProfile,
         },
         cost: 0,
-        depends_on: [],
+        depends_on: chainId !== null ? [`chain:${chainId}`] : [],
         provenance: `roles.json:${roles.activeProfile}`,
         source: "roles.json",
       });
@@ -559,7 +584,7 @@ export function resolveAtomRequests(
       case "binding":
         return "roles.json binding";
       case "chain":
-        return "nothing — chain execution is phase 7";
+        return "the first resolved candidate (apply render) + the opencode chain runtime file (phase 7)";
     }
   };
 
@@ -629,14 +654,21 @@ export function resolveAtomRequests(
       const found = kind !== undefined ? findAtom(layers, kind, depId) : findAtomById(layers, depId);
       if (found) continue; // satisfied — resolvable deps are not report lines of their own
       reported.add(key);
+      // Phase 7: a BINDING on a missing chain is missing-REQUIRED, not optional — the
+      // binding renders nothing without its chain (its first candidate is the render),
+      // so apply must refuse exactly like a directly-requested atom. Every other
+      // transitive dependency keeps the phase-4 missing-optional grade.
+      const bindingChainMissing = res.kind === "binding" && kind === "chain";
       out.push({
         // A bare depends_on id carries no kind; when it is missing everywhere the kind is
         // unknowable — "chain" is the placeholder and the note names the dependent atom.
         kind: kind ?? "chain",
         id: depId,
-        status: "missing-optional",
-        required: false,
-        note: `dependency of ${res.kind}:${res.id} — present in no layer; the dependent atom still resolves`,
+        status: bindingChainMissing ? "missing-required" : "missing-optional",
+        required: bindingChainMissing,
+        note: bindingChainMissing
+          ? `dependency of ${res.kind}:${res.id} — chain '${depId}' present in no layer; the binding cannot render (missing-required)`
+          : `dependency of ${res.kind}:${res.id} — present in no layer; the dependent atom still resolves`,
       });
     }
   }

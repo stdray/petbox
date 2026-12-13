@@ -151,6 +151,13 @@ import {
   type PreloadRenderContext,
 } from "./preload-skills.ts";
 import { pullCatalog, CatalogPullError } from "./catalog-pull.ts";
+import {
+  chainRuntimePath,
+  formatChainBindingReport,
+  loadModelAliases,
+  resolveChainBindings,
+  type ChainBindingResolution,
+} from "./chains.ts";
 import { userProfileCollision } from "./role-dir-collision.ts";
 import { cleanupLegacyArtifact, writeArtifact } from "./apply-write.ts";
 import { upsertGitignoreBlock } from "./gitignore-block.ts";
@@ -840,7 +847,10 @@ async function runDoctor(argv: string[]): Promise<void> {
       }
       for (const diff of bindingPreferenceDiffs(atomProfile, roles)) {
         if (diff.kind === "chain") {
-          log(`doctor: binding preference ${diff.key} = ${diff.preference} — chain execution is phase 7; recorded, not applied.`);
+          log(
+            `doctor: binding preference ${diff.key} = ${diff.preference} — recorded as preference, NOT written by apply; ` +
+              `adopt with: ${modelSetHint(diff)}`,
+          );
         } else {
           console.error(
             `doctor: binding preference ${diff.key}: profile wants '${diff.preference}', roles.json has ` +
@@ -1055,6 +1065,37 @@ async function runDoctor(argv: string[]): Promise<void> {
   // asked doctor to skip, which is exactly what WIRE_EXIT.incomplete (4) is for. It still ranks
   // below a truthfulness block in classifyApplyExit's priority (hard > truthfulness > incomplete
   // > ok), so a harness violation is never masked by this.
+  // Chain bindings (phase 7): every roles.json `chain:<id>` binding must resolve to at
+  // least one candidate for its harness (chain atom present in some layer + alias
+  // mapped) — else it is missing-required and doctor hard-fails, exactly like a missing
+  // required atom above. Partial chains (some aliases unmapped) are reported per skipped
+  // candidate and still render their first resolved candidate at apply.
+  try {
+    const chainLayers = buildAtomLayers({
+      definition,
+      templatesRoot: join(HERE, "templates"),
+      roles,
+      project: definition.name,
+      homeDir: homedir(),
+    });
+    const chainAliases = loadModelAliases(homedir());
+    for (const harness of HARNESS_IDS) {
+      const chainRes = resolveChainBindings(roles, harness, chainLayers, chainAliases);
+      for (const report of chainRes.reports) {
+        for (const line of formatChainBindingReport(report)) {
+          if (report.status === "resolved" || report.status === "partial") log(`doctor: ${line}`);
+          else console.error(`doctor: ${line}`);
+        }
+      }
+      if (chainRes.missingRequired.length > 0) doctorAtomHardError = true;
+    }
+  } catch (e) {
+    doctorAtomHardError = true;
+    console.error(
+      `doctor: chain resolution — a chain source (atom layer / model-aliases.json) could not be read: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+
   const code = classifyApplyExit({
     hardError: doctorAtomHardError,
     hadTruthfulnessBlock,
@@ -1576,7 +1617,26 @@ async function performApply(opts: {
       }
     }
     for (const harness of HARNESS_IDS) {
-      const roleModels = resolveAgentRoles(rolesData, harness);
+      const rawRoleModels = resolveAgentRoles(rolesData, harness);
+      // Phase 7 render seam: a `chain:<id>` binding renders its FIRST resolved
+      // candidate (chains.ts). A chain that resolves to nothing for this harness
+      // blocks the harness's role rendering entirely — writing `model: chain:<id>`
+      // into a harness file would hand the harness an unresolvable model.
+      let roleModels: Record<string, string> = { ...rawRoleModels };
+      try {
+        const chainRes = resolveChainsForRender(definition, rolesData, harness, opts.label);
+        if (chainRes.missingRequired.length > 0) {
+          blockedHarnesses.push(harness);
+          continue;
+        }
+        roleModels = { ...rawRoleModels, ...chainRes.effectiveModels };
+      } catch (err) {
+        console.error(
+          `${opts.label}: chain resolution failed for ${harness} — ${err instanceof Error ? err.message : String(err)}; roles for this harness NOT rendered`,
+        );
+        blockedHarnesses.push(harness);
+        continue;
+      }
       const plan = planApply(definition, harness, roleModels, applyPreloadCtx);
 
       let writtenThisHarness = 0;
@@ -1663,6 +1723,7 @@ async function performApply(opts: {
         writtenHarnesses.push(plan.harness);
       }
     }
+    writeChainRuntimeFile(definition, rolesData, opts.label, dryRun);
   }
 
   // Skills (bug: skill-files-clobber-and-apply-skips): a full `wire` was the ONLY thing that ever
@@ -2571,7 +2632,24 @@ async function applyUserRoles(opts: {
   for (const harness of HARNESS_IDS) {
     const dir = userAgentFilesRoot(harness, homedir());
     log(`${opts.label}: [${harness}] user-scope agent dir = ${dir}`);
-    const roleModels = resolveAgentRoles(rolesData, harness);
+    const rawRoleModels = resolveAgentRoles(rolesData, harness);
+    // Phase 7 render seam (user scope): same first-resolved-candidate rendering and
+    // missing-required block as the project apply path above.
+    let roleModels: Record<string, string> = { ...rawRoleModels };
+    try {
+      const chainRes = resolveChainsForRender(definition, rolesData, harness, opts.label);
+      if (chainRes.missingRequired.length > 0) {
+        blockedHarnesses.push(harness);
+        continue;
+      }
+      roleModels = { ...rawRoleModels, ...chainRes.effectiveModels };
+    } catch (err) {
+      console.error(
+        `${opts.label}: chain resolution failed for ${harness} — ${err instanceof Error ? err.message : String(err)}; roles for this harness NOT rendered`,
+      );
+      blockedHarnesses.push(harness);
+      continue;
+    }
     const plan = planApply(definition, harness, roleModels, userPreloadCtx);
 
     let writtenThisHarness = 0;
@@ -2640,6 +2718,7 @@ async function applyUserRoles(opts: {
     }
   }
 
+  writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun);
   const summaryCounts = summarize(ledger.actions);
   log(formatSummaryLine(opts.label, summaryCounts, opts.dryRun));
   if (opts.dryRun) {
@@ -4507,6 +4586,100 @@ export { PetboxPlugin, default } from "${pluginUrl}";
  * given (a bare `model set` has no idea which project to render into), so that case is left on
  * the existing "next: petbox-wire apply" hint instead of guessing a directory.
  */
+/**
+ * Phase 7 (chains.ts): resolve chain bindings for ONE harness at apply-render time and
+ * print the per-binding report (resolved/partial as info, missing as errors). Throws on
+ * a broken source (atom layer / model-aliases.json) — callers block the harness rather
+ * than rendering an unexamined `chain:<id>`.
+ */
+function resolveChainsForRender(
+  definition: Parameters<typeof buildAtomLayers>[0]["definition"],
+  rolesData: Parameters<typeof resolveChainBindings>[0],
+  harness: string,
+  label: string,
+): ChainBindingResolution {
+  const layers = buildAtomLayers({
+    definition,
+    templatesRoot: join(HERE, "templates"),
+    roles: rolesData,
+    project: definition.name,
+    homeDir: homedir(),
+  });
+  const aliases = loadModelAliases(homedir());
+  const res = resolveChainBindings(rolesData, harness, layers, aliases);
+  for (const report of res.reports) {
+    for (const line of formatChainBindingReport(report)) {
+      if (report.status === "resolved" || report.status === "partial") log(`${label}: ${line}`);
+      else console.error(`${label}: ${line}`);
+    }
+  }
+  return res;
+}
+
+/**
+ * Phase 7: (re)write ~/.petbox/wire-chains.json — the opencode plugin's chain runtime
+ * (chains.ts ChainRuntimeFile). Called after every apply role render (project + user
+ * scope) so the file always matches roles.json + layers + aliases as of THIS run:
+ * regenerated from scratch, and REMOVED when no opencode chain binding resolves (a stale
+ * file would keep falling back along chains the owner unbound). On a broken source the
+ * stale file is removed too (fail closed: no fallback beats a wrong fallback) and the
+ * failure is printed — the render paths above already blocked the affected harness.
+ */
+function writeChainRuntimeFile(
+  definition: Parameters<typeof buildAtomLayers>[0]["definition"],
+  rolesData: Parameters<typeof resolveChainBindings>[0],
+  label: string,
+  dryRun: boolean,
+): void {
+  const path = chainRuntimePath(homedir());
+  let agents: Record<
+    string,
+    { chainId: string; triggers: string[]; candidates: Array<{ providerID: string; id: string; variant?: string }> }
+  >;
+  try {
+    const layers = buildAtomLayers({
+      definition,
+      templatesRoot: join(HERE, "templates"),
+      roles: rolesData,
+      project: definition.name,
+      homeDir: homedir(),
+    });
+    const aliases = loadModelAliases(homedir());
+    const res = resolveChainBindings(rolesData, "opencode", layers, aliases);
+    agents = {};
+    for (const report of res.reports) {
+      if (report.resolution.resolved.length === 0) continue; // already reported missing-required at render
+      agents[report.role] = {
+        chainId: report.chainId,
+        triggers: [...report.triggers],
+        candidates: report.resolution.resolved.map((c) => ({
+          providerID: c.providerID!,
+          id: c.modelID!,
+          ...(c.thinking !== undefined ? { variant: c.thinking } : {}),
+        })),
+      };
+    }
+  } catch (err) {
+    console.error(
+      `${label}: chain runtime NOT written — ${err instanceof Error ? err.message : String(err)}; ` +
+        `removing any stale ${path} (chains will not fall back until a clean apply)`,
+    );
+    if (!dryRun) rmSync(path, { force: true });
+    return;
+  }
+  if (Object.keys(agents).length === 0) {
+    if (existsSync(path) && !dryRun) rmSync(path, { force: true });
+    log(`${label}: chain runtime — no resolved opencode chain bindings (${path} absent)`);
+    return;
+  }
+  if (dryRun) {
+    log(`${label}: chain runtime — would write ${path} for agent(s): ${Object.keys(agents).join(", ")}`);
+    return;
+  }
+  writeFileSync(path, `${JSON.stringify({ version: 1, agents }, null, 2)}\n`, "utf8");
+  log(`${label}: chain runtime — wrote ${path} for agent(s): ${Object.keys(agents).join(", ")}`);
+}
+
 async function refreshDerivedArtifactsAfterRolesWrite(label: string): Promise<void> {
   const { scope } = resolveRoleScope(undefined, homedir());
   if (scope !== "user") {

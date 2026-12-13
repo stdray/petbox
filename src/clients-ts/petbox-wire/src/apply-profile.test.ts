@@ -160,7 +160,18 @@ test("apply --profile with a missing OPTIONAL dependency warns and continues (ex
     writeFileSync(
       join(overlay, "atoms.json"),
       JSON.stringify({
-        atoms: [{ id: "fast", kind: "chain", version: "1", cost: 0, depends_on: ["role:ghost-dep"] }],
+        // Phase 7: chain atoms must carry a valid payload; the missing-optional
+        // behavior under test is its role:ghost-dep dependency, not the chain itself.
+        atoms: [
+          {
+            id: "fast",
+            kind: "chain",
+            version: "1",
+            cost: 0,
+            payload: { candidates: [{ alias: "a" }] },
+            depends_on: ["role:ghost-dep"],
+          },
+        ],
       }),
       "utf8",
     );
