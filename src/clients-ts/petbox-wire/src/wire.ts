@@ -1513,6 +1513,12 @@ async function performApply(opts: {
   // ours sat where we needed to write. Distinct from the truthfulness gate: it can happen even
   // when every role is capability/model-clean, so it needs its own signal into the exit code.
   let clobberBlocked = false;
+  // Chain-runtime refusal for a REGISTERED project (unsafe key, or the reserved `user`
+  // key on the project path — writeChainRuntimeFile): the run rendered its roles but
+  // could not deliver the chain fallback, an UNINTENDED incompleteness that folds into
+  // unintendedIncomplete below (exit 4, mcp-skip precedent). The null-key branch (no
+  // resolved project) stays an intentional skip and never sets this.
+  let chainRuntimeIncomplete = false;
 
   // ---- roles --------------------------------------------------------------------------------
   // Under roleScope "user" the roles were already rendered ONCE into the harness profiles
@@ -1728,7 +1734,14 @@ async function performApply(opts: {
     // Per-project runtime file (card wire-chains-runtime-per-project): the key is the
     // RESOLVED registry project for this root — never guessed from the directory. A null
     // key (unregistered root) makes writeChainRuntimeFile refuse loudly and touch nothing.
-    writeChainRuntimeFile(definition, rolesData, opts.label, dryRun, resolvedForSkills?.project ?? null);
+    chainRuntimeIncomplete = writeChainRuntimeFile(
+      definition,
+      rolesData,
+      opts.label,
+      dryRun,
+      resolvedForSkills?.project ?? null,
+      false,
+    );
   }
 
   // Skills (bug: skill-files-clobber-and-apply-skips): a full `wire` was the ONLY thing that ever
@@ -2011,7 +2024,7 @@ async function performApply(opts: {
   const code = classifyApplyExit({
     hardError: clobberBlocked,
     hadTruthfulnessBlock,
-    unintendedIncomplete: unintendedSkillsSkip || mcpSkip !== undefined,
+    unintendedIncomplete: unintendedSkillsSkip || mcpSkip !== undefined || chainRuntimeIncomplete,
   });
   if (code === WIRE_EXIT.incomplete) {
     // wire-exit-incomplete-is-invisible-to-automation: honesty used to live only in this text,
@@ -2023,6 +2036,7 @@ async function performApply(opts: {
     const incompleteParts: string[] = [];
     if (unintendedSkillsSkip) incompleteParts.push(`skills were NOT refreshed (${skillsSkip!.reason})`);
     if (mcpSkip !== undefined) incompleteParts.push(`mcp registration did not run (${mcpSkip})`);
+    if (chainRuntimeIncomplete) incompleteParts.push("the chain runtime file was NOT written (refused project key — see the chain runtime error above)");
     console.error(
       `${opts.label}: done, but INCOMPLETE — every known harness accepted every role, ` +
         `${incompleteParts.join("; ")}. Not a full success (exit ` +
@@ -2725,7 +2739,7 @@ async function applyUserRoles(opts: {
 
   // User-scope apply has no registry project: its runtime file is user.json, and this
   // call touches ONLY that file (never a project's).
-  writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun, USER_CHAIN_RUNTIME_KEY);
+  writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun, USER_CHAIN_RUNTIME_KEY, true);
   const summaryCounts = summarize(ledger.actions);
   log(formatSummaryLine(opts.label, summaryCounts, opts.dryRun));
   if (opts.dryRun) {
@@ -4635,7 +4649,11 @@ function resolveChainsForRender(
  * cannot delete the fallback project A still needs — that is the point of the scheme.
  * With no resolved project (project-scope apply in an unregistered directory) there is
  * no file this call may honestly write or delete, so it refuses LOUDLY (owner decision:
- * write the error instead of silently overwriting) and touches nothing. On a broken
+ * write the error instead of silently overwriting) and touches nothing — that branch
+ * stays an INTENTIONAL skip. Returns true (an unintended incompleteness for the
+ * caller's exit classification) ONLY when a REGISTERED project's key is refused: an
+ * unsafe filename stem, or the reserved `user` key arriving on the project path
+ * (allowUserKey=false), which would alias the user-scope file. On a broken
  * source this project's own stale file is removed too (fail closed: no fallback beats a
  * wrong fallback) and the failure is printed — the render paths above already blocked
  * the affected harness.
@@ -4646,14 +4664,23 @@ function writeChainRuntimeFile(
   label: string,
   dryRun: boolean,
   projectKey: string | null,
-): void {
+  allowUserKey: boolean,
+): boolean {
   if (projectKey === null) {
     console.error(
       `${label}: chain runtime NOT written — no resolved registry project for this directory, so there is no ` +
         `per-project file to write (refusing to guess one, and refusing to fall back to any other project's file). ` +
         `Wire the project first (petbox-wire <dir> <projectKey>) so apply can resolve it, or use --roles=user for the user-scope file.`,
     );
-    return;
+    return false; // intentional skip: an unregistered directory opted into nothing
+  }
+  if (!allowUserKey && projectKey === USER_CHAIN_RUNTIME_KEY) {
+    console.error(
+      `${label}: chain runtime NOT written — project key ${JSON.stringify(projectKey)} is REFUSED on the project path: ` +
+        `"${USER_CHAIN_RUNTIME_KEY}" names the user-scope runtime file, and a project must never alias it. ` +
+        `Rename this project in ~/.petbox/projects.json, then re-run apply; nothing was touched.`,
+    );
+    return true;
   }
   let path: string;
   try {
@@ -4662,7 +4689,7 @@ function writeChainRuntimeFile(
     console.error(
       `${label}: chain runtime NOT written — ${err instanceof Error ? err.message : String(err)}; nothing touched`,
     );
-    return;
+    return true; // a REGISTERED project whose key cannot name its file: unintended incomplete
   }
   let agents: Record<
     string,
@@ -4697,19 +4724,19 @@ function writeChainRuntimeFile(
         `removing any stale ${path} (chains will not fall back until a clean apply)`,
     );
     if (!dryRun) rmSync(path, { force: true });
-    return;
+    return false;
   }
   if (Object.keys(agents).length === 0) {
     if (existsSync(path) && !dryRun) rmSync(path, { force: true });
     log(`${label}: chain runtime — no resolved opencode chain bindings (${path} absent)`);
-    return;
+    return false;
   }
   if (dryRun) {
     log(
       `${label}: chain runtime — would write ${path} for agent(s): ${Object.keys(agents).join(", ")} ` +
         `(consumed only by the opencode V2 plugin; no chain runtime on opencode V1 or claude-code)`,
     );
-    return;
+    return false;
   }
   mkdirSync(chainRuntimeDir(homedir()), { recursive: true });
   writeFileSync(path, `${JSON.stringify({ version: 1, agents }, null, 2)}\n`, "utf8");
@@ -4717,6 +4744,7 @@ function writeChainRuntimeFile(
     `${label}: chain runtime — wrote ${path} for agent(s): ${Object.keys(agents).join(", ")} ` +
       `(consumed only by the opencode V2 plugin; no chain runtime on opencode V1 or claude-code)`,
   );
+  return false;
 }
 
 async function refreshDerivedArtifactsAfterRolesWrite(label: string): Promise<void> {

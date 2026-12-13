@@ -18,10 +18,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { petboxPluginV2Setup } from "./opencode-plugin.ts";
 import { makeGitWorkingTree } from "./test-git-tree.ts";
+import { WIRE_EXIT } from "./wire-exit.ts";
 
 const WIRE_TS = join(import.meta.dirname, "wire.ts");
 const ENV_A = "PETBOX_CHAINS_SCENARIO_A_API_KEY";
 const ENV_B = "PETBOX_CHAINS_SCENARIO_B_API_KEY";
+const ENV_C = "PETBOX_CHAINS_SCENARIO_C_API_KEY";
 
 function freshDir(prefix: string): string {
   return realpathSync(mkdtempSync(join(tmpdir(), prefix)));
@@ -180,6 +182,7 @@ test("per-project runtime: apply(B) without chains leaves A's file intact and A'
     // 3) Apply in an UNREGISTERED git dir (project scope): loud refusal, touches nothing.
     const runC = await runWire(["apply", "--offline", "--roles=project"], home, projC);
     assert.match(runC.out, /chain runtime NOT written — no resolved registry project/);
+    assert.equal(runC.status, WIRE_EXIT.ok, `null-key (unregistered) refusal stays an intentional skip, exit 0. Output:\n${runC.out}`);
     assert.deepEqual(readdirSync(runtimeDir), ["proj-a.json"], "unregistered apply wrote/removed no runtime file");
     assert.equal(readFileSync(fileA, "utf8"), bytesA);
 
@@ -198,6 +201,40 @@ test("per-project runtime: apply(B) without chains leaves A's file intact and A'
       { providerID: "prov", id: "m2" },
     ]);
     assert.equal(readFileSync(fileA, "utf8"), bytesA, "user-scope apply must not touch A's file either");
+    assert.deepEqual(readdirSync(runtimeDir).sort(), ["proj-a.json", "user.json"]);
+    const bytesUser = readFileSync(fileUser, "utf8");
+
+    // 6) P2-3: a REGISTERED project literally keyed `user` — refused loudly on the project
+    // path (it would alias the user-scope file), folds into unintendedIncomplete (exit 4),
+    // and user.json stays byte-identical.
+    writeRegistry(home, [
+      { prefix: projA, project: "proj-a", envVar: ENV_A },
+      { prefix: projB, project: "proj-b", envVar: ENV_B },
+      { prefix: projC, project: "user", envVar: ENV_C },
+    ]);
+    const runUserKey = await runWire(["apply", "--offline", "--roles=project"], home, projC);
+    assert.equal(runUserKey.status, WIRE_EXIT.incomplete, `project key "user" refusal must exit INCOMPLETE (4). Output:\n${runUserKey.out}`);
+    assert.match(runUserKey.out, /project key "user" is REFUSED/);
+    assert.match(runUserKey.out, /done, but INCOMPLETE/);
+    assert.equal(readFileSync(fileUser, "utf8"), bytesUser, "project-path `user` refusal must not touch user.json");
+    assert.deepEqual(readdirSync(runtimeDir).sort(), ["proj-a.json", "user.json"]);
+
+    // 7) P2-2: a REGISTERED project with an UNSAFE key (`../evil`) — same incomplete path:
+    // exit 4, and nothing touched (the naive traversal target keeps its sentinel bytes).
+    const traversalTarget = join(home, ".petbox", "evil.json");
+    writeFileSync(traversalTarget, "SENTINEL\n", "utf8");
+    writeRegistry(home, [
+      { prefix: projA, project: "proj-a", envVar: ENV_A },
+      { prefix: projB, project: "proj-b", envVar: ENV_B },
+      { prefix: projC, project: "../evil", envVar: ENV_C },
+    ]);
+    const runUnsafe = await runWire(["apply", "--offline", "--roles=project"], home, projC);
+    assert.equal(runUnsafe.status, WIRE_EXIT.incomplete, `unsafe-key refusal must exit INCOMPLETE (4). Output:\n${runUnsafe.out}`);
+    assert.match(runUnsafe.out, /chain runtime NOT written/);
+    assert.match(runUnsafe.out, /done, but INCOMPLETE/);
+    assert.equal(readFileSync(traversalTarget, "utf8"), "SENTINEL\n", "unsafe key must not traverse to or overwrite the target");
+    assert.equal(readFileSync(fileUser, "utf8"), bytesUser);
+    assert.equal(readFileSync(fileA, "utf8"), bytesA);
     assert.deepEqual(readdirSync(runtimeDir).sort(), ["proj-a.json", "user.json"]);
   } finally {
     rmSync(home, { recursive: true, force: true });

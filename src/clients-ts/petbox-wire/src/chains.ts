@@ -214,18 +214,35 @@ export function legacyChainRuntimePath(homeDir: string = homedir()): string {
   return join(petboxDir(homeDir), "wire-chains.json");
 }
 
+/** Windows reserved device-name stems (compared case-insensitively, on the part of the
+ * key before the first dot — `con.anything.json` is still the CON device on Win32). */
+const WINDOWS_RESERVED_DEVICE_STEMS: ReadonlySet<string> = new Set([
+  "con",
+  "nul",
+  "prn",
+  "aux",
+  ...Array.from({ length: 9 }, (_, i) => `com${i + 1}`),
+  ...Array.from({ length: 9 }, (_, i) => `lpt${i + 1}`),
+]);
+
 /** A registry project key becomes a filename stem verbatim — but only when it cannot
  * escape the runtime directory (or name a non-file on common filesystems). Keys like
- * `$system` are fine; anything with a path separator, a trailing-dot special, or a
- * Windows-forbidden/control character is refused loudly instead of being sanitized into
- * a COLLISION with another project. */
+ * `$system` are fine; anything with a path separator, a trailing-dot special, a
+ * Windows-forbidden/control character, or a Windows reserved device stem (con, nul,
+ * prn, aux, com1–com9, lpt1–lpt9 — the key is used as `<key>.json`, so the stem before
+ * the first dot is what Win32 reserves) is refused loudly instead of being sanitized
+ * into a COLLISION with another project. */
 export function isSafeChainRuntimeProjectKey(projectKey: string): boolean {
-  return (
-    projectKey.length > 0 &&
-    projectKey !== "." &&
-    projectKey !== ".." &&
-    !/[\/\\:*?"<>|\u0000-\u001f]/.test(projectKey)
-  );
+  if (
+    projectKey.length === 0 ||
+    projectKey === "." ||
+    projectKey === ".." ||
+    /[\/\\:*?"<>|\u0000-\u001f]/.test(projectKey)
+  ) {
+    return false;
+  }
+  const stem = projectKey.split(".")[0]!.replace(/[. ]+$/, "").toLowerCase();
+  return !WINDOWS_RESERVED_DEVICE_STEMS.has(stem);
 }
 
 /** The opencode chain-runtime file for ONE project key (see chainRuntimeDir). Throws on
@@ -234,7 +251,7 @@ export function chainRuntimePath(projectKey: string, homeDir: string = homedir()
   if (!isSafeChainRuntimeProjectKey(projectKey)) {
     throw new Error(
       `chain runtime project key ${JSON.stringify(projectKey)} cannot name a runtime file in ${chainRuntimeDir(homeDir)} ` +
-        `(empty, "."/"..", or containing a path separator or one of \\/:*?"<>| / control characters)`,
+        `(empty, "."/"..", containing a path separator or one of \\/:*?"<>| / control characters, or a Windows reserved device name — con, nul, prn, aux, com1-com9, lpt1-lpt9)`,
     );
   }
   return join(chainRuntimeDir(homeDir), `${projectKey}.json`);

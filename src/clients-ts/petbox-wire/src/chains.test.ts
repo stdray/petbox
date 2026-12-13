@@ -308,6 +308,29 @@ test("chain runtime project keys: unsafe keys are refused, never sanitized into 
   }
 });
 
+test("chain runtime project keys: Windows reserved device stems are refused in every family (P2-1)", () => {
+  // The key names `<key>.json`; Win32 reserves the stem before the first dot,
+  // case-insensitively — con, nul, prn, aux, com1-9, lpt1-9.
+  const reserved = [
+    "con", "CON", "Con",
+    "nul", "NUL",
+    "prn", "PRN",
+    "aux", "AUX",
+    "com1", "com9", "COM3", "Com5",
+    "lpt1", "lpt9", "LPT2", "Lpt7",
+    "con.json", "con.foo", "nul.txt", "com1.backup", // stem before the dot still reserves
+    "con ", // trailing space is stripped by Win32 filename handling
+  ];
+  for (const bad of reserved) {
+    assert.equal(isSafeChainRuntimeProjectKey(bad), false, JSON.stringify(bad));
+    assert.throws(() => chainRuntimePath(bad, tmpdir()), /reserved device name/, JSON.stringify(bad));
+  }
+  // Near-misses stay usable: only the exact stems are devices.
+  for (const good of ["com10", "com0", "lpt0", "lpt10", "console", "auxiliary", "conman", "prn2", "nul-1"]) {
+    assert.equal(isSafeChainRuntimeProjectKey(good), true, good);
+  }
+});
+
 test("selectChainRuntimeFile: project file wins, user is only the fallback, no resolved project never guesses", () => {
   const home = mkdtempSync(join(tmpdir(), "petbox-chains-select-"));
   try {
