@@ -86,12 +86,15 @@ your machine actually has.
   out). It is read nowhere else. On Claude Code it changes nothing and saves nothing — Claude
   Code already lists every discovered skill's name and description in the session, and only the
   body is fetched lazily on a `skill(name)` call.
-  The lever that does bite on Claude Code is a different key,
-  `disable-model-invocation: true`, which makes the harness refuse a *model-initiated* call:
-  **petbox-agent-factory**, **petbox-analysis-workspace** and **petbox-factory-run** carry it, so
-  they only ever run when a human asks for them by name. **petbox-second-reading** deliberately
-  does not — out of the digest, still callable by an agent that decides the check applies. The two
-  keys are independent axes; `doc/agent-wiring.md` §2f in the repo carries the full contract,
+  There is no second, invocation-blocking key any more: `disable-model-invocation` was dropped
+  from every template (and the SessionStart owner-only block that mirrored it deleted with it).
+  What gates the manual skills now is `petbox-digest: manual` — out of the opencode salience
+  digest, still visible and callable — plus, for **petbox-agent-factory**,
+  **petbox-analysis-workspace** and **petbox-factory-run**, owner-triggered wording in the skill
+  description itself (the trigger is the owner naming the process, never an automatic routine).
+  **petbox-second-reading** is also `manual` but agent-triggered by its description: out of the
+  digest, still callable by an agent that decides the check applies. `doc/agent-wiring.md` §2f
+  in the repo carries the full contract,
   including the `petbox: managed` / `petbox: manual` provenance marker on every file listed above.
 - **Optional**, per flag: the Claude Code OTLP export env (`--telemetry`).
 

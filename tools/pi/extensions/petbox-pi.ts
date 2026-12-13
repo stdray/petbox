@@ -45,7 +45,6 @@ import {
   logBudgetOverage,
   SESSION_BANNER_BUDGET_BYTES,
 } from "@PETBOX_WIRE_ROOT@/session-budget.ts";
-import { buildOwnerOnlySkillsBlock } from "@PETBOX_WIRE_ROOT@/skill-files.ts";
 import { extractText, isExcluded } from "@PETBOX_WIRE_ROOT@/transcript.ts";
 import type { Msg } from "@PETBOX_WIRE_ROOT@/transcript.ts";
 import { wireLog } from "@PETBOX_WIRE_ROOT@/wire-log.ts";
@@ -280,7 +279,7 @@ function recallNudge(project: string, definition: AgentDefinition, source: strin
 // Assemble the memory-protocol banner for one resolved project, following the SAME ladder as
 // pull-memory.ts: definition (file cascade, no network) → protocol → canon under a wall-clock
 // budget → assembleSessionBanner's degradation ladder (protocol always wins; canon sheds leg
-// by leg; owner-only skills between the legs). Never throws: a banner failure degrades to "no
+// by leg). Never throws: a banner failure degrades to "no
 // banner" with a wire.log trace — the session must never fail over memory-protocol prose, and
 // every degradation the model DOES see is loud in the banner text itself, not in an exception.
 //
@@ -312,8 +311,7 @@ async function buildBanner(resolved: ResolvedProject, cwd: string, frozen: strin
       harness: HARNESS,
       definition: defResult.definition,
     });
-    const ownerOnlySkills = buildOwnerOnlySkillsBlock(applyRoot, HARNESS);
-    const assembled = assembleSessionBanner(protocol, canon, SESSION_BANNER_BUDGET_BYTES, ownerOnlySkills);
+    const assembled = assembleSessionBanner(protocol, canon, SESSION_BANNER_BUDGET_BYTES);
     if (assembled.overBudget) {
       // Content existed and had to be cut — a breakage, not an expected absence: log loudly
       // (stderr + ~/.petbox/wire.log) rather than ship a banner pi would silently carry whole

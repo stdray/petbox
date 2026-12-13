@@ -413,18 +413,18 @@ what errored; `tasks_search` / `memory_search` for the live plan and durable not
 Note: bodies of PetBox nodes and comments render as **GFM markdown** — use `##`
 headings and REAL newlines (never a literal `\n`), or the text renders as mush.
 
-## Owner-only skills (`disable-model-invocation: true`)
+## Manual-digest skills (no invocation flag any more)
 
-Not documented here on purpose: a static name list in this file would cover only agents working
-*on* $system, not the agents in every OTHER project the kit wires — and it would drift from the
-flag the moment one side changed without the other (this used to be exactly that kind of list;
-work `user-invocable-skills-invisible-to-model`). The fix lives where kit-delivered text already
-reaches an agent in any wired project — `skill-files.ts`'s `buildOwnerOnlySkillsBlock`, computed
-live from each skill's own frontmatter and injected by every SessionStart path
-(`pull-memory.ts`, `droid-pull-memory.ts`, `opencode-plugin.ts`, `codex-pull-memory.ts`,
-`qwen-pull-memory.ts` — the last two always render `null` today, since neither codex nor qwen
-has a wired skill surface yet) — so it can never go stale and never needs a second,
-hand-maintained copy here.
+There is no `disable-model-invocation` flag and no SessionStart owner-only skills block any
+more: both were removed when the skill invocation axis was dropped (the droid/codex/qwen
+adapters that also carried it were already withdrawn in an earlier phase). What remains is
+weaker by design: `petbox-digest: manual` keeps a skill out of the opencode salience digest
+(it stays visible in the model's own listing and callable), and the descriptions of
+`petbox-agent-factory`, `petbox-analysis-workspace` and `petbox-factory-run` say in prose that
+they are owner-triggered — the trigger is the owner naming the process, never an automatic
+routine. `petbox-second-reading` is `manual` too but agent-triggered by its description.
+Nothing here is a hard gate, and no static name list is kept in this file on purpose: the
+frontmatter (`petbox-digest`) and the template descriptions are the source of truth.
 
 ## Tasks / Memory / Session — what goes where
 

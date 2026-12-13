@@ -239,21 +239,20 @@ version, then imports `wire.ts`) plus the `src/` kit.
    - `.claude/skills/petbox-analysis-workspace/SKILL.md` +
      `.factory/skills/petbox-analysis-workspace/SKILL.md` — the **analysis-workspace** skill
      (`templates/petbox-analysis-workspace/SKILL.md`, no placeholders): staging a large,
-     multi-part investigation as files in an external folder. `petbox-digest: manual` +
-     `disable-model-invocation: true` — a human-invoked procedure, never picked up on its own.
+     multi-part investigation as files in an external folder. `petbox-digest: manual`, with
+     owner-triggered wording in the description — never an automatic routine.
      Sweeps a pre-rename copy at `analysis-workspace/` (`legacyDirs`, see §2f).
    - `.claude/skills/petbox-factory-run/SKILL.md` + `.factory/skills/petbox-factory-run/SKILL.md`
      — the **factory-run** skill (`templates/petbox-factory-run/SKILL.md`, no placeholders): a
      batch of prepared task statements driven to completion in one unattended pass. Same
-     `petbox-digest: manual` + `disable-model-invocation: true` pair; sweeps a pre-rename copy at
+     `petbox-digest: manual` gate + owner-triggered description; sweeps a pre-rename copy at
      `factory-run/`.
    - `.claude/skills/petbox-second-reading/SKILL.md` +
      `.factory/skills/petbox-second-reading/SKILL.md` — the **second-reading** skill
      (`templates/petbox-second-reading/SKILL.md`, no placeholders): a blind second reading of an
      ask, compared against the caller's own sealed reading, before any plan or diff exists — for
-     work that is expensive or hard to reverse. `petbox-digest: manual` but **no**
-     `disable-model-invocation` — out of the digest, still callable by an agent that decides it
-     applies (§2f explains why those are two different questions). Sweeps a pre-rename copy at
+     work that is expensive or hard to reverse. `petbox-digest: manual` — out of the digest,
+     still callable by an agent that decides it applies (§2f). Sweeps a pre-rename copy at
      `petbox-card-check/` (`legacyDirs`, see §2f) — the skill it replaces scored a result against
      the executor's own plan instead of the ask itself.
    - *7b (opt-in, `--telemetry`)*: ensure the named log exists
@@ -579,8 +578,8 @@ which the regex match alone would not survive.
 The same project file carries `skills.directories` — an array of foreign skill roots, union-merged,
 holding ONE entry: the ABSOLUTE path of this project's own `.claude/skills`. qwen is deliberately
 NOT a `SKILL_SURFACES` entry (skill-files.ts): it reads foreign roots natively, the SKILL.md format
-is compatible (`name`/`description` required, `disable-model-invocation` is the same key with the
-same semantics — verified by running qwen 0.23.2's own `SkillManager`), so a pointer beats a third
+is compatible (`name`/`description` required — verified by running qwen 0.23.2's own
+`SkillManager`), so a pointer beats a third
 on-disk copy of every skill body. Two measured properties make the exact placement load-bearing,
 and getting either wrong fails silently:
 - **Absolute only.** A relative entry is resolved against the RUNTIME's `process.cwd()`, not
@@ -687,37 +686,34 @@ materialized file on disk says `petbox-digest: auto`. So a project can drop a de
 of its own opencode digest by editing one frontmatter line, and a repo-native skill that merely
 happens to be named `petbox-something` never sneaks in.
 
-### `disable-model-invocation: true` — the Claude Code / Droid lever
+### No invocation flag any more — manual digest + owner-triggered descriptions
 
-This is the frontmatter key those two harnesses honour to refuse a *model-initiated* call, read
-back by `isModelInvocationDisabled` (`origin-marker.ts`). It is the mechanism that actually keeps
-a procedure skill from firing on its own; `petbox-digest` cannot do that job on those harnesses,
-and an earlier version of this contract assumed it could.
+Removed: the `disable-model-invocation` frontmatter lever, the `invocation: "user" | "agent"`
+axis on `PROJECT_SKILLS`, `isModelInvocationDisabled`, and the SessionStart block that mirrored
+the flag into every wired project (`buildOwnerOnlySkillsBlock` in `skill-files.ts`, injected by
+the pull-memory / opencode-plugin paths). No template carries the flag any more, and no harness
+refuses a model-initiated skill call on the kit's behalf.
 
-`PROJECT_SKILLS` declares the *intent* per skill as `invocation: "user" | "agent"`; the template's
-frontmatter carries the *lever*. A parity test in `skill-files.test.ts` requires the two to agree
-in **both** directions — every `"user"` template carries the key, and no `"agent"` template does
-(an `"agent"` skill that carried it would be uncallable by the agent it was written for).
+What remains is deliberately weaker. `petbox-digest: manual` keeps a skill out of the opencode
+salience digest — it is still listed by the harness and still callable. For
+`petbox-agent-factory`, `petbox-analysis-workspace` and `petbox-factory-run` the template
+descriptions carry owner-triggered wording (the trigger is the owner naming the process, never
+an automatic routine). `petbox-second-reading` is `manual` too, but its description is
+agent-triggered: an agent must be able to run that check on its own initiative before spawning
+a worker. That is the whole contract now — two prose-level signals, no hard gate.
 
-The two keys are genuinely independent, and `petbox-second-reading` is the case that proves it:
-`petbox-digest: manual` (never surfaced unprompted) with `invocation: "agent"` and no
-`disable-model-invocation` — an agent must be able to run that check on its own initiative before
-spawning a worker. Commit `0daca301` set the lever on all four `digestMode: "manual"` templates,
-which silently made its predecessor (`petbox-card-check`) unreachable; splitting the axes is what
-fixed it.
+The delivered set as it stands (digest axis only):
 
-The delivered set as it stands:
-
-| Skill | `petbox-digest` | `disable-model-invocation` |
-| --- | --- | --- |
-| `petbox` | `auto` | — |
-| `petbox-methodology` | `auto` | — |
-| `petbox-write-economy` | `auto` | — |
-| `petbox-node-authoring` | `auto` | — |
-| `petbox-agent-factory` | `manual` | `true` |
-| `petbox-analysis-workspace` | `manual` | `true` |
-| `petbox-factory-run` | `manual` | `true` |
-| `petbox-second-reading` | `manual` | — (deliberately) |
+| Skill | `petbox-digest` |
+| --- | --- |
+| `petbox` | `auto` |
+| `petbox-methodology` | `auto` |
+| `petbox-write-economy` | `auto` |
+| `petbox-node-authoring` | `auto` |
+| `petbox-agent-factory` | `manual` |
+| `petbox-analysis-workspace` | `manual` |
+| `petbox-factory-run` | `manual` |
+| `petbox-second-reading` | `manual` |
 
 That table is prose and drifts like prose. The frontmatter is the source of truth; the parity
 tests in `skill-files.test.ts` are what hold it to `PROJECT_SKILLS`.
