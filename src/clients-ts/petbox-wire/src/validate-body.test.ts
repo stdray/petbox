@@ -242,3 +242,70 @@ test("validate-body.mjs without --page: structural page requirements do not appl
   assert.equal(status, 0, "the same draft that fails --page must pass Profile N unchanged");
   assert.match(stdout, /OK — no author-facing violations/);
 });
+
+// --- diagram-discipline warnings (SKILL.md section (c)): stdout only, exit never changes ---
+
+const CLEAN_DIAGRAM = [
+  "<figure>",
+  '<svg viewBox="0 0 200 100" role="img" aria-labelledby="bridge-title bridge-desc"><title id="bridge-title">The bridge is struck through.</title><desc id="bridge-desc">The bridge is struck through.</desc>',
+  '<rect x="10" y="10" width="40" height="20"/><path d="M50 20 H90" stroke="currentColor"/><text x="10" y="50">A</text>',
+  "</svg>",
+  "<figcaption>The bridge is struck through.</figcaption>",
+  "</figure>",
+].join("\n");
+
+const diagramOf = (inner: string): string =>
+  [`<svg viewBox="0 0 400 200" role="img">${inner}</svg>`, "<figcaption>The claim.</figcaption>"].join("\n");
+
+test("validate-body.mjs: a clean small diagram emits no diagram warnings", () => {
+  const { stdout, status } = runValidator(CLEAN_DIAGRAM);
+  assert.equal(status, 0);
+  assert.doesNotMatch(stdout, /warning:/);
+  assert.match(stdout, /OK — no author-facing violations/);
+});
+
+test("validate-body.mjs: more than 9 labeled nodes warns (budget 9), exit 0", () => {
+  const texts = Array.from({ length: 10 }, (_, i) => `<text x="${i * 10}" y="20">N${i + 1}</text>`).join("");
+  const { stdout, status } = runValidator(diagramOf(`<title>Ten labels.</title>${texts}`));
+  assert.equal(status, 0, "diagram discipline is a warning, not a violation");
+  assert.match(stdout, /warning:.*diagram complexity: 10 labeled nodes \(budget 9\)/s);
+});
+
+test("validate-body.mjs: more than 12 connectors warns, exit 0", () => {
+  const paths = Array.from({ length: 13 }, (_, i) => `<path d="M${i * 10} 0 H${i * 10 + 5}"/>`).join("");
+  const { stdout, status } = runValidator(diagramOf(`<title>Many connectors.</title>${paths}`));
+  assert.equal(status, 0);
+  assert.match(stdout, /warning:.*diagram complexity: 13 connectors \(budget 12\)/s);
+});
+
+test("validate-body.mjs: <title> after <defs> warns (title must be the first child of <svg>)", () => {
+  const { stdout, status } = runValidator(
+    diagramOf('<defs><marker id="a"/></defs><title>Late title.</title><rect x="0" y="0" width="10" height="10"/>'),
+  );
+  assert.equal(status, 0);
+  assert.match(stdout, /warning:.*<title> is present but is not the first child of <svg>/s);
+});
+
+test("validate-body.mjs: id'd <title> without aria-labelledby warns", () => {
+  const { stdout, status } = runValidator(
+    diagramOf('<title id="claim-title">Idded title, no aria.</title><rect x="0" y="0" width="10" height="10"/>'),
+  );
+  assert.equal(status, 0);
+  assert.match(stdout, /warning:.*has no aria-labelledby/s);
+});
+
+test("validate-body.mjs: writing-mode vertical text warns", () => {
+  const { stdout, status } = runValidator(
+    diagramOf('<title>Vertical label.</title><text writing-mode="vertical-rl" x="0" y="0">Side</text>'),
+  );
+  assert.equal(status, 0);
+  assert.match(stdout, /warning:.*writing-mode/s);
+});
+
+test("validate-body.mjs: an svg inside a code fence does not warn", () => {
+  const texts = Array.from({ length: 10 }, (_, i) => `<text x="${i * 10}" y="20">N${i + 1}</text>`).join("");
+  const draft = ["```svg", `<svg role="img"><defs/><title>Fenced.</title>${texts}</svg>`, "```"].join("\n");
+  const { stdout, status } = runValidator(draft);
+  assert.equal(status, 0);
+  assert.doesNotMatch(stdout, /warning:/, "fenced examples are blanked before every check");
+});

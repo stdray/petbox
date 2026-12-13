@@ -3,7 +3,8 @@
 //
 // Zero dependencies, no PetBox sources needed. Usage:  node validate-body.mjs [--page] <draft.md>
 // Exit: 0 = clean, 1 = violations listed below, 2 = bad usage.
-// A WARNING (missing Why/Зачем lead on a long body, SKILL.md section (e)) is a separate,
+// A WARNING (missing Why/Зачем lead on a long body, SKILL.md section (e); over-budget or
+// inaccessible diagrams, section (c)) is a separate,
 // softer class: it prints to stdout but never changes the exit code, even alone.
 // With --page the draft must also carry leading YAML frontmatter with a `doc:` value
 // (algo | sysdesign | generic) and satisfy that doc type's structural section requirements
@@ -180,6 +181,46 @@ if (pageMode) {
     requireSection("Как отвечать");
   }
   // doc=generic: no section requirements beyond the frontmatter/`doc:` checks above.
+}
+
+// --- warning: diagram discipline (SKILL.md section (c)) ---
+// Soft norms only, like the Why warning below: each prints to stdout, never joins `problems`,
+// never changes the exit code. Operates on the fence-blanked `text`, one <svg>...</svg> block at
+// a time, so a fenced example never counts.
+for (const m of text.matchAll(/(<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)<\/svg\s*>/gi)) {
+  const [, openTag, inner] = m;
+  const at = "line " + lineAt(m.index) + ": ";
+  const warn = (msg) => console.log("warning: " + at + msg);
+
+  const textCount = (inner.match(/<text\b/gi) ?? []).length;
+  if (textCount > 9)
+    warn(
+      "diagram complexity: " + textCount + " labeled nodes (budget 9) — split into overview + detail diagrams (SKILL.md section (c))",
+    );
+
+  const connectorCount = (inner.match(/<(?:path|line|polyline)\b/gi) ?? []).length;
+  if (connectorCount > 12)
+    warn(
+      "diagram complexity: " + connectorCount + " connectors (budget 12) — split into overview + detail diagrams (SKILL.md section (c))",
+    );
+
+  if (/<title\b/i.test(inner)) {
+    const firstTag = /^\s*(?:<!--[\s\S]*?-->\s*)*<([a-zA-Z][a-zA-Z0-9:-]*)/.exec(inner)?.[1]?.toLowerCase();
+    if (firstTag !== "title")
+      warn(
+        "<title> is present but is not the first child of <svg> — move <title> before <defs> and any other elements (SKILL.md section (c))",
+      );
+  }
+
+  if (/<(?:title|desc)\b[^>]*\bid\s*=/i.test(inner) && !/\baria-labelledby\s*=/i.test(openTag))
+    warn(
+      "<title>/<desc> carries an id but <svg> has no aria-labelledby — add aria-labelledby naming the prefixed <slug>-title / <slug>-desc ids (SKILL.md section (c))",
+    );
+
+  if (/writing-mode/i.test(inner))
+    warn(
+      "writing-mode (vertical text) in a diagram — set the label horizontal; vertical text is hard to read at diagram size (SKILL.md section (c))",
+    );
 }
 
 // --- warning: a long body should lead with a Why/Зачем section (SKILL.md section (e)) ---

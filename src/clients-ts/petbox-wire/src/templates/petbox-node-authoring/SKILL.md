@@ -58,8 +58,9 @@ Every diagram is a `<figure>`, and both halves must carry the SAME claim:
 
 ```
 <figure>
-<svg viewBox="0 0 200 100" role="img">
-<title>The bridge is struck through; the dashed line addresses a different id space.</title>
+<svg viewBox="0 0 200 100" role="img" aria-labelledby="bridge-title bridge-desc">
+<title id="bridge-title">The bridge is struck through; the dashed line addresses a different id space.</title>
+<desc id="bridge-desc">The bridge is struck through; the dashed line addresses a different id space.</desc>
 ... shapes ...
 </svg>
 <figcaption>The bridge is struck through; the dashed line addresses a different id space.</figcaption>
@@ -71,6 +72,27 @@ Every diagram is a `<figure>`, and both halves must carry the SAME claim:
 - The `<figcaption>` states the same claim in prose, for a reader who does not parse the SVG.
 - If you cannot write that one sentence, the diagram does not have a clear point yet — fix the
   diagram's content before worrying about markup.
+
+Diagram discipline adapted from cathrynlavery/diagram-design (MIT).
+
+- **Remove test, per element:** can this node be deleted, or merged with the neighbor it always
+  travels with? Can this arrow be deleted (obvious from layout)? Can this label be deleted
+  (color/shape already says it)? If yes, delete it.
+- **Complexity budget:** at most 9 labeled nodes, 12 arrows/connectors, and 2 focal
+  callouts/accents per diagram. With the `currentColor`-only palette, an "accent" is an emphasis
+  treatment (bold stroke, dash variant), not a new color. Above budget, split into overview +
+  detail diagrams.
+- **Connectors:** prefer orthogonal elbows over diagonals; a straight line only when both ends
+  share x/y; curves reserved for back-edges/cycles. Arrow labels ≤14 chars, beside the segment
+  with a visible gap, never vertical text. Attach points on the same box edge ≥12px apart. No
+  route behind a non-endpoint box (reroute; only if unavoidable, dashed + label at the visible
+  end). Draw arrows before boxes.
+- **Accessibility:** give the `<svg>` `aria-labelledby` naming `<slug>-title` and `<slug>-desc`
+  ids (prefixed, never bare `title`/`desc`); `<title>` is the FIRST child of `<svg>`, before
+  `<defs>`. The same-claim title/figcaption rule above still applies — this adds ids and order.
+- **Anti-patterns:** identical boxes for every node erase hierarchy; a legend inside the diagram
+  area; vertical (`writing-mode`) text; box radius >10; hidden-by-default disclosure (hover-only
+  facts) — the static captured frame must carry every fact.
 
 The tag list above is enforced by the server at render time; section (f) ships a validator that
 checks a draft against it before you write.
@@ -132,7 +154,14 @@ headings). It deliberately does NOT replicate the sanitizer's output transforms 
 friends) — those are not author-facing rules. Code fences and inline code are excluded from every
 check (code never reaches the sanitizer). It also prints, on stdout, a separate **warning** (see
 (e)) for a long body whose first heading is not `Why`/`Зачем` — a style nudge, not a violation:
-it never changes the exit code.
+it never changes the exit code. The same warning channel also flags diagram-discipline issues
+(section (c)): over-budget labeled nodes/connectors, a `<title>` that is not the first child of
+`<svg>`, an id'd `<title>`/`<desc>` without `aria-labelledby`, and `writing-mode` vertical text.
+
+**Render and look:** after writing a body that contains a diagram, open the rendered node/page
+and look at it. Name at least one defect — clipped/overlapping text, a label away from its
+connector, a connector crossing a non-endpoint box, uneven gaps, text too small at real size —
+or state per item why it does not apply. Fix by restructuring before nudging coordinates.
 
 > [!WARNING]
 > Do not re-type or re-save this file from a code block — there is no code block to copy from
