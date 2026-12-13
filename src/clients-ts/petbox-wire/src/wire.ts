@@ -113,6 +113,16 @@ import {
   type ApplySummary,
 } from "./apply-ledger.ts";
 import { resolveApplyRoot } from "./apply-root.ts";
+import {
+  APPLY_DEFAULT_COMPONENTS,
+  componentPrices,
+  DELIVERY_COMPONENT_IDS,
+  formatComponentLine,
+  parseComponentList,
+  resolveComponentSelection,
+  rolesPrice,
+  type DeliveryComponentId,
+} from "./delivery-components.ts";
 import { userProfileCollision } from "./role-dir-collision.ts";
 import { cleanupLegacyArtifact, writeArtifact } from "./apply-write.ts";
 import { upsertGitignoreBlock } from "./gitignore-block.ts";
@@ -301,6 +311,7 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "       npx petbox-wire update\n" +
     "       npx petbox-wire apply [--offline] [--all [--dry-run]]\n" +
     "                             [--roles=project|user] [--adopt <abs path>]...\n" +
+    "                             [--only <comp[,comp]>] [--except <comp[,comp]>]\n" +
     "       npx petbox-wire status [--offline] [--all]\n" +
     "       npx petbox-wire doctor [--offline]\n" +
     "       npx petbox-wire layers [dir...]\n" +
@@ -378,6 +389,14 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             lines and its summary come from ONE ledger, so the preview's counts are the counts\n" +
     "             of the run that would execute (skill writes used to be invisible to the old\n" +
     "             role-only counter, printing a 12-write project as 'unchanged').\n" +
+    "             --only <comp[,comp]> / --except <comp[,comp]> select delivery components " +
+    "(delivery-components.ts is the registry: roles, skills, protocol, mcp, gitignore; `doctor` prints " +
+    "each one's price). Without either flag, apply is exactly as before — roles+skills+gitignore, the " +
+    "apply defaults; protocol (wire step 8, global hooks/plugin) and mcp (wire step 7, per-project MCP " +
+    "registration) join apply ONLY when named in --only, delivered by those same steps as-is. --except " +
+    "subtracts from the --only list or the defaults. An unknown component is refused (exit 2) naming the " +
+    "valid ones; an empty selection is refused too. --dry-run additionally prints a per-component " +
+    "preview (file counts per harness + estimated token price, chars/4) and still writes nothing.\n" +
     "             --roles=project|user picks WHERE role artifacts are rendered. project (historical):\n" +
     "             into each project tree. user (default on a fresh machine — no ~/.petbox/wire.json\n" +
     "             yet, since 2026-09-09): ONCE into the three harness profiles —\n" +
@@ -419,7 +438,8 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             the harness cannot resolve fails here rather than at runtime. Prints OK or each\n" +
     "             violation, plus the layers it resolved and their per-field provenance. Also reports\n" +
     "             skill-file drift against the kit templates, the session-banner\n" +
-    "             budget margin, and a tail of ~/.petbox/wire.log. Network checks are skipped with an\n" +
+    "             budget margin, the delivery-component registry with each component's estimated token " +
+    "price, and a tail of ~/.petbox/wire.log. Network checks are skipped with an\n" +
     "             explicit reason when the server is unreachable, never silently. --offline skips them\n" +
     "             itself up front: no skill-file drift check, no banner-budget check — the definition\n" +
     "             resolve and the truthfulness gate still run, because neither one touches a network.\n" +
@@ -682,6 +702,20 @@ async function runDoctor(argv: string[]): Promise<void> {
     resolvedForSkillCheck = null;
     unresolvedEnvRefIncomplete = true;
   }
+  // Delivery-component registry with prices (work: wire-apply-granularity). Informational
+  // only — never gates the exit code, like every other doctor section. Project/envVar come
+  // from the same resolveProject the skill check uses (falling back to the definition name
+  // and the derived env-var name when this directory is not registered): they only set the
+  // length of two interpolated strings in the protocol/mcp estimates.
+  log("doctor: delivery components (apply selects among these via --only/--except):");
+  for (const price of componentPrices({
+    definition,
+    templatesRoot: join(HERE, "templates"),
+    project: resolvedForSkillCheck?.project ?? definition.name,
+    envVar: resolvedForSkillCheck?.envVar ?? "PETBOX_API_KEY",
+  })) {
+    log(`doctor: ${formatComponentLine(price)}`);
+  }
   if (offline) {
     log("doctor: skill check skipped (--offline).");
   } else if (unresolvedEnvRefIncomplete) {
@@ -937,11 +971,20 @@ async function performApply(opts: {
   roleScope?: RoleScope;
   /** `--adopt` paths. Defaults to the empty set — no path is ever adoptable unless named. */
   adopt?: AdoptSet;
+  /**
+   * Delivery components this pass delivers (delivery-components.ts). Defaults to
+   * APPLY_DEFAULT_COMPONENTS (roles+skills+gitignore) — exactly today's apply, so every
+   * existing caller (wire step 11, hooks) is unaffected. `protocol` is NOT delivered here
+   * even when selected: it is a machine-global step run once by runApply, never per project.
+   */
+  components?: ReadonlySet<DeliveryComponentId>;
 }): Promise<ApplyRunResult> {
   const cwd = opts.cwd ?? process.cwd();
   const dryRun = opts.dryRun ?? false;
   const roleScope = opts.roleScope ?? "project";
   const adopt = opts.adopt ?? NO_ADOPT;
+  const selectedComponents: ReadonlySet<DeliveryComponentId> =
+    opts.components ?? new Set(APPLY_DEFAULT_COMPONENTS);
   const ledger = createLedger();
   // Every outcome goes through here: recorded first, THEN rendered from the recorded action.
   // There is deliberately no way to print an outcome line without counting it (apply-ledger.ts).
@@ -970,7 +1013,7 @@ async function performApply(opts: {
   //
   // roleScope=user is untouched by this: it renders into the harness profiles and needs no project
   // at all, which is precisely why it is the hint below.
-  if (roleScope === "project" && via === "cwd") {
+  if (roleScope === "project" && via === "cwd" && selectedComponents.has("roles")) {
     console.error(
       `${opts.label}: REFUSED — ${root} is not a git working tree, so it is not a project; apply ` +
         `fell back to the current directory only because it had nothing better. Rendering ` +
@@ -1052,6 +1095,10 @@ async function performApply(opts: {
   );
   log(`${opts.label}: per-field provenance — which layer supplied each field of each resolved role:`);
   log(formatDefinitionProvenance(local));
+  log(
+    `${opts.label}: components=[${DELIVERY_COMPONENT_IDS.filter((id) => selectedComponents.has(id)).join(",")}]` +
+      ` (defaults: ${APPLY_DEFAULT_COMPONENTS.join(",")}; protocol/mcp are opt-in via --only)`,
+  );
 
   // Orphan sweep (bug: artifact-integrity-dangling-and-orphans) — UNCONDITIONAL, matching the
   // user-scope path (applyUserRoles) that always swept.
@@ -1077,7 +1124,11 @@ async function performApply(opts: {
   // Under roleScope "user" the roles were already rendered ONCE into the harness profiles
   // (applyUserRoles, called by the caller before this sweep) — so this project gets no role
   // render at all, only the removal of the copies it still holds. See the option's doc comment.
-  if (roleScope === "user") {
+  // Component selection gates the WHOLE step, sweep included: --except roles means "do not
+  // touch role artifacts", not "sweep them without rendering".
+  if (!selectedComponents.has("roles")) {
+    log(`${opts.label}: roles — not selected (--only/--except), skipped.`);
+  } else if (roleScope === "user") {
     for (const harness of HARNESS_IDS) {
       // COLLISION GUARD (card: wire-apply-guard-registered-dir). When `root` IS the home
       // directory — which is exactly what resolveApplyRoot hands back for an `apply` run from
@@ -1228,7 +1279,12 @@ async function performApply(opts: {
   // explicit boundary).
   let skillsSkip: { readonly intentional: boolean; readonly reason: string } | undefined;
   const resolvedForSkills = resolveProject(root);
-  if (opts.offline) {
+  if (!selectedComponents.has("skills")) {
+    // Intentional: the operator asked for a selection without skills. Recorded in the
+    // summary as an intentional skip so a reader can tell "not selected" from "ran".
+    skillsSkip = { intentional: true, reason: "skills component not selected (--only/--except)" };
+    log(`${opts.label}: skills — not selected (--only/--except), skipped.`);
+  } else if (opts.offline) {
     const reason = "--offline (workspace requires a live /api/auth/validate)";
     skillsSkip = { intentional: true, reason };
     log(`${opts.label}: skills — --offline, skipped (workspace requires a live /api/auth/validate).`);
@@ -1267,13 +1323,43 @@ async function performApply(opts: {
     }
   }
 
+  // ---- mcp (opt-in component; wire step 7 as-is) ---------------------------------------------
+  // Selected only when named via --only mcp — a plain apply never registers MCP (parity:
+  // delivery-components.ts's applyDefault). Delivery reuses step 7's own merge verbatim;
+  // under --dry-run nothing is merged and each target config is reported through the ledger
+  // as a would-write, same as every other component. An unregistered directory cannot
+  // deliver it (the env-var NAME comes from the registry entry): that is an INCOMPLETE run
+  // (exit 4), not a silent skip — the operator explicitly asked for this component.
+  let mcpSkip: string | undefined;
+  if (selectedComponents.has("mcp")) {
+    if (!resolvedForSkills) {
+      mcpSkip =
+        `${root} is not a registered project, so the env-var name for MCP registration ` +
+        `is unknown; run \`wire\` here first`;
+      console.error(`${opts.label}: mcp — skipped (${mcpSkip}).`);
+    } else {
+      const mcpPaths = [join(root, ".mcp.json"), join(root, ".opencode", "opencode.json")];
+      if (!dryRun) writeProjectMcpFiles(root, resolvedForSkills.envVar);
+      for (const p of mcpPaths) {
+        emit({
+          kind: "write",
+          subject: "mcp",
+          path: p,
+          note: "merged petbox MCP server (foreign servers preserved)",
+        });
+      }
+    }
+  }
+
   // ---- the single git policy for managed paths (card item 5) ---------------------------------
   // Owner decision 2026-09-02: managed paths belong in the PROJECT's `.gitignore`, not in
   // `.git/info/exclude`. Only the kit's own delimited block is ever read or replaced
   // (gitignore-block.ts); every other line in the file is copied through byte for byte. Skipped
   // entirely when the root is not a git working tree — there is nothing for a `.gitignore` to
   // mean there, and writing one into a plain directory would be litter.
-  if (via === "git") {
+  if (!selectedComponents.has("gitignore")) {
+    log(`${opts.label}: gitignore — not selected (--only/--except), skipped.`);
+  } else if (via === "git") {
     const gitignorePath = join(root, ".gitignore");
     const outcome = upsertGitignoreBlock(gitignorePath, managedGitignoreEntries(), { dryRun });
     emit(
@@ -1291,6 +1377,64 @@ async function performApply(opts: {
     );
   }
 
+  // ---- dry-run component preview (work: wire-apply-granularity) ------------------------------
+  // Counts come from the SAME ledger the per-file "would write" lines above were rendered
+  // from, so the preview cannot disagree with the run it previews; prices come from the
+  // registry estimators (delivery-components.ts). protocol is machine-global and handled
+  // once by runApply, so this per-project preview only names it.
+  if (dryRun) {
+    const countBySubject = (subject: string): number =>
+      ledger.actions.filter((a) => a.subject === subject).length;
+    const harnessSplit = (subject: string): string => {
+      const paths = ledger.actions
+        .filter((a) => a.subject === subject)
+        .map((a) => a.path.replace(/\\/g, "/"));
+      const cc = paths.filter((p) => p.includes("/.claude/agents/") || p.includes("/.claude/agents")).length;
+      const oc = paths.filter((p) => p.includes("/.opencode/agent/")).length;
+      const parts: string[] = [];
+      if (cc > 0) parts.push(`claude-code=${cc}`);
+      if (oc > 0) parts.push(`opencode=${oc}`);
+      return parts.length > 0 ? ` (${parts.join(", ")})` : "";
+    };
+    const prices = componentPrices({
+      definition,
+      templatesRoot: join(HERE, "templates"),
+      project: resolvedForSkills?.project ?? definition.name,
+      envVar: resolvedForSkills?.envVar ?? "PETBOX_API_KEY",
+    });
+    // componentPrices returns one price per registry id by construction; the fallback
+    // keeps this total (no `!` — naming the miss beats asserting it away).
+    const priceOf = (id: DeliveryComponentId) =>
+      prices.find((p) => p.id === id) ?? { id, tokens: 0, basis: "unpriced" };
+    log(`${opts.label}: component preview (dry run — nothing written):`);
+    if (selectedComponents.has("roles"))
+      log(
+        `  roles: ${countBySubject("role")} file outcome(s)${harnessSplit("role")} ~${priceOf("roles").tokens} tok (${priceOf("roles").basis})`,
+      );
+    if (selectedComponents.has("skills"))
+      log(
+        `  skills: ${countBySubject("skill")} file outcome(s) (claude-code+opencode share the .claude/skills surface) ~${priceOf("skills").tokens} tok (${priceOf("skills").basis})`,
+      );
+    if (selectedComponents.has("mcp"))
+      log(
+        `  mcp: ${countBySubject("mcp")} config file(s) (claude-code=.mcp.json, opencode=.opencode/opencode.json) ~${priceOf("mcp").tokens} tok (${priceOf("mcp").basis})`,
+      );
+    if (selectedComponents.has("gitignore"))
+      log(
+        `  gitignore: ${countBySubject("gitignore")} file outcome(s) ~${priceOf("gitignore").tokens} tok (${priceOf("gitignore").basis})`,
+      );
+    if (selectedComponents.has("protocol"))
+      log(
+        `  protocol: machine-global (claude-code hooks + opencode plugin shim; see the apply [protocol] line) ~${priceOf("protocol").tokens} tok/request (${priceOf("protocol").basis})`,
+      );
+    const oneTimeTotal = DELIVERY_COMPONENT_IDS.filter(
+      (id) => id !== "protocol" && selectedComponents.has(id),
+    ).reduce((sum, id) => sum + priceOf(id).tokens, 0);
+    log(
+      `  total one-time ~${oneTimeTotal} tok (protocol excluded: it is a per-request price, counted above)`,
+    );
+  }
+
   const summaryCounts = summarize(ledger.actions);
   // Structured summary (machine-readable-ish one line + human detail above). skillsSkipped is
   // always present (never silently dropped) so a machine reader can tell "no skip" from "skip
@@ -1302,6 +1446,8 @@ async function performApply(opts: {
     partialHarnesses,
     blockedHarnesses,
     skillsSkipped: skillsSkip ?? null,
+    mcpSkipped: mcpSkip ?? null,
+    components: DELIVERY_COMPONENT_IDS.filter((id) => selectedComponents.has(id)),
   };
   // The counted summary comes from the SAME ledger the per-file lines above were rendered from —
   // that identity is the whole point of the module, and it is what the "would write" counting
@@ -1322,7 +1468,7 @@ async function performApply(opts: {
   const code = classifyApplyExit({
     hardError: clobberBlocked,
     hadTruthfulnessBlock,
-    unintendedIncomplete: unintendedSkillsSkip,
+    unintendedIncomplete: unintendedSkillsSkip || mcpSkip !== undefined,
   });
   if (code === WIRE_EXIT.incomplete) {
     // wire-exit-incomplete-is-invisible-to-automation: honesty used to live only in this text,
@@ -1331,9 +1477,12 @@ async function performApply(opts: {
     // a non-zero outcome, and it must land where the other non-zero outcomes land.
     // Only reached when nothing stronger fired: a clobber refusal (1) or a truthfulness block
     // (3) outranks it, and the skip is still reported inside `summary` on those branches.
+    const incompleteParts: string[] = [];
+    if (unintendedSkillsSkip) incompleteParts.push(`skills were NOT refreshed (${skillsSkip!.reason})`);
+    if (mcpSkip !== undefined) incompleteParts.push(`mcp registration did not run (${mcpSkip})`);
     console.error(
       `${opts.label}: done, but INCOMPLETE — every known harness accepted every role, ` +
-        `skills were NOT refreshed (${skillsSkip!.reason}). Not a full success (exit ` +
+        `${incompleteParts.join("; ")}. Not a full success (exit ` +
         `${WIRE_EXIT.incomplete}); re-run once resolved. ${JSON.stringify(summary)}`,
     );
   } else if (code === WIRE_EXIT.ok) {
@@ -1359,6 +1508,37 @@ async function performApply(opts: {
   };
 }
 
+/**
+ * The protocol component, delivered ONCE per `apply` invocation (it is machine-global:
+ * ~/.claude/settings.json hooks + the opencode plugin shim both point at the stable kit
+ * copy, so running it per project under --all would repeat the same global write N times).
+ * Reuses wire's own steps as-is — copyKitToStable (step 5) + installGlobalHooks (step 8) —
+ * which is also why a real run refreshes the stable copy first: a shim/hooks pointing at a
+ * missing mirror would be a broken injection path, and apply must not create one. Under
+ * --dry-run it only names the paths it would touch and writes nothing (no kit copy either).
+ */
+function runApplyProtocolComponent(selected: ReadonlySet<DeliveryComponentId>, dryRun: boolean): number {
+  if (!selected.has("protocol")) return WIRE_EXIT.ok;
+  const home = homedir();
+  if (dryRun) {
+    log(
+      `apply [protocol]: would refresh the stable kit copy at ${STABLE} and merged hooks into ` +
+        `${join(home, ".claude", "settings.json")} (SessionStart/Stop/PreToolUse) and the opencode ` +
+        `plugin shim at ${join(home, ".config", "opencode", "plugins", "petbox.ts")} — dry run, nothing written.`,
+    );
+    return WIRE_EXIT.ok;
+  }
+  try {
+    copyKitToStable("apply [protocol]:");
+    installGlobalHooks(process.cwd());
+    log("apply [protocol]: global hooks + opencode plugin shim installed (wire step 8, as-is).");
+    return WIRE_EXIT.ok;
+  } catch (e) {
+    console.error(`apply [protocol]: hard failure — ${e instanceof Error ? e.message : String(e)}`);
+    return WIRE_EXIT.hard;
+  }
+}
+
 // `apply` subcommand — parses CLI args, runs performApply, exits with its code (2 on bad args,
 // via usage()). Exit codes: 0 full success; 1 hard failure; 2 usage/args; 3 truthfulness;
 // 4 incomplete (a step was skipped for a reason the user did not ask for).
@@ -1368,6 +1548,20 @@ async function runApply(argv: string[]): Promise<void> {
   let dryRun = false;
   let roleScopeFlag: RoleScope | undefined;
   const adoptPaths: string[] = [];
+  let onlyComponents: DeliveryComponentId[] | undefined;
+  let exceptComponents: DeliveryComponentId[] | undefined;
+  const readComponentFlag = (flag: string, value: string | undefined): DeliveryComponentId[] => {
+    if (value === undefined || value.trim() === "") {
+      console.error(`apply: ${flag} requires a component list (one of ${DELIVERY_COMPONENT_IDS.join(", ")})`);
+      usage(WIRE_EXIT.usage);
+    }
+    const parsed = parseComponentList(value);
+    if (!parsed.ok) {
+      console.error(`apply: ${parsed.message}`);
+      usage(WIRE_EXIT.usage);
+    }
+    return [...parsed.ids];
+  };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
@@ -1389,6 +1583,14 @@ async function runApply(argv: string[]): Promise<void> {
         usage(WIRE_EXIT.usage);
       }
       roleScopeFlag = v.trim() as RoleScope;
+    } else if (a === "--only") {
+      onlyComponents = [...(onlyComponents ?? []), ...readComponentFlag("--only", argv[++i])];
+    } else if (a.startsWith("--only=")) {
+      onlyComponents = [...(onlyComponents ?? []), ...readComponentFlag("--only", a.slice("--only=".length))];
+    } else if (a === "--except") {
+      exceptComponents = [...(exceptComponents ?? []), ...readComponentFlag("--except", argv[++i])];
+    } else if (a.startsWith("--except=")) {
+      exceptComponents = [...(exceptComponents ?? []), ...readComponentFlag("--except", a.slice("--except=".length))];
     } else if (a === "--adopt") {
       // Repeatable, and ABSOLUTE only. A relative path would be resolved against whatever cwd
       // apply happens to run in, which under `--all` is not the directory the file lives in —
@@ -1414,6 +1616,22 @@ async function runApply(argv: string[]): Promise<void> {
       usage(WIRE_EXIT.usage);
     }
   }
+  // Component selection (delivery-components.ts): no flags = the apply defaults, i.e.
+  // today's apply byte-for-byte. Unknown components already refused in readComponentFlag;
+  // an empty result (--only roles --except roles) refuses here, naming the valid set.
+  const selection = resolveComponentSelection({ only: onlyComponents, except: exceptComponents });
+  if (!selection.ok) {
+    console.error(`apply: ${selection.message}`);
+    usage(WIRE_EXIT.usage);
+  }
+  const selectedComponents = new Set(selection.selected);
+  log(
+    `apply: components=[${selection.selected.join(",")}]` +
+      (onlyComponents === undefined && exceptComponents === undefined
+        ? " (no --only/--except — the apply defaults, unchanged behavior)"
+        : ""),
+  );
+
   // --dry-run outside --all is legal (previews the single cwd project) but --all without
   // --dry-run on the FULL registry is the exact trap the card names: a mass write into other
   // people's working directories, some of which may carry uncommitted work. Never refuse it —
@@ -1450,7 +1668,11 @@ async function runApply(argv: string[]): Promise<void> {
   // no local binding (reserve-unbound-inherits-session-model), so a bare `apply` on a machine
   // that never ran full `wire` needs this too, not just wire's own step 11 (see
   // seedDefaultRoleBindingsIfMissing's doc comment). No-op when roles.json already exists.
-  seedDefaultRoleBindingsIfMissing("apply");
+  if (selectedComponents.has("roles")) {
+    seedDefaultRoleBindingsIfMissing("apply");
+  } else {
+    log("apply: roles — not selected, default binding seed skipped.");
+  }
 
   // WHERE roles go. An explicit `--roles=` wins; otherwise the machine policy in
   // ~/.petbox/wire.json, so a plain `apply` (a hook's, `update`'s, or full `wire`'s step 11)
@@ -1476,37 +1698,54 @@ async function runApply(argv: string[]): Promise<void> {
   }
 
   if (all) {
-    const code = await runApplyAll({ offline, dryRun, roleScope, adopt });
-    exitWith(strongestExitCode(code, reportUnmatchedAdopt(adopt)));
+    const protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+    const code = await runApplyAll({ offline, dryRun, roleScope, adopt, components: selectedComponents });
+    exitWith(strongestExitCode(code, protocolCode, reportUnmatchedAdopt(adopt)));
     return;
   }
 
   if (roleScope === "user") {
-    const userRoles = await applyUserRoles({
-      dryRun,
-      adopt,
-      label: "apply [roles:user]",
-    });
+    const protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+    let userRoles: ApplyRunResult;
+    if (selectedComponents.has("roles")) {
+      userRoles = await applyUserRoles({
+        dryRun,
+        adopt,
+        label: "apply [roles:user]",
+      });
+    } else {
+      log("apply [roles:user]: roles — not selected (--only/--except), user-profile render skipped.");
+      userRoles = {
+        code: WIRE_EXIT.ok,
+        summary: summarize([]),
+        writtenHarnesses: [],
+        partialHarnesses: [],
+        blockedHarnesses: [],
+        hardError: false,
+      };
+    }
     const result = await performApply({
       offline,
       dryRun,
       roleScope,
       adopt,
+      components: selectedComponents,
       label: "apply",
     });
     reportSplitRunOutcome("apply", userRoles, result, dryRun);
-    exitWith(strongestExitCode(userRoles.code, result.code, reportUnmatchedAdopt(adopt)));
+    exitWith(strongestExitCode(userRoles.code, result.code, protocolCode, reportUnmatchedAdopt(adopt)));
     return;
   }
 
-  const result = await performApply({ offline, dryRun, roleScope, adopt, label: "apply" });
+  const protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+  const result = await performApply({ offline, dryRun, roleScope, adopt, components: selectedComponents, label: "apply" });
   // Same libuv race doctor/status hit (Assertion failed: !(handle->flags & UV_HANDLE_CLOSING),
   // src\win\async.c): performApply's workspace probe is a live network round-trip (the definition
   // resolve alongside it used to be a second one; it reads files now), and a hard process.exit()
   // right after races Windows' async-handle teardown for
   // whichever socket is still closing — the caller sees exit 127, not the WIRE_EXIT code apply's
   // own message just printed. exitWith (wire-exit.ts) is the one sanctioned spelling of the fix.
-  exitWith(strongestExitCode(result.code, reportUnmatchedAdopt(adopt)));
+  exitWith(strongestExitCode(result.code, protocolCode, reportUnmatchedAdopt(adopt)));
 }
 
 /**
@@ -1595,6 +1834,7 @@ async function runApplyAll(opts: {
   readonly dryRun: boolean;
   readonly roleScope: RoleScope;
   readonly adopt: AdoptSet;
+  readonly components: ReadonlySet<DeliveryComponentId>;
 }): Promise<number> {
   const entries = readRegistry();
   const label = opts.dryRun ? "apply --all --dry-run" : "apply --all";
@@ -1604,7 +1844,7 @@ async function runApplyAll(opts: {
   // the loop would write the identical 15 files eight times over. Once, up front, before any
   // project is touched — and its exit code folds into the sweep's like any row's.
   const userRoleCodes: number[] = [];
-  if (opts.roleScope === "user") {
+  if (opts.roleScope === "user" && opts.components.has("roles")) {
     const userRoles = await applyUserRoles({
       dryRun: opts.dryRun,
       adopt: opts.adopt,
@@ -1811,6 +2051,18 @@ async function applyUserRoles(opts: {
 
   const summaryCounts = summarize(ledger.actions);
   log(formatSummaryLine(opts.label, summaryCounts, opts.dryRun));
+  if (opts.dryRun) {
+    const rolePaths = ledger.actions
+      .filter((a) => a.subject === "role")
+      .map((a) => a.path.replace(/\\/g, "/"));
+    const cc = rolePaths.filter((p) => p.includes("/.claude/agents/")).length;
+    const oc = rolePaths.filter((p) => p.includes("/.config/opencode/agents/")).length;
+    const price = rolesPrice(definition);
+    log(
+      `${opts.label}: component preview (dry run — nothing written): roles: ${rolePaths.length} file outcome(s) ` +
+      `(claude-code=${cc}, opencode=${oc}) ~${price.tokens} tok (${price.basis})`,
+    );
+  }
   const code = classifyApplyExit({
     hardError: clobberBlocked,
     hadTruthfulnessBlock: partialHarnesses.length > 0 || blockedHarnesses.length > 0,
@@ -1833,6 +2085,7 @@ async function applyToRegistryEntry(
     readonly dryRun: boolean;
     readonly roleScope: RoleScope;
     readonly adopt: AdoptSet;
+    readonly components: ReadonlySet<DeliveryComponentId>;
   },
 ): Promise<RegistryApplyRow> {
   const dir = entry.prefix;
@@ -1855,6 +2108,7 @@ async function applyToRegistryEntry(
       dryRun: opts.dryRun,
       roleScope: opts.roleScope,
       adopt: opts.adopt,
+      components: opts.components,
       cwd: dir,
       label: `apply[${entry.project}]`,
     });
@@ -3129,7 +3383,12 @@ function reportSkillOutcomes(emit: (action: ApplyAction) => void, result: SkillW
   return refused;
 }
 
-function writeProjectFiles(dir: string, project: string, envVar: string, workspace: string): void {
+/**
+ * Wire step 7's MCP half, extracted verbatim (work: wire-apply-granularity) so `apply
+ * --only mcp` delivers registration through the exact same merge — one implementation,
+ * two callers, no drift. Behavior (paths, log lines, merge semantics) is unchanged.
+ */
+function writeProjectMcpFiles(dir: string, envVar: string): void {
   // .mcp.json (Claude Code) — a project-level file a person may hand-edit to add their own MCP
   // servers, so merge (never clobber) rather than regenerate whole (bug
   // wire-mcp-wipes-foreign-servers: this used to be a whole-file
@@ -3160,6 +3419,10 @@ function writeProjectFiles(dir: string, project: string, envVar: string, workspa
     { serversKey: "mcp", defaults: { $schema: "https://opencode.ai/config.json" } },
   );
   log(`[7/10] merged petbox MCP server into ${opencodeJsonPath}`);
+}
+
+function writeProjectFiles(dir: string, project: string, envVar: string, workspace: string): void {
+  writeProjectMcpFiles(dir, envVar);
 
   // Skill bodies: `petbox` (project-scoped), `petbox-agent-factory` (on-demand, no
   // placeholders), `petbox-methodology` (thin, project-agnostic pointer at the LIVE
