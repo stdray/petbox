@@ -52,6 +52,12 @@ import {
 	planRoleRun,
 	type RoleRunPlan,
 } from "./role-config.ts";
+import {
+	augmentCatalogWithLiveModels,
+	readModelCatalog,
+	resolveVirtualForOpencode,
+	safeGetAllModels,
+} from "./route.ts";
 import { registerDelegateTool } from "./delegate-tool.ts";
 import { registerSteerTools } from "./steer-tools.ts";
 import { markSubagentsReady, SUBAGENTS_READY } from "./pi-route.ts";
@@ -269,14 +275,27 @@ export default function opencodeBridge(pi: ExtensionAPI): void {
 				}
 				// loadRole and planRoleRun both throw with a clear message on a bad name, an unknown
 				// thinking level, or a role model the standalone CLI cannot authenticate.
-				const plan = planRoleRun(loadRole(params.role, { cwd: ctx.cwd }), {
-					model: params.model,
+				const roleDefinition = loadRole(params.role, { cwd: ctx.cwd });
+				// A virtual model (the caller's, else the role's pin) resolves to its physical chain
+				// head BEFORE planRoleRun: opencode cannot resolve a pi virtual id, and an explicit
+				// pin beats the role model in resolveRoleModel, so the resolved head is passed as
+				// the explicit model. Physical and unknown models pass through unchanged.
+				const candidateModel = params.model?.trim() || roleDefinition.model?.trim() || DEFAULT_MODEL;
+				const resolvedModel = await resolveVirtualForOpencode(
+					candidateModel,
+					params.thinking ?? roleDefinition.thinking,
+					ctx.modelRegistry,
+				);
+				const plan = planRoleRun(roleDefinition, {
+					model: resolvedModel,
 					thinking: params.thinking,
 					allowWrite: policy.allowWrite,
 					allowShell: policy.allowShell,
 					allowSubagent: params.allowSubagent === true,
 					mcpServer: params.mcp === true ? loadPetboxMcpServer(ctx.cwd) : undefined,
 					defaultModel: DEFAULT_MODEL,
+					// Live-augmented: a runtime-registered (virtual/physical-head) model is in no file.
+					catalog: augmentCatalogWithLiveModels(readModelCatalog(), safeGetAllModels(ctx.modelRegistry)),
 				});
 				role = plan;
 				model = plan.model;
@@ -286,6 +305,8 @@ export default function opencodeBridge(pi: ExtensionAPI): void {
 				variant = plan.variant;
 				config = plan.config;
 			} else {
+				// Same physical-head rule without a role: a virtual model id cannot resolve in opencode.
+				model = await resolveVirtualForOpencode(model, params.thinking, ctx.modelRegistry);
 				config = buildChildConfig(model, policy);
 			}
 			// Fail here, not inside the child: a bad role/agent pair otherwise surfaces as

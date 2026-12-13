@@ -41,7 +41,14 @@ import {
 
 const OPENCODE_FALLBACK_MODEL = "opencode/hy4-flash-free";
 
-/** Config the server runs with — the same role-derived, deny-by-default shape as the CLI path. */
+/**
+ * Config the server runs with — the same role-derived, deny-by-default shape as the CLI path.
+ *
+ * `model` here is already PHYSICAL and needs no virtual resolution: this module has no
+ * registry access (the steer/abort/result tools take no `ctx`), and it does not need it —
+ * `delegate-tool.ts` resolves a virtual model to its chain head before `startBackgroundRun`,
+ * so the handle stored below carries the resolved model for the run's whole life.
+ */
 async function makeConfigDir(role: RoleDefinition | undefined, model: string, allowWrite: boolean, allowShell: boolean): Promise<string> {
 	const dir = await mkdtemp(path.join(tmpdir(), "pi-opencode-serve-cfg-"));
 	const config = role
@@ -61,7 +68,9 @@ export interface BackgroundStart {
  * Start a steerable run and return its handle immediately.
  *
  * Always the opencode leg: a background run is steerable only because a server we hold the URL
- * for owns the session, and the pi leg's sessions are inside this process.
+ * for owns the session, and the pi leg's sessions are inside this process. `params.model` must
+ * already be physical — the caller (`delegate-tool.ts`) resolves virtual models, because this
+ * starter is reached without an extension `ctx` (see `makeConfigDir`).
  */
 export async function startBackgroundRun(params: {
 	prompt: string;

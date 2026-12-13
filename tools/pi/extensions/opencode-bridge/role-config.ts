@@ -647,6 +647,8 @@ export interface RoleRunOptions {
 	allowSubagent?: boolean;
 	mcpServer?: { url: string; headers?: Record<string, string> };
 	defaultModel?: string;
+	/** pi's model catalog; read from disk when omitted. Callers pass the live-augmented one. */
+	catalog?: ModelCatalog;
 }
 
 /**

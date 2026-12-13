@@ -18,13 +18,16 @@ import { Type } from "typebox";
 import { buildChildConfig, DEFAULT_TIMEOUT_MS, resolveToolCwd, runOpencode } from "./delegate.ts";
 import { PI_LEG_TIMEOUT_MS, runPiLeg } from "./pi-route.ts";
 import {
+	augmentCatalogWithLiveModels,
 	clearDead,
 	decideRoute,
 	routeLine,
 	markDead,
 	readModelCatalog,
 	readRouteCache,
+	resolveVirtualForOpencode,
 	routeKey,
+	safeGetAllModels,
 	type RouteDecision,
 	type RouteLeg,
 } from "./route.ts";
@@ -63,6 +66,19 @@ function splitModelEffort(value: string): { provider: string; model: string; eff
 	const base = hash >= 0 ? value.slice(0, hash) : value;
 	const parts = splitModel(base);
 	return hash >= 0 ? { ...parts, effort: value.slice(hash + 1) } : parts;
+}
+
+/**
+ * The live registry's models, or `[]` on any failure. Virtual and other runtime-registered
+ * models exist only here, so the file catalog alone would condemn a virtual role model as
+ * unknown before either leg is tried.
+ */
+function safeGetAll(ctx: unknown): unknown[] {
+	try {
+		return safeGetAllModels((ctx as { modelRegistry?: unknown } | null)?.modelRegistry);
+	} catch {
+		return [];
+	}
 }
 
 /**
@@ -226,7 +242,7 @@ export function registerDelegateTool(pi: ExtensionAPI): void {
 			const effort = params.effort?.trim() || role?.thinking;
 			// One place, so a Git Bash path can never reach a spawn.
 			const cwd = resolveToolCwd(params.cwd, ctx.cwd);
-			const catalog = readModelCatalog();
+			const catalog = augmentCatalogWithLiveModels(readModelCatalog(), safeGetAll(ctx));
 			// EVERY leg, against its OWN model: the leg that runs is not always legs[0], and a level
 			// one model supports can be absent on the other (`low: null` on hy4-flash-free).
 			const legs = clampLegEfforts(buildLegs(role, effort, params.model?.trim(), parentModelOf(ctx)), catalog);
@@ -238,10 +254,17 @@ export function registerDelegateTool(pi: ExtensionAPI): void {
 				// A background run is steerable only if a server we own holds the session, so this
 				// is the opencode leg whatever the routing preference would have been.
 				const opencodeLeg = legs[1];
+				// The opencode leg needs a PHYSICAL model: a virtual role model resolves to its
+				// chain head here, before any config is written from it.
+				const opencodeModel = await resolveVirtualForOpencode(
+					routeKey(opencodeLeg.provider, opencodeLeg.model),
+					opencodeLeg.effort,
+					ctx.modelRegistry,
+				);
 				const started = await startBackgroundRun({
 					prompt: params.prompt,
 					role,
-					model: routeKey(opencodeLeg.provider, opencodeLeg.model),
+					model: opencodeModel,
 					effort: opencodeLeg.effort,
 					cwd,
 					allowWrite: params.allowWrite === true,
@@ -366,7 +389,16 @@ export function registerDelegateTool(pi: ExtensionAPI): void {
 						legIndex: 1,
 					};
 				}
-				const target = routeKey(decision.provider, decision.model);
+				let target = routeKey(decision.provider, decision.model);
+				// A virtual model on this leg resolves to its physical chain head before the config
+				// is written: opencode cannot resolve a pi virtual id. The decision then shows what
+				// actually ran, with the virtual id kept as the requested model.
+				const resolvedTarget = await resolveVirtualForOpencode(target, decision.effort, ctx.modelRegistry);
+				if (resolvedTarget !== target) {
+					const physical = splitModel(resolvedTarget);
+					decision = { ...decision, provider: physical.provider, model: physical.model, requestedModel: target };
+					target = resolvedTarget;
+				}
 				// Kept as a plan, not just a config: the plan is also where the ONE declared variant
 				// lives, and the `#suffix` has to come from the same resolution that wrote the declaration.
 				const plan = role
@@ -376,6 +408,7 @@ export function registerDelegateTool(pi: ExtensionAPI): void {
 							allowWrite: params.allowWrite === true,
 							allowShell: params.allowShell === true,
 							defaultModel: OPENCODE_FALLBACK_MODEL,
+							catalog,
 						})
 					: undefined;
 				const config = plan

@@ -467,6 +467,173 @@ export function readModelCatalog(paths: { store: string; custom: string } = cata
 	return catalog;
 }
 
+/**
+ * Add models that exist only in pi's LIVE registry to a file-read catalog.
+ *
+ * `readModelCatalog` sees two files; a model registered at runtime (`pi.registerVirtualModel`,
+ * a strata-style provider, …) is in neither — it exists only behind `ctx.modelRegistry.getAll()`.
+ * Without this, a role pinned to such a model is condemned as "not in pi's model catalog" before
+ * either leg is tried. File entries always win: a model both on disk and live keeps the file's
+ * entry, and malformed live entries are ignored rather than fatal.
+ *
+ * Live entries carry what pi built them with: virtual models arrive with a `thinkingLevelMap`
+ * (`createVirtualModel`); a `thinkingLevels` array is accepted too and becomes
+ * `{level: level}`. Pure apart from the catalog passed in, which is mutated and returned.
+ */
+export function augmentCatalogWithLiveModels(
+	catalog: ModelCatalog,
+	liveModels: readonly unknown[],
+): ModelCatalog {
+	if (!Array.isArray(liveModels)) return catalog;
+	for (const live of liveModels) {
+		if (typeof live !== "object" || live === null) continue;
+		const candidate = live as {
+			provider?: unknown;
+			id?: unknown;
+			reasoning?: unknown;
+			thinkingLevels?: unknown;
+			thinkingLevelMap?: unknown;
+		};
+		if (typeof candidate.provider !== "string" || candidate.provider.length === 0) continue;
+		if (typeof candidate.id !== "string" || candidate.id.length === 0) continue;
+		const key = routeKey(candidate.provider, candidate.id).toLowerCase();
+		if (catalog.entries.has(key)) continue;
+		const entry: ModelEntry = { provider: candidate.provider, model: candidate.id };
+		if (typeof candidate.reasoning === "boolean") entry.reasoning = candidate.reasoning;
+		if (Array.isArray(candidate.thinkingLevels)) {
+			const map: Record<string, string | null> = {};
+			for (const level of candidate.thinkingLevels) {
+				if (typeof level === "string" && level.length > 0) map[level] = level;
+			}
+			entry.thinkingLevelMap = map;
+		} else if (candidate.thinkingLevelMap && typeof candidate.thinkingLevelMap === "object") {
+			const map: Record<string, string | null> = {};
+			for (const [level, raw] of Object.entries(candidate.thinkingLevelMap as Record<string, unknown>)) {
+				if (raw === null || typeof raw === "string") map[level] = raw;
+			}
+			entry.thinkingLevelMap = map;
+		}
+		catalog.entries.set(key, entry);
+		catalog.known.add(key);
+	}
+	return catalog;
+}
+
+/**
+ * Every model pi's live registry lists, or `[]` when there is no usable registry.
+ *
+ * `ctx.modelRegistry` is typed non-optional, but an extension context is an object pi hands
+ * over, not a promise: a missing or throwing `getAll` must degrade to "file catalog only",
+ * never break delegation.
+ */
+export function safeGetAllModels(registryLike: unknown): unknown[] {
+	try {
+		if (typeof registryLike !== "object" || registryLike === null) return [];
+		const getAll = (registryLike as { getAll?: unknown }).getAll;
+		if (typeof getAll !== "function") return [];
+		const all: unknown = (getAll as () => unknown).call(registryLike);
+		return Array.isArray(all) ? all : [];
+	} catch {
+		return [];
+	}
+}
+
+/** pi's `api` id for virtual (dynamically routed) models — `virtual-models.d.ts`: `VIRTUAL_MODEL_API`. */
+export const VIRTUAL_MODEL_API = "pi-virtual";
+
+/** The actionable failure when a virtual model cannot be resolved to a physical one. */
+function virtualResolutionError(model: string, cause?: string): Error {
+	const detail = cause ? ` (${cause})` : "";
+	return new Error(
+		`opencode_delegate: \`${model}\` is a pi virtual model; the opencode leg cannot route it and live ` +
+			"resolution is unavailable in this runtime — pass a physical provider/model (the chain head, e.g. " +
+			`opencode-go/muse-ember-1.1-free) or use delegate's pi leg${detail}`,
+	);
+}
+
+/**
+ * Resolve a pi virtual model to the physical head of its chain, for the opencode leg.
+ *
+ * opencode knows nothing of pi's virtual models: handed `router/worker-auto` it cannot resolve
+ * the id at all. A virtual model's router picks a physical model per request, which is what
+ * `ModelRuntime.resolveModel(model, messages, {reason, thinkingLevel})` does live (verified in
+ * `model-runtime.js`); the registry facade reaches it through its `runtime` field, a TS-private
+ * property that is a plain JS field at runtime. Anything that is not a virtual model — physical,
+ * unknown, or no registry at all — passes through unchanged; a virtual model that cannot be
+ * resolved fails HERE with the fix named, instead of dying inside opencode's model resolution.
+ *
+ * `registryLike` is `unknown` on purpose: the concrete `ModelRegistry` type hides `runtime`
+ * behind `private`, so the shape is narrowed by guards here rather than by a cast at call sites.
+ */
+export async function resolveVirtualForOpencode(
+	model: string,
+	thinking: string | undefined,
+	registryLike?: unknown,
+): Promise<string> {
+	const trimmed = model.trim();
+	const slash = trimmed.indexOf("/");
+	if (slash <= 0 || slash === trimmed.length - 1) return model;
+	const provider = trimmed.slice(0, slash);
+	const modelId = trimmed.slice(slash + 1);
+
+	if (typeof registryLike !== "object" || registryLike === null) return model;
+	const find = (registryLike as { find?: unknown }).find;
+	if (typeof find !== "function") return model;
+	let live: unknown;
+	try {
+		live = await (find as (provider: string, modelId: string) => unknown).call(registryLike, provider, modelId);
+	} catch {
+		return model;
+	}
+	if (typeof live !== "object" || live === null) return model;
+	const liveModel = live as {
+		api?: unknown;
+		reasoning?: unknown;
+		thinkingLevels?: unknown;
+		thinkingLevelMap?: unknown;
+	};
+	if (liveModel.api !== VIRTUAL_MODEL_API) return model;
+
+	const runtime = (registryLike as { runtime?: unknown }).runtime;
+	const resolveModel =
+		typeof runtime === "object" && runtime !== null
+			? (runtime as { resolveModel?: unknown }).resolveModel
+			: undefined;
+	if (typeof resolveModel !== "function") throw virtualResolutionError(trimmed);
+
+	let level = thinking?.trim() || undefined;
+	if (!level && Array.isArray(liveModel.thinkingLevels)) {
+		const first = liveModel.thinkingLevels.find((entry): entry is string => typeof entry === "string" && entry.length > 0);
+		if (first) level = first;
+	}
+	if (!level && liveModel.thinkingLevelMap && typeof liveModel.thinkingLevelMap === "object") {
+		for (const [candidate, raw] of Object.entries(liveModel.thinkingLevelMap as Record<string, unknown>)) {
+			if (typeof raw === "string") {
+				level = candidate;
+				break;
+			}
+		}
+	}
+	level ??= "off";
+
+	try {
+		const routed: unknown = await (
+			resolveModel as (
+				model: unknown,
+				messages: readonly unknown[],
+				options: { reason: string; thinkingLevel: string },
+			) => Promise<unknown>
+		).call(runtime, live, [], { reason: "user", thinkingLevel: level });
+		const target = (routed as { model?: { provider?: unknown; id?: unknown } } | null)?.model;
+		if (!target || typeof target.provider !== "string" || !target.provider || typeof target.id !== "string" || !target.id) {
+			throw new Error(`live resolution returned no physical model for ${trimmed}`);
+		}
+		return `${target.provider}/${target.id}`;
+	} catch (err) {
+		throw virtualResolutionError(trimmed, err instanceof Error ? err.message : String(err));
+	}
+}
+
 /** Is `provider/model` in pi's catalog? Unknown providers and bare ids are "no". */
 export function isModelKnown(catalog: ModelCatalog, provider: string, model: string): boolean {
 	if (!provider || !model) return false;
