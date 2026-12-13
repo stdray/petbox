@@ -22,6 +22,7 @@ import {
   checkRolesModelValidity,
   createModelSourceCache,
   formatModelValidity,
+  listHarnessModels,
   type CommandRun,
   type ModelValidityOptions,
 } from "./model-validity.ts";
@@ -205,4 +206,24 @@ test("checkRolesModelValidity covers every binding and is READ-ONLY (nothing und
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("listHarnessModels: opencode lists the live snapshot; failures are unavailable (never an empty catalog); claude-code lists aliases honestly", async () => {
+  const oc = await listHarnessModels("opencode", { runOpencodeModels: okRun("opencode-go/flash\n# comment\n\nzen/model-x\n") });
+  assert.equal(oc.ok, true);
+  assert.deepEqual(oc.ids, ["opencode-go/flash", "zen/model-x"]);
+
+  const down = await listHarnessModels("opencode", { runOpencodeModels: failRun("`opencode` is not on PATH") });
+  assert.equal(down.ok, false);
+  assert.deepEqual(down.ids, []);
+  assert.match(down.reason ?? "", /not on PATH/);
+
+  const cc = await listHarnessModels("claude-code");
+  assert.equal(cc.ok, true);
+  assert.ok(cc.ids.includes("opus") && cc.ids.includes("inherit"));
+  assert.match(cc.note, /concrete claude-\* ids are real but deliberately not enumerated/);
+
+  const unknown = await listHarnessModels("droid");
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.reason ?? "", /unknown harness 'droid'/);
 });

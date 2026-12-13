@@ -60,7 +60,7 @@
 
 import { exec } from "node:child_process";
 
-import { classifyModel } from "./harness-models.ts";
+import { allowedModels, classifyModel } from "./harness-models.ts";
 import { parseChainRef } from "./chains.ts";
 import { canonicalAgentId, type RolesFile } from "./roles.ts";
 
@@ -363,6 +363,66 @@ export async function checkRolesModelValidity(
     }
   }
   return rows;
+}
+
+/** What one harness's live/kit source can enumerate — the inventory behind
+ * `roles --list-models` (adoption-skill inventory step). Deliberately NOT a validity
+ * verdict: listing what a source knows proves nothing about reachability or credentials. */
+export type HarnessModelListing = {
+  readonly harness: string;
+  readonly ok: boolean;
+  readonly ids: readonly string[];
+  readonly source: string;
+  /** Why nothing was listed (source unavailable) — present only when ok is false. */
+  readonly reason?: string;
+  readonly note: string;
+};
+
+/**
+ * List the model ids one harness's source can name on THIS machine:
+ *   - opencode: the `opencode models` snapshot (same spawn the validity gate uses);
+ *   - claude-code: the kit's closed alias list (harness-models.ts) — concrete `claude-*`
+ *     ids are unverifiable-by-design (2026-07-13 policy), so they are NOT enumerated here
+ *     and the note says so instead of implying the aliases are the whole id space;
+ *   - any other harness: not listed (the kit makes no claim about its id space).
+ * READ-ONLY; failures report `ok: false` with the reason, never a fabricated empty catalog.
+ */
+export async function listHarnessModels(
+  harness: string,
+  opts: ModelValidityOptions = {},
+): Promise<HarnessModelListing> {
+  if (harness === "opencode") {
+    const snap = await readOpencodeModels(
+      opts.timeoutMs ?? MODEL_SOURCE_TIMEOUT_MS,
+      opts.runOpencodeModels ?? runOpencodeModelsDefault,
+    );
+    return snap.ok
+      ? {
+          harness,
+          ok: true,
+          ids: snap.ids,
+          source: snap.source,
+          note: "every id this machine's locally configured opencode providers report; listing is not proof of reachability or a working credential",
+        }
+      : { harness, ok: false, ids: [], source: snap.source, reason: snap.reason, note: "the source could not be consulted — nothing is claimed about this machine's opencode models" };
+  }
+  if (harness === "claude-code") {
+    return {
+      harness,
+      ok: true,
+      ids: allowedModels(harness) ?? [],
+      source: "harness-models.ts claude-code alias list (the kit's own, offline)",
+      note: "tier aliases only — concrete claude-* ids are real but deliberately not enumerated by the kit (2026-07-13 policy: a closed catalog blocked genuinely new valid ids); claude-code itself fails loudly at run time on an unresolvable id",
+    };
+  }
+  return {
+    harness,
+    ok: false,
+    ids: [],
+    source: "(none)",
+    reason: `unknown harness '${harness}' — the kit makes no claim about its model id space`,
+    note: "nothing listed",
+  };
 }
 
 /** One-line rendering of a verdict, with the verdict word FIRST so a reader never has to infer

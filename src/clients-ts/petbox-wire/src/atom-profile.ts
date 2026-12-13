@@ -2,7 +2,7 @@
 //
 // A profile is a named, saveable SELECTION of atoms — the owner's answer to "deliver this
 // kit, minus that role, with those bindings in mind". On disk: ~/.petbox/profiles/<name>.json
-// (with $-overlay fallback — see loadAtomProfile). Shape:
+// (with overlay, then public-catalog, profiles/ fallback — see loadAtomProfile). Shape:
 //
 //   {
 //     "name": "laptop-conservative",
@@ -242,6 +242,13 @@ export function overlayProfilesDir(overlayDir: string): string {
   return join(overlayDir, "profiles");
 }
 
+/** The public-catalog profiles directory (only when a public catalog dir is in play) —
+ * catalogs ship example profiles at `<catalog>/profiles/<name>.json` (e.g. petbox-atoms'
+ * `full`/`minimal`); they are read-only examples, loaded through the same fallback chain. */
+export function publicProfilesDir(publicDir: string): string {
+  return join(publicDir, "profiles");
+}
+
 function readAtomProfileFile(path: string): AtomProfile {
   let text: string;
   try {
@@ -271,37 +278,55 @@ function readAtomProfileFile(path: string): AtomProfile {
   return profile;
 }
 
+/** Which fallback directories a profile load/list consults beyond the local one. */
+export type AtomProfileSearchDirs = {
+  readonly overlayDir?: string | undefined;
+  /** Public catalog dir (`atomLayerDirs().publicDir`); its `profiles/` subdirectory holds
+   * catalog example profiles — the lowest-precedence fallback, below the overlay. */
+  readonly publicDir?: string | undefined;
+};
+
 /**
- * Load a named atom profile: ~/.petbox/profiles/<name>.json first, then (when an overlay
- * dir is configured) <overlay>/profiles/<name>.json. Missing in both = AtomProfileError
- * naming both paths; present-but-broken in the winning location = loud, never a fallthrough
- * to the other location (a broken local profile must not quietly become the overlay's).
+ * Load a named atom profile: ~/.petbox/profiles/<name>.json first, then (when configured)
+ * <overlay>/profiles/<name>.json, then <public-catalog>/profiles/<name>.json — the same
+ * precedence atom layers use (local > overlay > public). Missing everywhere = AtomProfileError
+ * naming every checked path; present-but-broken in the winning location = loud, never a
+ * fallthrough to another location (a broken local profile must not quietly become the overlay's).
  */
 export function loadAtomProfile(
   name: string,
   homeDir: string = homedir(),
-  opts: { readonly overlayDir?: string | undefined } = {},
+  opts: AtomProfileSearchDirs = {},
 ): AtomProfile {
   const localPath = join(atomProfilesDir(homeDir), `${name}.json`);
   assertAtomProfileName(name, localPath);
   if (existsSync(localPath)) return readAtomProfileFile(localPath);
+  const checked = [localPath];
   if (opts.overlayDir !== undefined) {
     const overlayPath = join(overlayProfilesDir(opts.overlayDir), `${name}.json`);
+    checked.push(overlayPath);
     if (existsSync(overlayPath)) return readAtomProfileFile(overlayPath);
-    throw new AtomProfileError(
-      localPath,
-      `atom profile '${name}' not found — checked ${localPath} and ${overlayPath}`,
-    );
   }
-  throw new AtomProfileError(localPath, `atom profile '${name}' not found at ${localPath} (save one with: petbox-wire profile save ${name})`);
+  if (opts.publicDir !== undefined) {
+    const publicPath = join(publicProfilesDir(opts.publicDir), `${name}.json`);
+    checked.push(publicPath);
+    if (existsSync(publicPath)) return readAtomProfileFile(publicPath);
+  }
+  throw new AtomProfileError(
+    localPath,
+    checked.length > 1
+      ? `atom profile '${name}' not found — checked ${checked.join(" and ")}`
+      : `atom profile '${name}' not found at ${localPath} (save one with: petbox-wire profile save ${name})`,
+  );
 }
 
-/** Every atom profile visible locally (overlay merged when given; local wins name ties). */
+/** Every atom profile visible locally (overlay, then public catalog, merged when given;
+ * local wins name ties, overlay beats public — loadAtomProfile's precedence). */
 export function listAtomProfiles(
   homeDir: string = homedir(),
-  opts: { readonly overlayDir?: string | undefined } = {},
-): Array<{ name: string; path: string; source: "local" | "overlay" }> {
-  const scan = (dir: string, source: "local" | "overlay") => {
+  opts: AtomProfileSearchDirs = {},
+): Array<{ name: string; path: string; source: "local" | "overlay" | "public" }> {
+  const scan = (dir: string, source: "local" | "overlay" | "public") => {
     let names: string[] = [];
     try {
       names = readdirSync(dir)
@@ -316,9 +341,19 @@ export function listAtomProfiles(
       .map((name) => ({ name, path: join(dir, `${name}.json`), source }));
   };
   const local = scan(atomProfilesDir(homeDir), "local");
-  if (opts.overlayDir === undefined) return local;
   const seen = new Set(local.map((p) => p.name));
-  return [...local, ...scan(overlayProfilesDir(opts.overlayDir), "overlay").filter((p) => !seen.has(p.name))];
+  const merged = [...local];
+  if (opts.overlayDir !== undefined) {
+    for (const p of scan(overlayProfilesDir(opts.overlayDir), "overlay")) {
+      if (!seen.has(p.name)) { seen.add(p.name); merged.push(p); }
+    }
+  }
+  if (opts.publicDir !== undefined) {
+    for (const p of scan(publicProfilesDir(opts.publicDir), "public")) {
+      if (!seen.has(p.name)) { seen.add(p.name); merged.push(p); }
+    }
+  }
+  return merged;
 }
 
 /** Write a profile to ~/.petbox/profiles/<name>.json (mkdir -p; overwrite is the point of save). */

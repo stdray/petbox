@@ -144,6 +144,7 @@ import {
   type AtomProfile,
   type ProtocolMode,
 } from "./atom-profile.ts";
+import { assertDeriveDestinationFree, deriveAtomProfile } from "./profile-derive.ts";
 import { buildCatalogSkillReports, catalogSkillMaterializations, renderableSkillIds } from "./catalog-skills.ts";
 import {
   diskMaterializedSkillIds,
@@ -269,6 +270,7 @@ import {
   checkRolesModelValidity,
   createModelSourceCache,
   formatModelValidity,
+  listHarnessModels,
   type ModelValidity,
 } from "./model-validity.ts";
 import { buildTelemetryOtlpEnv } from "./telemetry-settings.ts";
@@ -357,9 +359,11 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "       npx petbox-wire layers [dir...]\n" +
     "       npx petbox-wire roles\n" +
     "       npx petbox-wire roles --check-models\n" +
+    "       npx petbox-wire roles --list-models\n" +
     "       npx petbox-wire roles export\n" +
     "       npx petbox-wire profile use <name>          (roles.json model-binding profile)\n" +
     "       npx petbox-wire profile list|show <name>|save <name>|export <name>|apply <name>  (atom profiles)\n" +
+    "       npx petbox-wire profile derive <source> <new-name> --harness <harness> [--extend-chains]\n" +
     "       npx petbox-wire catalog pull <git-url-or-path> [--overlay]\n" +
     "       npx petbox-wire model set <role|--all-roles> <model> [--agent <id>|--all-agents]\n" +
     "                                 [--profile <name>|--all-profiles] [--allow-unknown-model]\n" +
@@ -506,6 +510,11 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             explicit directories in explicit mode) — never confused with 0 or 1.\n" +
     "roles        Print the local role→model binding for the active profile (~/.petbox/roles.json).\n" +
     "             Offline; empty store exits 0 with a clear message (never invents default models).\n" +
+    "roles --list-models\n" +
+    "             List the model ids each harness's source can name on THIS machine (opencode:\n" +
+    "             the live `opencode models` listing; claude-code: the kit's alias list — concrete\n" +
+    "             claude-* ids are deliberately not enumerated). READ-ONLY, always exits 0; a\n" +
+    "             source that cannot be consulted is reported as such, never as an empty catalog.\n" +
     "roles --check-models\n" +
     "             Check EVERY binding in roles.json against its harness's LIVE model source and\n" +
     "             print the three-way tally. READ-ONLY: writes nothing, gates nothing, always exits\n" +
@@ -515,7 +524,8 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             new machine). Offline.\n" +
     "profile use  Set activeProfile in ~/.petbox/roles.json (creates an empty profile shell if missing).\n" +
     "             Offline. Re-run apply to rebuild artifacts after changing the active profile.\n" +
-    "profile list List ATOM profiles (~/.petbox/profiles/<name>.json, overlay fallback) and, separately,\n" +
+    "profile list List ATOM profiles (~/.petbox/profiles/<name>.json, overlay then public-catalog\n" +
+    "             profiles/ fallback — catalog examples included, labeled by source) and, separately,\n" +
     "             the roles.json MODEL-binding profiles. Offline.\n" +
     "profile show <name>\n" +
     "             Print an atom profile's resolution report (per atom: resolved/substituted/\n" +
@@ -526,6 +536,14 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             snapshotting roles.json bindings as PREFERENCES (--no-bindings to skip). Offline.\n" +
     "profile export <name>\n" +
     "             Print the atom profile JSON to stdout. Offline.\n" +
+    "profile derive <source> <new-name> --harness <harness> [--extend-chains]\n" +
+    "             Save a LOCAL derived copy of an existing atom profile (local/overlay/public-\n" +
+    "             catalog profiles/ are all loadable sources) retargeted at one harness:\n" +
+    "             bindings rewritten to <role>@<harness> from roles.json, else kept only when\n" +
+    "             valid for that harness, else dropped WITH a report line. Chains unchanged by\n" +
+    "             default (target-only aliases are reported as extension candidates);\n" +
+    "             --extend-chains appends them and drops other-harness-only candidates into\n" +
+    "             overrides. Refuses to overwrite an existing local profile. Offline.\n" +
     "profile apply <name> [apply flags]\n" +
     "             Activate an atom profile: exactly `apply --profile <name>` plus any further\n" +
     "             apply flags. (Atom-profile ACTIVATION lives here and in apply --profile;\n" +
@@ -826,11 +844,17 @@ async function runDoctor(argv: string[]): Promise<void> {
   // Phase 6: preload gate set for the truthfulness loop below — set inside the
   // --profile section when a profile is in play, else undefined (= kit set).
   let doctorDeliveredSkillIds: ReadonlySet<string> | undefined;
+  // Active profile's overrides for the chain gate below (a derived profile's extended
+  // chain candidates live there — see profile-derive.ts).
+  let doctorChainOverrides: Readonly<Record<string, unknown>> | undefined;
   if (doctorProfileName !== undefined) {
     try {
+      const { publicDir: doctorPublicDir, overlayDir: doctorOverlayDir } = atomLayerDirs(homedir());
       const atomProfile = loadAtomProfile(doctorProfileName, homedir(), {
-        overlayDir: atomLayerDirs(homedir()).overlayDir,
+        overlayDir: doctorOverlayDir,
+        publicDir: doctorPublicDir,
       });
+      doctorChainOverrides = atomProfile.overrides;
       const layers = buildAtomLayers({
         definition,
         templatesRoot: join(HERE, "templates"),
@@ -1082,7 +1106,7 @@ async function runDoctor(argv: string[]): Promise<void> {
     });
     const chainAliases = loadModelAliases(homedir());
     for (const harness of HARNESS_IDS) {
-      const chainRes = resolveChainBindings(roles, harness, chainLayers, chainAliases);
+      const chainRes = resolveChainBindings(roles, harness, chainLayers, chainAliases, doctorChainOverrides);
       for (const report of chainRes.reports) {
         for (const line of formatChainBindingReport(report)) {
           if (report.status === "resolved" || report.status === "partial") log(`doctor: ${line}`);
@@ -1632,7 +1656,7 @@ async function performApply(opts: {
       // into a harness file would hand the harness an unresolvable model.
       let roleModels: Record<string, string> = { ...rawRoleModels };
       try {
-        const chainRes = resolveChainsForRender(definition, rolesData, harness, opts.label);
+        const chainRes = resolveChainsForRender(definition, rolesData, harness, opts.label, opts.atomProfile?.overrides);
         if (chainRes.missingRequired.length > 0) {
           blockedHarnesses.push(harness);
           continue;
@@ -1741,6 +1765,7 @@ async function performApply(opts: {
       dryRun,
       resolvedForSkills?.project ?? null,
       false,
+      opts.atomProfile?.overrides,
     );
   }
 
@@ -2215,6 +2240,7 @@ async function runApply(argv: string[]): Promise<void> {
     try {
       atomProfile = loadAtomProfile(profileName, homedir(), {
         overlayDir: atomLayerDirs(homedir()).overlayDir,
+        publicDir: atomLayerDirs(homedir()).publicDir,
       });
     } catch (e) {
       console.error(`apply: ${e instanceof Error ? e.message : String(e)}`);
@@ -2656,7 +2682,7 @@ async function applyUserRoles(opts: {
     // missing-required block as the project apply path above.
     let roleModels: Record<string, string> = { ...rawRoleModels };
     try {
-      const chainRes = resolveChainsForRender(definition, rolesData, harness, opts.label);
+      const chainRes = resolveChainsForRender(definition, rolesData, harness, opts.label, opts.atomProfile?.overrides);
       if (chainRes.missingRequired.length > 0) {
         blockedHarnesses.push(harness);
         continue;
@@ -2739,7 +2765,7 @@ async function applyUserRoles(opts: {
 
   // User-scope apply has no registry project: its runtime file is user.json, and this
   // call touches ONLY that file (never a project's).
-  writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun, USER_CHAIN_RUNTIME_KEY, true);
+  writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun, USER_CHAIN_RUNTIME_KEY, true, opts.atomProfile?.overrides);
   const summaryCounts = summarize(ledger.actions);
   log(formatSummaryLine(opts.label, summaryCounts, opts.dryRun));
   if (opts.dryRun) {
@@ -2859,6 +2885,17 @@ async function runRoles(argv: string[]): Promise<void> {
   // roles | roles export | roles --check-models  (+ optional --help)
   const sub = argv[1];
   if (sub === "--help" || sub === "-h") usage(0);
+  if (sub === "--list-models") {
+    for (let i = 2; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
+      if (a === "--help" || a === "-h") usage(0);
+      console.error(`roles --list-models: unexpected argument: ${a}`);
+      usage();
+    }
+    await runRolesListModels();
+    return;
+  }
   if (sub === "--check-models") {
     for (let i = 2; i < argv.length; i++) {
       const a = argv[i];
@@ -2934,6 +2971,25 @@ async function runRolesCheckModels(): Promise<void> {
   );
 }
 
+/**
+ * `roles --list-models` — per-harness inventory of the ids each source can name on this
+ * machine (model-validity.ts listHarnessModels). READ-ONLY and always exits 0, like
+ * --check-models: this verb REPORTS what the sources know; it invents no catalog and a
+ * failed source is printed as failed (never as "no models").
+ */
+async function runRolesListModels(): Promise<void> {
+  for (const harness of HARNESS_IDS) {
+    const listing = await listHarnessModels(harness, { cache: createModelSourceCache() });
+    if (!listing.ok) {
+      log(`roles --list-models: ${harness} — UNAVAILABLE (${listing.source}): ${listing.reason ?? "unknown reason"}`);
+      continue;
+    }
+    log(`roles --list-models: ${harness} — ${listing.ids.length} id(s) (${listing.source}):`);
+    for (const id of listing.ids) log(`  ${id}`);
+    log(`  note: ${listing.note}`);
+  }
+}
+
 // `catalog pull <source> [--overlay]` (phase 5, catalog-pull.ts): clone/update a git atom
 // catalog into the resolver's cache. Argument-shape errors exit 2 via usage(); a refused pull
 // (dirty cache, broken catalog, clone failure) is operational — exit 1, cache not activated.
@@ -2984,7 +3040,7 @@ async function runCatalog(argv: string[]): Promise<void> {
 // broken is an operational failure (exit 1 via exitWith) — the operator asked for a real
 // thing and the machine answered badly, which is not a usage slip.
 async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void> {
-  const overlayDir = atomLayerDirs(homedir()).overlayDir;
+  const { overlayDir, publicDir } = atomLayerDirs(homedir());
   const unexpected = (from: number): boolean => {
     for (let i = from; i < argv.length; i++) {
       const a = argv[i];
@@ -2997,11 +3053,11 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
   };
   if (sub === "list") {
     unexpected(2);
-    const profiles = listAtomProfiles(homedir(), { overlayDir });
+    const profiles = listAtomProfiles(homedir(), { overlayDir, publicDir });
     if (profiles.length === 0) {
       log(
         `profile: no atom profiles in ${atomProfilesDir(homedir())}` +
-          ` (overlay fallback ${join(overlayDir, "profiles")} also empty) — ` +
+          ` (overlay fallback ${join(overlayDir, "profiles")} and public catalog ${join(publicDir, "profiles")} also empty) — ` +
           `save one with: petbox-wire profile save <name>`,
       );
     }
@@ -3028,7 +3084,7 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
   }
   const loadOrExit = (): AtomProfile | undefined => {
     try {
-      return loadAtomProfile(name, homedir(), { overlayDir });
+      return loadAtomProfile(name, homedir(), { overlayDir, publicDir });
     } catch (e) {
       console.error(`profile ${sub}: ${e instanceof Error ? e.message : String(e)}`);
       exitWith(WIRE_EXIT.hard);
@@ -3070,6 +3126,85 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
     return { roles, resolution };
   };
 
+  if (sub === "derive") {
+    const sourceName = argv[2];
+    const newName = argv[3];
+    if (!sourceName || sourceName.startsWith("-") || !newName || newName.startsWith("-")) {
+      console.error("profile derive: requires <source> <new-name> --harness <harness>");
+      usage();
+    }
+    let deriveHarness: string | undefined;
+    let extendChains = false;
+    for (let i = 4; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === undefined) continue;
+      if (a === "--help" || a === "-h") usage(0);
+      else if (a === "--harness") deriveHarness = argv[++i];
+      else if (a.startsWith("--harness=")) deriveHarness = a.slice("--harness=".length);
+      else if (a === "--extend-chains") extendChains = true;
+      else {
+        console.error(`profile derive: unexpected argument: ${a}`);
+        usage();
+      }
+    }
+    if (!deriveHarness || !(HARNESS_IDS as readonly string[]).includes(deriveHarness)) {
+      console.error(
+        `profile derive: --harness is required and must be one of ${HARNESS_IDS.join(", ")} (got '${deriveHarness ?? ""}')`,
+      );
+      usage(WIRE_EXIT.usage);
+    }
+    try {
+      assertAtomProfileName(newName!, join(atomProfilesDir(homedir()), `${newName}.json`));
+    } catch (e) {
+      console.error(`profile derive: ${e instanceof Error ? e.message : String(e)}`);
+      usage(WIRE_EXIT.usage);
+    }
+    try {
+      assertDeriveDestinationFree(newName!, homedir());
+    } catch (e) {
+      console.error(e instanceof Error ? e.message : String(e));
+      exitWith(WIRE_EXIT.hard);
+      return;
+    }
+    let sourceProfile: AtomProfile;
+    try {
+      sourceProfile = loadAtomProfile(sourceName!, homedir(), { overlayDir, publicDir });
+    } catch (e) {
+      console.error(`profile derive: ${e instanceof Error ? e.message : String(e)}`);
+      exitWith(WIRE_EXIT.hard);
+      return;
+    }
+    const definition = definitionOrExit();
+    if (!definition) return;
+    try {
+      const roles = loadRoles();
+      const layers = buildAtomLayers({
+        definition,
+        templatesRoot: join(HERE, "templates"),
+        roles,
+        project: definition.name,
+        homeDir: homedir(),
+      });
+      const result = deriveAtomProfile(sourceProfile, newName!, {
+        targetHarness: deriveHarness,
+        roles,
+        aliases: loadModelAliases(homedir()),
+        layers,
+        extendChains,
+      });
+      const path = saveAtomProfile(result.profile, homedir());
+      for (const line of result.lines) log(`profile: ${line}`);
+      log(
+        `profile: derived atom profile "${newName}" -> ${path} (local only; overlay/public catalogs untouched; ` +
+          `validate with: petbox-wire doctor --profile ${newName})`,
+      );
+    } catch (e) {
+      console.error(`profile derive: ${e instanceof Error ? e.message : String(e)}`);
+      exitWith(WIRE_EXIT.hard);
+      return;
+    }
+    return;
+  }
   if (sub === "export") {
     unexpected(3);
     const profile = loadOrExit();
@@ -3202,13 +3337,13 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
 async function runProfile(argv: string[]): Promise<void> {
   const sub = argv[1];
   if (sub === "--help" || sub === "-h") usage(0);
-  if (sub === "list" || sub === "show" || sub === "save" || sub === "export" || sub === "apply") {
+  if (sub === "list" || sub === "show" || sub === "save" || sub === "export" || sub === "apply" || sub === "derive") {
     await runAtomProfileCommand(sub, argv);
     return;
   }
   if (sub !== "use") {
     console.error(
-      `profile: expected "use <name>" (roles.json model-binding profile) or list|show|save|export|apply <name> (atom profiles)${sub ? `, got "${sub}"` : ""}`,
+      `profile: expected "use <name>" (roles.json model-binding profile) or list|show|save|export|apply <name> (atom profiles) or derive <source> <new-name> --harness <harness> [--extend-chains]${sub ? `, got "${sub}"` : ""}`,
     );
     usage();
   }
@@ -4618,6 +4753,9 @@ function resolveChainsForRender(
   rolesData: Parameters<typeof resolveChainBindings>[0],
   harness: string,
   label: string,
+  /** Active atom profile's overrides, when one is in play — a derived profile's
+   * extended chain candidates (profile-derive.ts) take effect through this. */
+  overrides?: Readonly<Record<string, unknown>>,
 ): ChainBindingResolution {
   const layers = buildAtomLayers({
     definition,
@@ -4627,7 +4765,7 @@ function resolveChainsForRender(
     homeDir: homedir(),
   });
   const aliases = loadModelAliases(homedir());
-  const res = resolveChainBindings(rolesData, harness, layers, aliases);
+  const res = resolveChainBindings(rolesData, harness, layers, aliases, overrides);
   for (const report of res.reports) {
     for (const line of formatChainBindingReport(report)) {
       if (report.status === "resolved" || report.status === "partial") log(`${label}: ${line}`);
@@ -4665,6 +4803,7 @@ function writeChainRuntimeFile(
   dryRun: boolean,
   projectKey: string | null,
   allowUserKey: boolean,
+  overrides?: Readonly<Record<string, unknown>>,
 ): boolean {
   if (projectKey === null) {
     console.error(
@@ -4704,7 +4843,7 @@ function writeChainRuntimeFile(
       homeDir: homedir(),
     });
     const aliases = loadModelAliases(homedir());
-    const res = resolveChainBindings(rolesData, "opencode", layers, aliases);
+    const res = resolveChainBindings(rolesData, "opencode", layers, aliases, overrides);
     agents = {};
     for (const report of res.reports) {
       if (report.resolution.resolved.length === 0) continue; // already reported missing-required at render
