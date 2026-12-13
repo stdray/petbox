@@ -38,7 +38,6 @@ import { cleanupLegacyArtifact, writeArtifact, type LegacyCleanupOutcome } from 
 import {
   hasPetboxMarker,
   isDeclaredManual,
-  isModelInvocationDisabled,
   PETBOX_DIGEST_KEY,
   PETBOX_MARKER_HASH_LINE,
   readArtifactState,
@@ -47,7 +46,6 @@ import {
   readPetboxProvenanceFromComment,
   type ArtifactState,
   type SkillDigestMode,
-  type SkillInvocationMode,
 } from "./origin-marker.ts";
 
 // Skill surfaces wire.ts writes rendered skill bodies into. opencode is intentionally absent: it
@@ -81,22 +79,10 @@ export type SkillTemplateSpec = {
   // the two are pinned together by a parity test (skill-files.test.ts), the same discipline
   // PROJECT_SKILLS<->templates/ already has.
   //
-  // This is DELIBERATELY a separate axis from `invocation` below (task:
-  // card-check-must-stay-agent-invocable, which split the two after they were conflated by
-  // commit 0daca301): a skill can be out of the salience digest yet still callable by the agent
-  // on its own initiative once it decides the task fits — `petbox-second-reading` is exactly
-  // that case, `digestMode: "manual"` + `invocation: "agent"`.
+  // A skill can be out of the salience digest yet still callable by the agent on its own
+  // initiative once it decides the task fits: `digestMode: "manual"` only means "not surfaced
+  // unprompted in the digest" — the skill remains fully visible in the model's own listing.
   digestMode: SkillDigestMode;
-  // Who is allowed to invoke this skill at all (spec: card-check-must-stay-agent-invocable).
-  // "agent" = the model may call it itself (via the Skill tool / `skill(name)`), same as any
-  // other skill. "user" = the OWNER decided this skill only ever runs from an explicit human
-  // slash-command; the template's frontmatter carries `disable-model-invocation: true`, which is
-  // the actual Claude-Code/Droid lever that refuses a model-initiated call
-  // (`isModelInvocationDisabled` in origin-marker.ts) — pinned together by a parity test
-  // (skill-files.test.ts). Independent of `digestMode`: an "agent" skill can still be
-  // `digestMode: "manual"` (not surfaced unprompted, but callable once the agent decides it
-  // applies) — `petbox-second-reading` is that combination.
-  invocation: SkillInvocationMode;
   // Directory names this skill was delivered under BEFORE (bug: wire-skill-cleanup-on-replace).
   // After the current path is successfully written, each of these is swept: the kit was the only
   // source of truth for what it put there, so leaving it behind is a standing instruction to
@@ -120,15 +106,14 @@ export type SkillTemplateSpec = {
 
 // Every skill wire.ts renders into a freshly-wired project (see writeSkillFiles / wire.ts step 7).
 export const PROJECT_SKILLS: SkillTemplateSpec[] = [
-  { dir: "petbox", needsWorkspace: true, digestMode: "auto", invocation: "agent" },
-  { dir: "petbox-agent-factory", needsWorkspace: false, digestMode: "manual", invocation: "user" },
-  { dir: "petbox-methodology", needsWorkspace: false, digestMode: "auto", invocation: "agent" },
-  { dir: "petbox-write-economy", needsWorkspace: false, digestMode: "auto", invocation: "agent" },
+  { dir: "petbox", needsWorkspace: true, digestMode: "auto" },
+  { dir: "petbox-agent-factory", needsWorkspace: false, digestMode: "manual" },
+  { dir: "petbox-methodology", needsWorkspace: false, digestMode: "auto" },
+  { dir: "petbox-write-economy", needsWorkspace: false, digestMode: "auto" },
   {
     dir: "petbox-node-authoring",
     needsWorkspace: false,
     digestMode: "auto",
-    invocation: "agent",
     // The zero-dependency validator and the standalone-page renderer ship as REAL FILES, not
     // fenced code blocks SKILL.md asks the reader to retype (spec:
     // bash-quoting-collapses-backslashes-not-just-echo) — a retyped copy is exactly what a
@@ -139,29 +124,13 @@ export const PROJECT_SKILLS: SkillTemplateSpec[] = [
     dir: "petbox-analysis-workspace",
     needsWorkspace: false,
     digestMode: "manual",
-    invocation: "user",
     legacyDirs: ["analysis-workspace"],
   },
   {
     dir: "petbox-factory-run",
     needsWorkspace: false,
     digestMode: "manual",
-    invocation: "user",
     legacyDirs: ["factory-run"],
-  },
-  // digestMode "manual" (not surfaced unprompted) but invocation "agent" — the whole point of
-  // this task: the agent must be able to call this check on its own initiative before spawning a
-  // worker on an ask that admits more than one reading, even though it never shows up in the
-  // salience digest. `legacyDirs`: replaces `petbox-card-check` (task:
-  // replace-card-check-with-second-reading-skill) — the old skill scored a result against the
-  // executor's own plan instead of the ask, which certified a narrowed scope as complete; this
-  // one checks the ask itself, blind, before any plan or diff exists.
-  {
-    dir: "petbox-second-reading",
-    needsWorkspace: false,
-    digestMode: "manual",
-    invocation: "agent",
-    legacyDirs: ["petbox-card-check"],
   },
 ];
 
@@ -691,7 +660,7 @@ export function describeWorkspaceProbeFailure(probe: Extract<WorkspaceProbeResul
 // kit-undelivered skill a `petbox-` prefixed name (this repo's own `petbox-methodology-system`
 // was exactly that case, before it was folded into the kit template and removed), yet the
 // directory-name rule would still put it in every opencode session's system prompt; a skill that
-// exists to be called deliberately (`petbox-second-reading`, `petbox-factory-run`) is
+// exists to be called deliberately (`petbox-factory-run`) is
 // `petbox-`/deliberate and would have joined it too. Reads the
 // MATERIALIZED file (post `{{PROJECT}}`/`{{WORKSPACE}}` substitution, post any user edits),
 // never re-renders a template — so a project can take a delivered skill out of its own digest
@@ -786,18 +755,6 @@ export function readAutoDigestSkillTriggers(root: string): PetboxSkillTrigger[] 
 }
 
 /**
- * One trigger line per skill materialized under `<root>/.claude/skills/` whose frontmatter
- * carries `disable-model-invocation: true` (spec: user-invocable-skills-invisible-to-model) — the
- * three skills the OWNER invokes by name (`petbox-agent-factory`, `petbox-analysis-workspace`,
- * `petbox-factory-run` today, never hardcoded here: this reads the live declaration off disk, so
- * the set can never drift from what is actually flagged). Independent axis from digest mode —
- * see origin-marker.ts's `SkillInvocationMode` comment.
- */
-export function readOwnerOnlySkillTriggers(root: string): PetboxSkillTrigger[] {
-  return scanMaterializedSkillTriggers(root, (raw) => isModelInvocationDisabled(raw));
-}
-
-/**
  * Render the salience index for opencode's system prompt, or `null` when there is nothing to
  * index (mirrors fetchCanonBlock's "best-effort, degrades to nothing" shape so the caller can
  * `if (block) output.system.push(block)` uniformly). Each line names the trigger condition and
@@ -809,68 +766,6 @@ export function buildAutoSkillsIndex(root: string): string | null {
   if (triggers.length === 0) return null;
   const lines = triggers.map((t) => `- ${t.trigger} → \`${t.name}\``);
   return ["## PetBox skills — call `skill(name)` on match, don't browse first", "", ...lines].join("\n");
-}
-
-// ---- owner-only skills block (work: user-invocable-skills-invisible-to-model) -----------------
-//
-// `disable-model-invocation: true` removes a skill from the model's own listing ENTIRELY on
-// Claude Code and Droid — not just from auto-invocation (origin-marker.ts's
-// DISABLE_MODEL_INVOCATION_KEY comment) — because letting the model start an unattended
-// agent-factory run on its own is a real risk. Found live 2026-09-07: the owner typed
-// `/petbox-factory-run`, the agent had no such name in ITS OWN listing, and had to `find` the
-// file on disk instead — the exact move its own "don't guess" instruction forbids.
-//
-// This text used to live in THIS repo's AGENTS.md — wrong place: AGENTS.md never ships with the
-// kit, so the fix covered $system and nothing else, which is not what the card is for. It belongs
-// where the kit already puts harness-facing text that reaches every wired project — same
-// precedent as buildAutoSkillsIndex above.
-//
-// HARNESS-SPECIFIC on purpose (R1: name both axes, or ship a fact false for one harness — the
-// mistake the first draft of this fix made). opencode does NOT recognize
-// `disable-model-invocation` at all (its skill-loader schema has no such field): these three ARE
-// in opencode's own listing there and callable the native way, `skill(name)` / `/name`. Telling
-// opencode it can't see something it can see would ship a false fact into every opencode project
-// the kit wires — worse than the silence it would replace.
-
-/**
- * Render the owner-only-skills block for one harness, or `null` when the project has no such
- * skill materialized (same degrade-to-nothing shape as buildAutoSkillsIndex). `harness` selects
- * the wording: only Claude Code and Droid actually hide these skills from their own listing;
- * opencode does not, and is told so instead of the Claude-Code fact.
- */
-export function buildOwnerOnlySkillsBlock(root: string, harness: string | undefined): string | null {
-  const triggers = readOwnerOnlySkillTriggers(root);
-  if (triggers.length === 0) return null;
-  const lines = triggers.map((t) => `- \`${t.name}\` — ${t.trigger}`);
-
-  if (harness === "opencode") {
-    return [
-      "## Skills you already list but rarely call unprompted",
-      "",
-      "`disable-model-invocation: true` on these means nothing here — your skill loader does " +
-        "not recognize the key. They ARE in your own listing and callable the native way: " +
-        "`skill(name)` or `/name`. No file-open workaround needed.",
-      "",
-      ...lines,
-    ].join("\n");
-  }
-
-  // Claude Code and Droid: the flag removes these from the model's own listing entirely. The
-  // owner can still type the name — quote the Skill tool's own exception rather than reinterpret
-  // it, and name the non-trigger too (a name in neither listing stays "don't guess", unsoftened).
-  return [
-    "## Skills hidden from your own listing — owner-invocable only",
-    "",
-    "`disable-model-invocation: true` removes these from your own listing entirely, not just " +
-      "auto-invocation. Quote, don't reinterpret: \"Only names from the listing (or that the " +
-      "user typed explicitly) are valid... Users may also ask for one by name (`/<name>`); " +
-      "that's a request to invoke it.\" Treat an owner-typed name below as valid, open " +
-      "`.claude/skills/<name>/SKILL.md` and follow it — do not search the disk for it, and do " +
-      "not tell the owner no such skill exists. A name that is neither in your own listing nor " +
-      "below is a DIFFERENT case: \"don't guess\" still applies there, unsoftened.",
-    "",
-    ...lines,
-  ].join("\n");
 }
 
 // NOTE: a `shouldInjectOnce` per-session gate used to live here, used by opencode-plugin.ts to

@@ -1,9 +1,8 @@
 ---
 name: petbox-agent-factory
-description: On-demand compile of per-harness agent artifacts from portable PetBox definitions + local role→model bindings. Use after role/profile changes — not every session; never invent models; never put this procedure into canon. Never automatic — the caller invokes it on purpose.
+description: On-demand compile of per-harness agent artifacts from portable PetBox definitions + local role→model bindings. Use after role/profile changes — not every session; never invent models; never put this procedure into canon. Owner-triggered: it applies when the owner names it directly or explicitly asks for this process — the model may call it then, but the trigger is that explicit request, never an automatic routine.
 # petbox: managed
 petbox-digest: manual
-disable-model-invocation: true
 ---
 
 # Agent factory (on-demand skill)

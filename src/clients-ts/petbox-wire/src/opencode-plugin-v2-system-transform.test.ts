@@ -113,7 +113,7 @@ test("opencode v2 context hook: the skills index reaches the request, same conte
   }
 });
 
-test("opencode v2 context hook: the owner-only-skills block reaches the request, with opencode's OWN fact", async () => {
+test("opencode v2 context hook: no owner-only block is injected anymore — a leftover disable-model-invocation line is inert", async () => {
   const { home, projectDir, envVar } = setupProject();
   const skillDir = join(projectDir, ".claude", "skills", "petbox-factory-run");
   mkdirSync(skillDir, { recursive: true });
@@ -141,14 +141,14 @@ test("opencode v2 context hook: the owner-only-skills block reaches the request,
     await petboxPluginV2Setup(ctx);
     const prompt = await systemPromptForOneRequest(contextHooks);
 
-    assert.ok(prompt.includes("`petbox-factory-run`"), "the owner-only block must name the skill");
     assert.ok(
-      prompt.includes("does not recognize the key"),
-      "opencode must get its OWN fact (the flag does nothing here), not the Claude-Code one",
+      !prompt.includes("petbox-factory-run"),
+      "no owner-only block anymore, and the skill declares no petbox-digest: auto — it must not appear in the request at all",
     );
     assert.ok(
-      !prompt.includes("removes these from your own listing entirely"),
-      "opencode must NEVER receive the Claude-Code/Droid 'hidden entirely' claim",
+      !prompt.includes("does not recognize the key") &&
+        !prompt.includes("hidden from your own listing"),
+      "neither harness's old owner-only wording may reach the request",
     );
   } finally {
     if (prevHome === undefined) delete process.env["HOME"];

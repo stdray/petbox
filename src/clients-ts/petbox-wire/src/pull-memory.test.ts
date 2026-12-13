@@ -349,7 +349,7 @@ function materializeOwnerOnlySkill(projectDir: string): void {
   );
 }
 
-test("pull-memory.ts as a real process: a materialized owner-only skill reaches stdout, with the Claude-Code fact", async () => {
+test("pull-memory.ts as a real process: a materialized skill with a leftover disable-model-invocation line gets NO owner-only block (skills stay visible to the model)", async () => {
   const { close, port } = await startFastFakeServer();
   const { home, projectDir } = setUpIsolatedRegistry(`http://127.0.0.1:${port}`);
   materializeOwnerOnlySkill(projectDir);
@@ -365,12 +365,12 @@ test("pull-memory.ts as a real process: a materialized owner-only skill reaches 
     const result = await runHook(join(HERE, "pull-memory.ts"), input, env, projectDir);
 
     assert.equal(result.code, 0, `expected exit 0, got ${result.code}. stderr: ${result.stderr}`);
-    assert.ok(result.stdout.includes("`petbox-factory-run`"), `owner-only block must reach stdout:\n${result.stdout}`);
     assert.ok(
-      result.stdout.includes("removes these from your own listing entirely"),
-      "Claude Code must get the hidden-entirely fact",
+      !result.stdout.includes("hidden from your own listing") &&
+        !result.stdout.includes("removes these from your own listing entirely"),
+      `no owner-only block is built anymore — the banner must not claim any skill is hidden:\n${result.stdout.slice(0, 400)}`,
     );
-    assert.ok(!result.stdout.includes("does not recognize the key"), "must not carry opencode's fact");
+    assert.ok(!result.stdout.includes("does not recognize the key"), "must not carry opencode's fact either");
   } finally {
     await close();
     rmSync(home, { recursive: true, force: true });
@@ -384,10 +384,9 @@ test("pull-memory.ts as a real process: a materialized owner-only skill reaches 
 // startRealSystemScaleCanonFakeServer's comment), in "compact" source mode (the longer protocol
 // variant) — the same class of end-to-end check opencode-plugin-system-transform.test.ts's header
 // describes for the sibling salience index, applied here to the ladder fix in session-budget.ts.
-test("pull-memory.ts as a real process: at REAL $system scale (4KB canon, compact mode), the owner-only-skills block still reaches stdout — the workspace canon leg sheds instead", async () => {
+test("pull-memory.ts as a real process: at REAL $system scale (4KB canon, compact mode), the banner fits the harness hard limit", async () => {
   const { close, port } = await startRealSystemScaleCanonFakeServer();
   const { home, projectDir } = setUpIsolatedRegistry(`http://127.0.0.1:${port}`);
-  materializeOwnerOnlySkill(projectDir);
   try {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -400,12 +399,8 @@ test("pull-memory.ts as a real process: at REAL $system scale (4KB canon, compac
     const result = await runHook(join(HERE, "pull-memory.ts"), input, env, projectDir);
 
     assert.equal(result.code, 0, `expected exit 0, got ${result.code}. stderr: ${result.stderr}`);
-    assert.ok(
-      result.stdout.includes("`petbox-factory-run`"),
-      `THE regression: the owner-only-skills block must survive at real $system scale:\n${result.stdout.length} bytes`,
-    );
     assert.ok(result.stdout.includes("### Project ("), "the canon project leg must still be present");
-    assert.ok(!result.stdout.includes("### Workspace"), "the canon WORKSPACE leg — not the block — must be what paid for the room");
+    // No owner-only block rides along anymore, so protocol+canon fit without shedding a leg.
     assert.ok(
       Buffer.byteLength(result.stdout, "utf8") <= HARNESS_INLINE_HARD_LIMIT_BYTES,
       `stdout is ${Buffer.byteLength(result.stdout, "utf8")}B — at/over the harness's own ${HARNESS_INLINE_HARD_LIMIT_BYTES}B hard limit`,

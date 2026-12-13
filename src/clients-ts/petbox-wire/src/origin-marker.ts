@@ -44,29 +44,6 @@ export const PETBOX_MANUAL_HASH_LINE = `# ${PETBOX_MANUAL_LINE}`;
 export const PETBOX_DIGEST_KEY = "petbox-digest";
 export type SkillDigestMode = "auto" | "manual";
 
-// The frontmatter key Claude Code (and Droid, which reads the same SKILL.md shape) actually
-// honors to keep a skill out of automatic model-invocation — a DIFFERENT lever from
-// `petbox-digest` above, which only opencode's kit-built index reads (skill-files.ts /
-// opencode-plugin.ts). `petbox-digest: manual` alone does nothing on Claude Code or Droid: the
-// skill's full description still ships into every session's system prompt, and worse, if that
-// description reads like "Use when X" it invites the harness to invoke it unprompted anyway
-// (task: skill-descriptions-control-what-enters-context). Every `petbox-digest: manual` template
-// MUST also carry this key so the two harnesses that respect it actually keep the skill out of
-// automatic invocation — parity enforced by a test in skill-files.test.ts, same discipline as
-// PROJECT_SKILLS<->templates/ and the digest-mode parity above.
-export const DISABLE_MODEL_INVOCATION_KEY = "disable-model-invocation";
-export const DISABLE_MODEL_INVOCATION_LINE = `${DISABLE_MODEL_INVOCATION_KEY}: true`;
-
-// Who may invoke a skill at all — a SEPARATE axis from both provenance and `petbox-digest` above
-// (task: card-check-must-stay-agent-invocable, which split this out after commit 0daca301
-// conflated it with `petbox-digest: manual`). "agent" = the model may call it itself, same as any
-// other skill; "user" = the owner decided this one only ever runs from an explicit human
-// slash-command. PROJECT_SKILLS (skill-files.ts) declares the intent per skill; the template's
-// frontmatter carries the actual Claude-Code/Droid lever (`disable-model-invocation: true` for
-// "user") that `isModelInvocationDisabled` below reads — the two are pinned together by a parity
-// test in skill-files.test.ts.
-export type SkillInvocationMode = "user" | "agent";
-
 /**
  * The three ORIGIN states of a file on a path the kit may want to write
  * (spec: wire-skill-provenance-states):
@@ -101,10 +78,10 @@ const TOML_LEADING_COMMENT_RE = /^(?:#[^\n]*\n?)+/;
  * falls back to the leading TOML comment block. The block is returned RAW in both containers —
  * codex's `#` prefixes are kept, so the provenance matcher below sees the same `# petbox: …`
  * line shape in a YAML block and in a TOML comment block and ONE pattern reads both. The keys
- * `frontmatterValue` reads bare (`petbox-digest`, `disable-model-invocation`) never appear in a
+ * `frontmatterValue` reads bare (`petbox-digest`) never appears in a
  * codex file (TOML assignments are `key = value`, not `key: value`; the kit emits neither into
  * one), so keeping the `#` there cannot lose them a reader — and it is what keeps a
- * commented-out `# disable-model-invocation: true` in ANY container inert.
+ * commented-out `# petbox-digest: auto` in ANY container inert.
  */
 function frontmatterOf(content: string): string | null {
   const m = content.match(FRONTMATTER_RE);
@@ -117,8 +94,8 @@ function frontmatterOf(content: string): string | null {
 }
 
 /** The single-token value of frontmatter key `key`, or null. `petbox:` never matches
- * `petbox-digest:` — the colon is part of the pattern. Bare-key matching, used ONLY for the
- * invocation-mode keys; the provenance marker is read by the commented-form matcher below. */
+ * `petbox-digest:` — the colon is part of the pattern. Bare-key matching, used for the
+ * digest-mode key; the provenance marker is read by the commented-form matcher below. */
 function frontmatterValue(content: string, key: string): string | null {
   const frontmatter = frontmatterOf(content);
   if (frontmatter === null) return null;
@@ -128,8 +105,8 @@ function frontmatterValue(content: string, key: string): string | null {
 
 // The provenance marker as a COMMENT line: `# petbox: managed` / `# petbox: manual`. Deliberately
 // a dedicated matcher, NOT an optional-`#` flag on frontmatterValue: a generic optional-`#` would
-// activate a user's commented-out `# petbox-digest: auto` / `# disable-model-invocation: true`
-// lines (work: wire-marker-comment-line-everywhere). This one matches ONLY a line whose first
+// activate a user's commented-out `# petbox-digest: auto` line
+// (work: wire-marker-comment-line-everywhere). This one matches ONLY a line whose first
 // non-blank character is `#` — the exact shape every renderer emits and the five manually
 // converted opencode agents carry.
 const PROVENANCE_COMMENT_LINE_RE = new RegExp(
@@ -184,13 +161,6 @@ export function isDeclaredManual(content: string): boolean {
 export function readDigestMode(content: string): SkillDigestMode | null {
   const value = frontmatterValue(content, PETBOX_DIGEST_KEY);
   return value === "auto" || value === "manual" ? value : null;
-}
-
-/** True only for a frontmatter `disable-model-invocation: true` — the Claude-Code/Droid lever
- * that actually keeps a skill out of automatic invocation (see the constant's own comment for
- * why this is a separate key from `petbox-digest`). */
-export function isModelInvocationDisabled(content: string): boolean {
-  return frontmatterValue(content, DISABLE_MODEL_INVOCATION_KEY) === "true";
 }
 
 // Materialization fact for one path apply/wire may have written: absent (never written), ours

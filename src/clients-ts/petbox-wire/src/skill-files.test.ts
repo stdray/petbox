@@ -15,7 +15,6 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   buildAutoSkillsIndex,
-  buildOwnerOnlySkillsBlock,
   buildSkillReports,
   checkSkillAssetFile,
   checkSkillFile,
@@ -26,7 +25,6 @@ import {
   PROJECT_SKILLS,
   probeWorkspace,
   readAutoDigestSkillTriggers,
-  readOwnerOnlySkillTriggers,
   SKILL_SURFACES,
   renderSkillTemplate,
   writeSkillFiles,
@@ -35,10 +33,8 @@ import {
   type WorkspaceProbeResult,
 } from "./skill-files.ts";
 import {
-  DISABLE_MODEL_INVOCATION_LINE,
   hasPetboxMarker,
   isDeclaredManual,
-  isModelInvocationDisabled,
   PETBOX_DIGEST_KEY,
   PETBOX_MANUAL_COMMENT_LINE,
   PETBOX_MANUAL_HASH_LINE,
@@ -190,8 +186,15 @@ test("every directory under templates/ is registered in PROJECT_SKILLS (no unreg
     .filter((e) => e.isDirectory())
     .map((e) => e.name);
   const registered = new Set(PROJECT_SKILLS.map((s) => s.dir));
+  // `petbox-second-reading` is deliberately unregistered core (wire-skill-flags-core): its
+  // template stays on disk until phase 5 moves it to the skill catalog, so this one directory
+  // is an intentional, named exception — everything else must be registered.
+  const UNREGISTERED_TEMPLATES_RETAINED = new Set(["petbox-second-reading"]);
   for (const dir of templateDirs) {
-    assert.ok(registered.has(dir), `templates/${dir} exists but is not registered in PROJECT_SKILLS`);
+    assert.ok(
+      registered.has(dir) || UNREGISTERED_TEMPLATES_RETAINED.has(dir),
+      `templates/${dir} exists but is not registered in PROJECT_SKILLS`,
+    );
   }
 });
 
@@ -304,7 +307,7 @@ test("readArtifactState: a declared-manual file is its own state, not 'foreign'"
 // The registry field and the template frontmatter are two copies of the same fact; this is the
 // one thing that keeps them from drifting (same discipline as the PROJECT_SKILLS<->templates/
 // and PROJECT_SKILLS<->README parity tests above).
-test("every PROJECT_SKILLS entry's template declares the invocation mode its spec claims", () => {
+test("every PROJECT_SKILLS entry's template declares the digest mode its spec claims", () => {
   for (const spec of PROJECT_SKILLS) {
     const body = readFileSync(join(TEMPLATES_ROOT, spec.dir, "SKILL.md"), "utf8");
     assert.equal(
@@ -315,24 +318,17 @@ test("every PROJECT_SKILLS entry's template declares the invocation mode its spe
   }
 });
 
-// `disable-model-invocation: true` is read by Claude Code and Droid (never by the kit's own
-// opencode index — that one reads `petbox-digest`, pinned separately above). It used to be
-// DERIVED from `digestMode === "manual"` here, which conflated two independent axes: "should this
-// skill be surfaced unprompted" (digestMode) and "may the model call this skill AT ALL"
-// (invocation). Commit 0daca301 set `disable-model-invocation: true` on all four `digestMode:
-// manual` templates on that false equivalence, which broke `petbox-card-check` — a
-// digest-manual skill an AGENT must still be able to invoke on its own initiative (task:
-// card-check-must-stay-agent-invocable). `invocation` on PROJECT_SKILLS (skill-files.ts) is now
-// the explicit, independent declaration; this test pins ONLY that axis to the template lever.
-test("every PROJECT_SKILLS `invocation: \"user\"` template disables model-invocation (Claude Code / Droid lever), and no `invocation: \"agent\"` template does", () => {
+// No invocation axis anymore (canon): NO template may carry `disable-model-invocation: true` —
+// skills stay visible in the model's own listing; `petbox-digest: manual` alone keeps a skill
+// out of the salience digest without hiding it. The three formerly owner-only templates now say
+// so in their description (owner-triggered), this test pins the absence of the lever itself.
+test("no PROJECT_SKILLS template declares disable-model-invocation — every skill stays visible to the model", () => {
   for (const spec of PROJECT_SKILLS) {
     const body = readFileSync(join(TEMPLATES_ROOT, spec.dir, "SKILL.md"), "utf8");
-    assert.equal(
-      isModelInvocationDisabled(body),
-      spec.invocation === "user",
-      spec.invocation === "user"
-        ? `${spec.dir}: invocation "user" but templates/${spec.dir}/SKILL.md is missing \`disable-model-invocation: true\` — Claude Code and Droid would still let the model call it`
-        : `${spec.dir}: invocation "agent" but templates/${spec.dir}/SKILL.md declares \`disable-model-invocation: true\` — the agent would never be able to call it on Claude Code or Droid`,
+    assert.doesNotMatch(
+      body,
+      /^disable-model-invocation:/m,
+      `${spec.dir}: templates/${spec.dir}/SKILL.md must not hide itself from the model (no invocation axis)`,
     );
   }
 });
@@ -524,7 +520,7 @@ function fixtureRegistry(legacyDirs: string[]): { templatesRoot: string; specs: 
   );
   return {
     templatesRoot,
-    specs: [{ dir: "petbox-renamed", needsWorkspace: false, digestMode: "auto", invocation: "agent", legacyDirs }],
+    specs: [{ dir: "petbox-renamed", needsWorkspace: false, digestMode: "auto", legacyDirs }],
   };
 }
 
@@ -767,7 +763,6 @@ test("writeSkillFiles: the real specs' legacyDirs sweep the pre-rename copies (p
       legacyPaths.push(
         seedLegacy(dir, surface, "analysis-workspace", `---\nname: analysis-workspace\n${PETBOX_MARKER_HASH_LINE}\n---\n\n# Old\n`),
         seedLegacy(dir, surface, "factory-run", `---\nname: factory-run\n${PETBOX_MARKER_HASH_LINE}\n---\n\n# Old\n`),
-        seedLegacy(dir, surface, "petbox-card-check", `---\nname: petbox-card-check\n${PETBOX_MARKER_HASH_LINE}\n---\n\n# Old\n`),
       );
     }
 
@@ -785,10 +780,6 @@ test("writeSkillFiles: the real specs' legacyDirs sweep the pre-rename copies (p
     assert.ok(
       removed.some((c) => c.path.includes("factory-run")),
       "cleanup must name the factory-run legacy dir it deleted",
-    );
-    assert.ok(
-      removed.some((c) => c.path.includes("petbox-card-check")),
-      "cleanup must name the petbox-card-check legacy dir it deleted (replaced by petbox-second-reading)",
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1003,7 +994,7 @@ test("digest: the automatic index carries exactly the four auto skills — agent
     const auto = PROJECT_SKILLS.filter((s) => s.digestMode === "auto").map((s) => s.dir);
     assert.deepEqual(auto.sort(), ["petbox", "petbox-methodology", "petbox-node-authoring", "petbox-write-economy"]);
     for (const name of auto) assert.match(index, new RegExp(`\`${name}\``), `${name} must be in the digest`);
-    for (const name of ["petbox-agent-factory", "petbox-analysis-workspace", "petbox-factory-run", "petbox-second-reading"]) {
+    for (const name of ["petbox-agent-factory", "petbox-analysis-workspace", "petbox-factory-run"]) {
       assert.doesNotMatch(
         index,
         new RegExp(`\`${name}\``),
@@ -1630,126 +1621,32 @@ test("extractSkillTrigger against every REAL current petbox-* skill description 
   }
 });
 
-// ---- owner-only skills block (work: user-invocable-skills-invisible-to-model) -----------------
+// ---- no invocation axis: digest selection is by `petbox-digest` alone ---------------------------
 //
-// Found live 2026-09-07: the owner typed `/petbox-factory-run`, the agent had no such name in its
-// OWN listing, and had to `find` the file on disk instead. First draft of this fix lived in
-// AGENTS.md — wrong place, since AGENTS.md never ships with the kit and the fix then covered
-// $system and nothing else. It moved here because this is the ONE place skill-frontmatter facts
-// already ride into every wired project's agent context (same precedent as
-// readAutoDigestSkillTriggers/buildAutoSkillsIndex just above).
-//
-// Second draft claimed `disable-model-invocation` "removes the skill from your own listing
-// ENTIRELY" as if that were true of every harness. Caught before merge: opencode does not
-// recognize the key at all, so for opencode that sentence is a FALSE fact the kit would have
-// shipped into every opencode project it wires. The tests below pin BOTH halves — the
-// Claude-Code/Droid fact and the opencode fact — so a future edit cannot silently collapse back
-// to a harness-blind version.
+// The old owner-only block (`buildOwnerOnlySkillsBlock`, driven by a `disable-model-invocation`
+// declaration) is gone with the axis itself: skills stay visible in the model's own listing and
+// a leftover flag line in an already-materialized copy is inert.
 
-test("readOwnerOnlySkillTriggers: no .claude/skills directory at all — [] (wire apply never ran)", () => {
-  const root = freshDir();
-  try {
-    assert.deepEqual(readOwnerOnlySkillTriggers(root), []);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-// Selection is by the `disable-model-invocation: true` DECLARATION, never by directory name or
-// by `petbox-digest` — the two are independent axes (origin-marker.ts's SkillInvocationMode
-// comment). A skill declaring BOTH `petbox-digest: auto` and the invocation flag would be a
-// contradiction no current template makes, but the reader must still pick the invocation flag
-// alone, not conflate it with digest mode.
-test("readOwnerOnlySkillTriggers: selects by the `disable-model-invocation: true` DECLARATION, ignores petbox-digest entirely", () => {
+test("digest selection ignores a leftover disable-model-invocation line — petbox-digest alone decides", () => {
   const root = freshDir();
   try {
     const skillsDir = join(root, ".claude", "skills");
-    // Owner-only, not petbox-digest-declared at all — must be IN.
+    // Manual digest + a leftover disable line from before the axis was removed — must be OUT of
+    // the digest for the digest reason alone; nothing reads the disable declaration anymore.
     writeSkillMd(
       skillsDir,
       "petbox-factory-run",
-      `---\nname: petbox-factory-run\ndescription: >-\n  Fan a batch of prepared tasks out to workers. Use for an unattended multi-task pass.\n${DISABLE_MODEL_INVOCATION_LINE}\n---\n\n# Factory run\n`,
+      `---\nname: petbox-factory-run\ndescription: >-\n  Fan a batch of prepared tasks out to workers. Use for an unattended multi-task pass.\ndisable-model-invocation: true\n${PETBOX_DIGEST_KEY}: manual\n---\n\n# Factory run\n`,
     );
-    // Auto-digest, NOT owner-only — must be OUT (this is the exact opposite selection from
-    // readAutoDigestSkillTriggers, over the same fixture shape).
     writeSkillMd(
       skillsDir,
       "petbox-write-economy",
       `---\nname: petbox-write-economy\ndescription: Use before any long write.\n${PETBOX_DIGEST_KEY}: auto\n---\n\n# Write economy\n`,
     );
-    // Neither declaration at all — must be OUT.
-    writeSkillMd(skillsDir, "petbox-card-check", "---\nname: petbox-card-check\ndescription: Use before sending a card.\n---\n\n# Card check\n");
-
-    const triggers = readOwnerOnlySkillTriggers(root);
-    assert.deepEqual(triggers.map((t) => t.name), ["petbox-factory-run"]);
-    assert.equal(triggers[0]!.trigger, "Use for an unattended multi-task pass.");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("buildOwnerOnlySkillsBlock: null when no skill is materialized owner-only, for every harness", () => {
-  const root = freshDir();
-  try {
-    for (const harness of ["claude-code", "droid", "opencode", undefined] as const) {
-      assert.equal(buildOwnerOnlySkillsBlock(root, harness), null);
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-// THE Claude-Code/Droid fact: the flag hides the skill from the model's own listing entirely, an
-// owner-typed name is still valid (quoting the Skill tool's own by-name exception, not
-// reinterpreting it), and a name in NEITHER listing stays "don't guess" — both axes named, per R1.
-test("buildOwnerOnlySkillsBlock for claude-code and droid: names the hidden-entirely fact, quotes the by-name exception, and names the non-trigger", () => {
-  const root = freshDir();
-  try {
-    const skillsDir = join(root, ".claude", "skills");
-    writeSkillMd(
-      skillsDir,
-      "petbox-agent-factory",
-      `---\nname: petbox-agent-factory\ndescription: >-\n  Recompile agent files. Use after a role or model definition changes.\n${DISABLE_MODEL_INVOCATION_LINE}\n---\n\n# Agent factory\n`,
+    assert.deepEqual(
+      readAutoDigestSkillTriggers(root).map((t) => t.name),
+      ["petbox-write-economy"],
     );
-    for (const harness of ["claude-code", "droid"] as const) {
-      const block = buildOwnerOnlySkillsBlock(root, harness)!;
-      assert.ok(block, `${harness}: expected a block`);
-      assert.match(block, /removes these from your own listing entirely/i, `${harness}: must name the hides-entirely fact`);
-      assert.match(block, /Only names from the listing/, `${harness}: must quote the Skill tool's own exception`);
-      assert.match(block, /don't guess.*unsoftened/is, `${harness}: must name the non-trigger explicitly`);
-      assert.match(block, /`petbox-agent-factory` — Use after a role or model definition changes\./);
-      // Must NOT ship the opencode fact.
-      assert.doesNotMatch(block, /does not recognize the key/i, `${harness}: must not carry the opencode-specific claim`);
-    }
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-// THE opencode fact — and the exact regression caught before merge: opencode does NOT recognize
-// `disable-model-invocation` at all, so it must never be told the Claude-Code "hidden entirely"
-// claim. It IS in opencode's own listing, callable the native way.
-test("buildOwnerOnlySkillsBlock for opencode: does NOT claim the skill is hidden, names the native call instead", () => {
-  const root = freshDir();
-  try {
-    const skillsDir = join(root, ".claude", "skills");
-    writeSkillMd(
-      skillsDir,
-      "petbox-analysis-workspace",
-      `---\nname: petbox-analysis-workspace\ndescription: >-\n  Stage a big investigation as files. Use for a large multi-part investigation.\n${DISABLE_MODEL_INVOCATION_LINE}\n---\n\n# Analysis workspace\n`,
-    );
-    const block = buildOwnerOnlySkillsBlock(root, "opencode")!;
-    assert.ok(block);
-    assert.match(block, /does not recognize the key/i, "must name opencode's actual behavior");
-    assert.match(block, /`skill\(name\)` or `\/name`/, "must point at the native call");
-    assert.match(block, /`petbox-analysis-workspace` — Use for a large multi-part investigation\./);
-    // The false-for-opencode claim from the first draft must never appear here.
-    assert.doesNotMatch(
-      block,
-      /removes these from your own listing entirely/i,
-      "must not ship the Claude-Code-only fact into opencode's context — this is the exact false claim the review caught",
-    );
-    assert.doesNotMatch(block, /Only names from the listing/, "the by-name-exception quote is Claude-Code/Droid-specific framing, not needed here");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

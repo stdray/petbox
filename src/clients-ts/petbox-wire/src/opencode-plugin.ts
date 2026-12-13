@@ -99,7 +99,7 @@ import { fetchCanonBlock } from "./canon.ts";
 import { resolveDefinitionForSession } from "./definition-source.ts";
 import { buildProtocol, opencodePetboxTool } from "./protocol.ts";
 import { resolveProject, UnresolvedEnvRefError, type ResolvedProject } from "./registry.ts";
-import { buildAutoSkillsIndex, buildOwnerOnlySkillsBlock } from "./skill-files.ts";
+import { buildAutoSkillsIndex } from "./skill-files.ts";
 import { buildStaleBaseWarning } from "./worktree-base-guard.ts";
 import type { Msg } from "./transcript.ts";
 
@@ -195,13 +195,6 @@ async function buildSystemBlocks(state: LoadState, directory: string): Promise<s
   // agent actually answers from.
   const skillsIndex = buildAutoSkillsIndex(directory);
   if (skillsIndex) blocks.push(skillsIndex);
-  // Owner-only skills (work: user-invocable-skills-invisible-to-model) — same every-request
-  // treatment as the salience index above, and the SAME degrade-to-nothing contract. Unlike
-  // Claude Code / Droid, opencode does not recognize `disable-model-invocation` at all, so
-  // this renders the opencode-specific truth (already in your listing, call natively) rather
-  // than the Claude-Code one (see skill-files.ts's buildOwnerOnlySkillsBlock).
-  const ownerOnlySkills = buildOwnerOnlySkillsBlock(directory, "opencode");
-  if (ownerOnlySkills) blocks.push(ownerOnlySkills);
   return blocks;
 }
 

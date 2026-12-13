@@ -32,7 +32,6 @@ import {
   logBudgetOverage,
   SESSION_BANNER_BUDGET_BYTES,
 } from "./session-budget.ts";
-import { buildOwnerOnlySkillsBlock } from "./skill-files.ts";
 import { buildStaleBaseWarning } from "./worktree-base-guard.ts";
 
 // Wall-clock budget for the one remaining fetch on this path (canon).
@@ -123,21 +122,11 @@ async function main(): Promise<void> {
       harness: "claude-code",
       definition: defResult.definition,
     });
-    // Owner-only skills (work: user-invocable-skills-invisible-to-model) — best-effort, `null`
-    // when the project has none materialized. Woven into the SAME ladder as canon below, not
-    // appended afterward unconditionally: a fixed-size trailing block on top of an
-    // already-budget-fitting protocol+canon blew the harness's 10 000 B hard limit on EVERY
-    // session in the one real project this fix was for ($system: protocol ~5.2KB + canon ~4KB
-    // already used the whole 9 400 B budget before this block's ~1.3KB was even considered) —
-    // exactly the "text claims a fix that never reaches the agent" failure this card exists to
-    // close. assembleSessionBanner's ladder now ranks it between the canon legs (see that
-    // function's own comment for the reasoning) instead.
-    const ownerOnlySkills = buildOwnerOnlySkillsBlock(applyRoot, "claude-code");
-    // Append the curated memory canon and the owner-only-skills block only as far as the ladder
+    // Append the curated memory canon only as far as the ladder
     // (session-budget.ts) can fit them — the mandatory protocol block (gates, self-intro,
     // search-before-rework) must never be put at risk of the harness's own byte-offset
     // truncation by oversized content riding along after it.
-    const banner = assembleSessionBanner(protocol, canon, SESSION_BANNER_BUDGET_BYTES, ownerOnlySkills);
+    const banner = assembleSessionBanner(protocol, canon, SESSION_BANNER_BUDGET_BYTES);
     if (banner.overBudget) {
       // A breakage, not an expected absence (wire-silent-failures-invisible taxonomy) — log
       // loudly rather than silently ship a banner the harness will itself guillotine.

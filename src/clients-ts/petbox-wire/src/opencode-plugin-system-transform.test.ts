@@ -113,12 +113,7 @@ test("opencode system.transform: the skills index reaches EVERY request of a ses
   }
 });
 
-// This module exists because the FIRST fix for the auto-digest index shipped green unit tests
-// and a feature that never reached the model (see the file header). The owner-only block (work:
-// user-invocable-skills-invisible-to-model) is wired through the exact same hook the same way —
-// this is the same class of check, over the same real hook, for the new block, so it cannot
-// repeat that history a second time under a different name.
-test("opencode system.transform: the owner-only-skills block reaches the real request, with opencode's OWN fact (not Claude Code's)", async () => {
+test("opencode system.transform: no owner-only block is injected anymore — a leftover disable-model-invocation line is inert and the skill stays out of the digest by petbox-digest alone", async () => {
   const { home, projectDir, envVar } = setupProject();
   const skillDir = join(projectDir, ".claude", "skills", "petbox-factory-run");
   mkdirSync(skillDir, { recursive: true });
@@ -147,14 +142,14 @@ test("opencode system.transform: the owner-only-skills block reaches the real re
     await systemPromptForOneRequest(hooks, sessionID); // title request — same double-call shape as the index test above
     const chatRequest = await systemPromptForOneRequest(hooks, sessionID);
 
-    assert.ok(chatRequest.includes("`petbox-factory-run`"), "the owner-only block must name the skill in the real chat request");
     assert.ok(
-      chatRequest.includes("does not recognize the key"),
-      "opencode must get its OWN fact (the flag does nothing here), not the Claude-Code one",
+      !chatRequest.includes("petbox-factory-run"),
+      "no owner-only block anymore, and the skill declares no petbox-digest: auto — it must not appear in the request at all",
     );
     assert.ok(
-      !chatRequest.includes("removes these from your own listing entirely"),
-      "opencode must NEVER receive the Claude-Code/Droid 'hidden entirely' claim — false for this harness",
+      !chatRequest.includes("does not recognize the key") &&
+        !chatRequest.includes("hidden from your own listing"),
+      "neither harness's old owner-only wording may reach the request",
     );
   } finally {
     if (prevHome === undefined) delete process.env["HOME"];

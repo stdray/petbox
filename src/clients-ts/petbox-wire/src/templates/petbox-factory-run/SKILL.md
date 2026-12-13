@@ -7,11 +7,9 @@ description: >-
   prepared, mostly independent tasks must all land (a folder of session briefs, a set of
   accepted work cards, "прогони всё это"), especially when the owner will be away and the
   orchestrator must keep going alone. Not for a single task, for exploratory work, or for
-  tasks that mostly touch the same files — see "When not to use this". Never automatic —
-  the caller invokes it on purpose.
+  tasks that mostly touch the same files — see "When not to use this". Owner-triggered: it applies when the owner names it directly or explicitly asks for this process — the model may call it then, but the trigger is that explicit request, never an automatic routine.
 # petbox: managed
 petbox-digest: manual
-disable-model-invocation: true
 ---
 
 # Factory run — many prepared tasks, one unattended pass
