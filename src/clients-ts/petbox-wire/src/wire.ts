@@ -829,7 +829,7 @@ const HELP_SLICES: Readonly<Record<HelpTopic, readonly (readonly [string, string
   update: [["update       Refresh", "apply        Compile"]],
   apply: [
     ["apply        Compile", "status       Print FACT"],
-    ["apply --profile <name>", "doctor --profile <name>"],
+    ["apply --profile <name>\n             Deliver", "doctor --profile <name>"],
   ],
   status: [["status       Print FACT", "doctor       Resolve"]],
   doctor: [
@@ -838,7 +838,7 @@ const HELP_SLICES: Readonly<Record<HelpTopic, readonly (readonly [string, string
   ],
   layers: [["layers       Diagnose", "roles        Print the local"]],
   roles: [["roles        Print the local", "profile use  Set"]],
-  profile: [["profile use  Set", "apply --profile <name>"]],
+  profile: [["profile use  Set", "apply --profile <name>\n             Deliver"]],
   catalog: [["catalog pull <source>", "model set    Bind"]],
   model: [["model set    Bind"]],
 };
