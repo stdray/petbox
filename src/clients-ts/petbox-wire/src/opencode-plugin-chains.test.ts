@@ -3,8 +3,11 @@
 // Run: node --test src/opencode-plugin-chains.test.ts (via the package test script).
 
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { registerOpencodeChainHooks, type ChainHookContext } from "./opencode-plugin.ts";
+import { petboxPluginV2Setup, registerOpencodeChainHooks, type ChainHookContext } from "./opencode-plugin.ts";
 import type { ChainRuntimeFile } from "./chains.ts";
 
 type Recorded = {
@@ -163,6 +166,82 @@ test("prompt hook: missing session.get or unknown agent never throws and never s
   await registerOpencodeChainHooks(ctx, RUNTIME);
   await rec.hooks.get("prompt")!({ sessionID: "s" });
   assert.equal(rec.switches.length, 0);
+});
+
+test("v2 setup gate: unregistered project gets NO prompt/retry chain hooks even with a non-empty wire-chains.json", async () => {
+  const home = mkdtempSync(join(tmpdir(), "petbox-chains-gate-home-"));
+  const projectDir = mkdtempSync(join(tmpdir(), "petbox-chains-gate-proj-")); // no projects.json entry: unregistered
+  const prevHome = process.env["HOME"];
+  const prevUserProfile = process.env["USERPROFILE"];
+  process.env["HOME"] = home;
+  process.env["USERPROFILE"] = home;
+  try {
+    mkdirSync(join(home, ".petbox"), { recursive: true });
+    writeFileSync(
+      join(home, ".petbox", "wire-chains.json"),
+      JSON.stringify({
+        version: 1,
+        agents: { worker: { chainId: "fast", candidates: [{ providerID: "p", id: "m1" }, { providerID: "p", id: "m2" }] } },
+      }),
+      "utf8",
+    );
+    const hookNames: string[] = [];
+    const ctx: any = {
+      location: { directory: projectDir },
+      session: {
+        hook: async (name: string) => {
+          hookNames.push(name);
+          return { dispose: async () => {} };
+        },
+        context: async () => [],
+        get: async () => ({ agent: "worker", model: { providerID: "p", id: "m2" } }),
+        switchModel: async () => {
+          throw new Error("switchModel must never be reached in an unregistered project");
+        },
+      },
+      model: { list: async () => [] },
+      event: { subscribe: async function* () {} },
+    };
+    await petboxPluginV2Setup(ctx);
+    assert.ok(hookNames.includes("context"), "plugin loads and registers its normal context hook");
+    assert.ok(!hookNames.includes("prompt"), "no prompt chain hook in an unregistered project");
+    assert.ok(!hookNames.includes("retry"), "no retry chain hook in an unregistered project");
+  } finally {
+    if (prevHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = prevHome;
+    if (prevUserProfile === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = prevUserProfile;
+    rmSync(home, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test("prompt hook debug: PETBOX_CHAIN_DEBUG logs the reset switch", async () => {
+  const { ctx, rec } = mockCtx({
+    sessionAgent: "petbox-worker",
+    sessionModel: { providerID: "other", id: "m2", variant: "high" },
+    modelList: ALL_MODELS,
+  });
+  const lines: string[] = [];
+  const origError = console.error;
+  const prevDebug = process.env["PETBOX_CHAIN_DEBUG"];
+  process.env["PETBOX_CHAIN_DEBUG"] = "1";
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    await rec.hooks.get("prompt")!({ sessionID: "ses_debug" });
+  } finally {
+    console.error = origError;
+    if (prevDebug === undefined) delete process.env["PETBOX_CHAIN_DEBUG"];
+    else process.env["PETBOX_CHAIN_DEBUG"] = prevDebug;
+  }
+  assert.equal(rec.switches.length, 1);
+  assert.ok(
+    lines.some((l) => l.includes("[petbox-chains] prompt reset") && l.includes("ses_debug") && l.includes("opencode-go/m1")),
+    `expected a prompt-reset debug line, got: ${lines.join(" | ")}`,
+  );
 });
 
 test("triggers gate: a retry-only chain does not reset on prompt", async () => {

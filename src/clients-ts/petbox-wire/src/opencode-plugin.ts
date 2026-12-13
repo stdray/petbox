@@ -432,6 +432,12 @@ export async function registerOpencodeChainHooks(
         current.id === candidate.id &&
         (current.variant ?? undefined) === (candidate.variant ?? undefined);
       if (!same) {
+        if (process.env["PETBOX_CHAIN_DEBUG"]) {
+          console.error(
+            `[petbox-chains] prompt reset session=${event.sessionID} agent=${String(session?.agent ?? session?.agentID)} ` +
+              `to ${candidate.providerID}/${candidate.id}${candidate.variant !== undefined ? ` variant=${candidate.variant}` : ""}`,
+          );
+        }
         await ctx.session.switchModel({ sessionID: event.sessionID, model: chainRefOf(candidate) });
       }
     } catch {
@@ -547,14 +553,20 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
 
   // Chain runtime (phase 7): registered ONLY when apply wrote a non-empty
   // ~/.petbox/wire-chains.json — a machine without chain bindings sees zero new hooks.
+  // Gated on a REGISTERED project (state.resolved, same gate as every other hook here):
+  // the runtime file is machine-global, so without the gate a foreign session in an
+  // unwired directory whose agent happens to be named e.g. `worker` would still get
+  // switchModel calls from a project that never opted into PetBox chains.
   // Load/registration failures are swallowed (best-effort, never break plugin load).
   try {
     const chainPath = chainRuntimePath(homedir());
     const chainRuntime = tryLoadChainRuntime(chainPath);
     if (process.env["PETBOX_CHAIN_DEBUG"]) {
-      console.error(`[petbox-chains] setup chainPath=${chainPath} runtime=${chainRuntime ? Object.keys(chainRuntime.agents).join(",") || "(empty)" : "null"}`);
+      console.error(
+        `[petbox-chains] setup chainPath=${chainPath} registered=${state.resolved !== null} runtime=${chainRuntime ? Object.keys(chainRuntime.agents).join(",") || "(empty)" : "null"}`,
+      );
     }
-    if (chainRuntime && Object.keys(chainRuntime.agents).length > 0) {
+    if (state.resolved && chainRuntime && Object.keys(chainRuntime.agents).length > 0) {
       await registerOpencodeChainHooks(ctx as unknown as ChainHookContext, chainRuntime);
       if (process.env["PETBOX_CHAIN_DEBUG"]) console.error("[petbox-chains] hooks registered");
     }

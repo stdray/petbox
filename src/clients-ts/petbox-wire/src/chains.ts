@@ -447,12 +447,22 @@ export function formatChainBindingReport(report: ChainBindingReport): string[] {
     );
   } else {
     const first = report.resolution.resolved[0]!;
-    lines.push(
-      `${head} (${report.chainSource ?? "chain atom"}): renders first candidate '${first.model}'` +
-        (report.resolution.resolved.length > 1
-          ? `; ${report.resolution.resolved.length - 1} fallback candidate(s) after it`
-          : "; single resolved candidate, no fallback"),
-    );
+    if (report.harness === "claude-code") {
+      // Honesty (phase-7 review P2): claude-code has NO chain runtime in this kit — the
+      // fallback candidates exist as data only. The opencode wording below must never be
+      // reused here, or the report promises a fallback nothing executes.
+      lines.push(
+        `${head} (${report.chainSource ?? "chain atom"}): renders first candidate '${first.model}' only; ` +
+          `NO runtime fallback on claude-code (chains are opencode-only runtime)`,
+      );
+    } else {
+      lines.push(
+        `${head} (${report.chainSource ?? "chain atom"}): renders first candidate '${first.model}'` +
+          (report.resolution.resolved.length > 1
+            ? `; ${report.resolution.resolved.length - 1} fallback candidate(s) after it`
+            : "; single resolved candidate, no fallback"),
+      );
+    }
   }
   for (const s of report.resolution.skipped) {
     lines.push(`  chain:${report.chainId} candidate '${s.alias}' skipped — ${s.reason}`);

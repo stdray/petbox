@@ -193,6 +193,32 @@ test("resolveChainBindings: resolved, partial, missing-chain and fully-unresolve
   }
 });
 
+test("formatChainBindingReport: claude-code wording promises NO runtime fallback; opencode keeps the fallback count", () => {
+  const dir = catalogDir([FAST_CHAIN]);
+  try {
+    const layers: AtomLayer[] = [{ source: "public", atoms: loadCatalogAtoms(dir, "public") }];
+    const cc = resolveChainBindings(rolesWith({ "claude-code": { worker: "chain:fast" } }), "claude-code", layers, {
+      "go-flash": { "claude-code": "haiku" },
+      "go-pro": { "claude-code": "opus" },
+    });
+    const ccLine = formatChainBindingReport(cc.reports[0]!).join("\n");
+    assert.match(
+      ccLine,
+      /renders first candidate 'haiku' only; NO runtime fallback on claude-code \(chains are opencode-only runtime\)/,
+    );
+    assert.doesNotMatch(ccLine, /fallback candidate\(s\) after it/);
+
+    const oc = resolveChainBindings(rolesWith({ opencode: { worker: "chain:fast" } }), "opencode", layers, {
+      "go-flash": { opencode: "opencode-go/flash" },
+      "go-pro": { opencode: "opencode-go/pro" },
+    });
+    const ocLine = formatChainBindingReport(oc.reports[0]!).join("\n");
+    assert.match(ocLine, /renders first candidate 'opencode-go\/flash'; 1 fallback candidate\(s\) after it/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("decideRoute: pi parity cases (user/continuation/direct/retry, clamping, bare-id match)", () => {
   const chain = [
     { model: "opencode-go/m1", thinkingLevel: "low" },

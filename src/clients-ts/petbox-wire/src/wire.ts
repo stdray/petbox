@@ -4673,11 +4673,17 @@ function writeChainRuntimeFile(
     return;
   }
   if (dryRun) {
-    log(`${label}: chain runtime — would write ${path} for agent(s): ${Object.keys(agents).join(", ")}`);
+    log(
+      `${label}: chain runtime — would write ${path} for agent(s): ${Object.keys(agents).join(", ")} ` +
+        `(consumed only by the opencode V2 plugin; no chain runtime on opencode V1 or claude-code)`,
+    );
     return;
   }
   writeFileSync(path, `${JSON.stringify({ version: 1, agents }, null, 2)}\n`, "utf8");
-  log(`${label}: chain runtime — wrote ${path} for agent(s): ${Object.keys(agents).join(", ")}`);
+  log(
+    `${label}: chain runtime — wrote ${path} for agent(s): ${Object.keys(agents).join(", ")} ` +
+      `(consumed only by the opencode V2 plugin; no chain runtime on opencode V1 or claude-code)`,
+  );
 }
 
 async function refreshDerivedArtifactsAfterRolesWrite(label: string): Promise<void> {
