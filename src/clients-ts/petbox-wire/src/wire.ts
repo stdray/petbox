@@ -371,17 +371,15 @@ type Args = {
  */
 function parseHarnessList(value: string | undefined, flagLabel: string): HarnessId[] {
   if (value === undefined || value.trim() === "") {
-    console.error(`${flagLabel}: --harness requires a harness list (valid harnesses: ${HARNESS_IDS.join(", ")})`);
-    usage(WIRE_EXIT.usage);
+    usageError(`${flagLabel}: --harness requires a harness list (valid harnesses: ${HARNESS_IDS.join(", ")})`);
   }
   const tokens = value.split(",").map((t) => t.trim()).filter(Boolean);
   const unknown = tokens.filter((t) => !isKnownHarness(t));
   if (tokens.length === 0 || unknown.length > 0) {
-    console.error(
+    usageError(
       `${flagLabel}: unknown harness(es): ${unknown.map((t) => `'${t}'`).join(", ") || "(empty list)"} ` +
         `(valid harnesses: ${HARNESS_IDS.join(", ")})`,
     );
-    usage(WIRE_EXIT.usage);
   }
   return tokens as HarnessId[];
 }
@@ -390,8 +388,7 @@ function parseHarnessList(value: string | undefined, flagLabel: string): Harness
 function parseSkillsScope(value: string | undefined, flagLabel: string): SkillsScope {
   const v = (value ?? "").trim();
   if (!isSkillsScope(v)) {
-    console.error(`${flagLabel}: --skills-scope must be one of ${SKILLS_SCOPES.join(", ")} (got '${v || "(missing)"}')`);
-    usage(WIRE_EXIT.usage);
+    usageError(`${flagLabel}: --skills-scope must be one of ${SKILLS_SCOPES.join(", ")} (got '${v || "(missing)"}')`);
   }
   return v;
 }
@@ -411,7 +408,7 @@ function logPiTargetWarnings(label: string): void {
  * banner/canon; skills.mjs deltas wire does not apply; model/thinking belong to the Roles
  * panel merge; router/* models are pi-local and chain runtime is opencode-only. Without
  * `--force`/`-f` (the confirmation that config is present) the run is REFUSED here — exit 2
- * via usage(), the existing refusal path — and the requirements are listed from the one
+ * via usageError(), the short refusal path — and the requirements are listed from the one
  * shared PI_TARGET_WARNINGS wording. MCP-only pi registration delivers no roles/skills and
  * is NOT gated (`apply --only mcp --harness pi`); callers invoke this before any
  * write/network step, after the component selection is final.
@@ -423,13 +420,12 @@ const NEXT_PROFILE_ADOPTION_HINT =
   "next: in your harness say «давай настроим профиль» (skill: petbox-profile-adoption) — it inventories what exists and proposes chains/skills/overlay";
 
 function refusePiDeliveryWithoutForce(label: string): never {
-  console.error(
+  usageError(
     `${label}: pi delivery REFUSED — pi was named in --harness, but pi works only with the author's correct config:\n` +
       PI_TARGET_WARNINGS.map((w) => `  - ${w}`).join("\n") +
-      `\nRe-run with --force/-f to confirm that config is present. (MCP-only pi registration is not gated: ` +
-      `\`petbox-wire apply --only mcp --harness pi\`.) Nothing was written by this command.`,
+      `\n${label}: re-run with --force/-f to confirm that config is present (MCP-only pi registration is not gated: ` +
+      `\`petbox-wire apply --only mcp --harness pi\`). Nothing was written`,
   );
-  usage(WIRE_EXIT.usage);
 }
 
 /**
@@ -498,8 +494,14 @@ const DEFAULT_TELEMETRY_LOG = "cc-telemetry";
 
 // Print the usage banner and exit. `--help`/`-h` → stdout + exit 0; argument errors →
 // stderr + exit WIRE_EXIT.usage (2). Same text either way.
-function usage(exitCode: number = WIRE_EXIT.usage): never {
+function usage(exitCode: number = WIRE_EXIT.usage, shortMessage?: string): never {
+  // Short form (UX fix): an EXPECTED user refusal prints ONE error line — its message plus
+  // the full-help pointer — instead of the three-page banner the operator had to scroll
+  // past to find the actual error. The full text below remains for explicit --help only.
   const text =
+    shortMessage !== undefined
+      ? `error: ${shortMessage} — full help: petbox-wire --help`
+      : 
     "usage: npx petbox-wire <dir> <projectKey> [--env VAR] [--key KEY] [--workspace WS] [--cleanup-legacy]\n" +
     "                       [--telemetry] [--telemetry-log <name>] [--harness <list>] [--profile <name>] [--force]\n" +
     "                       [--skills-scope user|project|both]\n" +
@@ -784,6 +786,16 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
   process.exit(exitCode);
 }
 
+/**
+ * The short expected-user-error exit (exit 2): one `error: … — full help: petbox-wire
+ * --help` line on stderr, LAST line of output, instead of console.error + full usage().
+ * Use for every anticipated refusal (missing/invalid flags, pi-without-force, missing
+ * --agent); unexpected/programmatic failures never route here.
+ */
+function usageError(message: string): never {
+  usage(WIRE_EXIT.usage, message);
+}
+
 function parseArgs(argv: string[]): Args {
   const positionals: string[] = [];
   let env: string | undefined;
@@ -813,28 +825,25 @@ function parseArgs(argv: string[]): Args {
     else if (a.startsWith("--harness=")) harnessList = [...(harnessList ?? []), ...parseHarnessList(a.slice("--harness=".length), "wire")];
     else if (a === "--profile") {
       const v = argv[++i];
-      if (!v || !v.trim()) { console.error("wire: --profile requires an atom profile name (see: petbox-wire profile list)"); usage(WIRE_EXIT.usage); }
+      if (!v || !v.trim()) { usageError("wire: --profile requires an atom profile name (see: petbox-wire profile list)"); }
       profileName = v.trim();
     } else if (a.startsWith("--profile=")) {
       const v = a.slice("--profile=".length).trim();
-      if (!v) { console.error("wire: --profile requires an atom profile name (see: petbox-wire profile list)"); usage(WIRE_EXIT.usage); }
+      if (!v) { usageError("wire: --profile requires an atom profile name (see: petbox-wire profile list)"); }
       profileName = v;
     } else if (a === "--skills-scope") skillsScopeFlag = parseSkillsScope(argv[++i], "wire");
     else if (a.startsWith("--skills-scope=")) skillsScopeFlag = parseSkillsScope(a.slice("--skills-scope=".length), "wire");
     else if (a.startsWith("--")) {
-      console.error(`unknown flag: ${a}`);
-      usage();
+      usageError(`unknown flag: ${a}`);
     } else positionals.push(a);
   }
   if (!telemetryLog || !telemetryLog.trim()) {
-    console.error("--telemetry-log requires a non-empty log name");
-    usage();
+    usageError("--telemetry-log requires a non-empty log name");
   }
   const dir = positionals[0];
   const projectKey = positionals[1];
   if (dir === undefined || projectKey === undefined) {
-    console.error("usage: <dir> and <projectKey> are both required");
-    usage();
+    usageError("usage: <dir> and <projectKey> are both required");
   }
   // --harness is REQUIRED on wire (card wire-harness-required-pi-force; owner addition:
   // command symmetry — the same requirement binds apply/profile apply): without it →
@@ -843,13 +852,11 @@ function parseArgs(argv: string[]): Args {
   // harness choice); combine --profile <name> --harness <list> instead. An unknown harness
   // already exited 2 in parseHarnessList above, on the same terms.
   if (harnessList === undefined) {
-    console.error(
-      `wire: --harness is required (valid harnesses: ${HARNESS_IDS.join(", ")}) — name the harness(es) ` +
-        `this run delivers to; add --profile <name> alongside it for an atom profile (the profile alone ` +
-        `does not choose a harness). The petbox-profile-adoption skill walks this choice. Nothing was written.\n` +
-        NEXT_PROFILE_ADOPTION_HINT,
+    console.error(NEXT_PROFILE_ADOPTION_HINT);
+    usageError(
+      `wire: --harness is required (valid harnesses: ${HARNESS_IDS.join(", ")}) — pass --harness <list> ` +
+        `and optionally --profile <name> alongside it (the profile alone does not choose a harness). Nothing was written`,
     );
-    usage(WIRE_EXIT.usage);
   }
   // Pi gate: a wire run always delivers roles+skills (step 7 + step 11), so pi named in
   // --harness IS pi delivery — refuse before anything else unless --force confirms the
@@ -938,15 +945,13 @@ async function runDoctor(argv: string[]): Promise<void> {
     else if (a === "--profile") {
       const v = argv[++i];
       if (!v || v.trim() === "") {
-        console.error("doctor: --profile requires an atom profile name (see: petbox-wire profile list)");
-        usage(WIRE_EXIT.usage);
+        usageError("doctor: --profile requires an atom profile name (see: petbox-wire profile list)");
       }
       doctorProfileName = v.trim();
     } else if (a.startsWith("--profile=")) {
       const v = a.slice("--profile=".length).trim();
       if (!v) {
-        console.error("doctor: --profile requires an atom profile name (see: petbox-wire profile list)");
-        usage(WIRE_EXIT.usage);
+        usageError("doctor: --profile requires an atom profile name (see: petbox-wire profile list)");
       }
       doctorProfileName = v;
     } else if (a === "--skills-scope") {
@@ -954,11 +959,9 @@ async function runDoctor(argv: string[]): Promise<void> {
     } else if (a.startsWith("--skills-scope=")) {
       doctorSkillsScopeFlag = parseSkillsScope(a.slice("--skills-scope=".length), "doctor");
     } else if (a === "--harness") {
-      console.error("doctor: --harness is not a doctor flag (doctor gates every known harness; use apply --harness to filter delivery)");
-      usage(WIRE_EXIT.usage);
+      usageError("doctor: --harness is not a doctor flag (doctor gates every known harness; use apply --harness to filter delivery)");
     } else {
-      console.error(`doctor: unexpected argument: ${a}`);
-      usage(WIRE_EXIT.usage);
+      usageError(`doctor: unexpected argument: ${a}`);
     }
   }
 
@@ -2435,7 +2438,7 @@ function runApplyProtocolComponent(selected: ReadonlySet<DeliveryComponentId>, d
 }
 
 // `apply` subcommand — parses CLI args, runs performApply, exits with its code (2 on bad args,
-// via usage()). Exit codes: 0 full success; 1 hard failure; 2 usage/args; 3 truthfulness;
+// via usageError()). Exit codes: 0 full success; 1 hard failure; 2 usage/args; 3 truthfulness;
 // 4 incomplete (a step was skipped for a reason the user did not ask for).
 async function runApply(argv: string[]): Promise<void> {
   let offline = false;
@@ -2451,13 +2454,11 @@ async function runApply(argv: string[]): Promise<void> {
   let forceFlag = false;
   const readComponentFlag = (flag: string, value: string | undefined): DeliveryComponentId[] => {
     if (value === undefined || value.trim() === "") {
-      console.error(`apply: ${flag} requires a component list (one of ${DELIVERY_COMPONENT_IDS.join(", ")})`);
-      usage(WIRE_EXIT.usage);
+      usageError(`apply: ${flag} requires a component list (one of ${DELIVERY_COMPONENT_IDS.join(", ")})`);
     }
     const parsed = parseComponentList(value);
     if (!parsed.ok) {
-      console.error(`apply: ${parsed.message}`);
-      usage(WIRE_EXIT.usage);
+      usageError(`apply: ${parsed.message}`);
     }
     return [...parsed.ids];
   };
@@ -2472,15 +2473,13 @@ async function runApply(argv: string[]): Promise<void> {
     else if (a.startsWith("--roles=")) {
       const v = a.slice("--roles=".length).trim();
       if (!isRoleScope(v)) {
-        console.error(`apply: --roles must be one of ${ROLE_SCOPES.join("|")} (got '${v}')`);
-        usage(WIRE_EXIT.usage);
+        usageError(`apply: --roles must be one of ${ROLE_SCOPES.join("|")} (got '${v}')`);
       }
       roleScopeFlag = v;
     } else if (a === "--roles") {
       const v = argv[++i];
       if (!v || !isRoleScope(v.trim())) {
-        console.error(`apply: --roles requires one of ${ROLE_SCOPES.join("|")}`);
-        usage(WIRE_EXIT.usage);
+        usageError(`apply: --roles requires one of ${ROLE_SCOPES.join("|")}`);
       }
       roleScopeFlag = v.trim() as RoleScope;
     } else if (a === "--only") {
@@ -2494,15 +2493,13 @@ async function runApply(argv: string[]): Promise<void> {
     } else if (a === "--profile") {
       const v = argv[++i];
       if (!v || v.trim() === "") {
-        console.error("apply: --profile requires an atom profile name (see: petbox-wire profile list)");
-        usage(WIRE_EXIT.usage);
+        usageError("apply: --profile requires an atom profile name (see: petbox-wire profile list)");
       }
       profileName = v.trim();
     } else if (a.startsWith("--profile=")) {
       const v = a.slice("--profile=".length).trim();
       if (!v) {
-        console.error("apply: --profile requires an atom profile name (see: petbox-wire profile list)");
-        usage(WIRE_EXIT.usage);
+        usageError("apply: --profile requires an atom profile name (see: petbox-wire profile list)");
       }
       profileName = v;
     } else if (a === "--harness") {
@@ -2519,23 +2516,19 @@ async function runApply(argv: string[]): Promise<void> {
       // the operator would name one path and adopt another. Refuse instead of guessing.
       const v = argv[++i];
       if (!v || v.startsWith("--")) {
-        console.error("apply: --adopt requires an absolute path (repeat the flag for more than one)");
-        usage(WIRE_EXIT.usage);
+        usageError("apply: --adopt requires an absolute path (repeat the flag for more than one)");
       }
       if (!isAbsolute(v)) {
-        console.error(
+        usageError(
           `apply: --adopt needs an ABSOLUTE path; got '${v}'. A relative path would resolve against ` +
-            `this process's cwd, which under --all is not the directory the file lives in.`,
+            `this process's cwd, which under --all is not the directory the file lives in`,
         );
-        usage(WIRE_EXIT.usage);
       }
       adoptPaths.push(v);
     } else if (a.startsWith("--")) {
-      console.error(`apply: unexpected argument: ${a}`);
-      usage(WIRE_EXIT.usage);
+      usageError(`apply: unexpected argument: ${a}`);
     } else {
-      console.error(`apply: unexpected argument: ${a}`);
-      usage(WIRE_EXIT.usage);
+      usageError(`apply: unexpected argument: ${a}`);
     }
   }
   // --harness is REQUIRED on apply (card wire-harness-required-pi-force; owner addition:
@@ -2544,21 +2537,18 @@ async function runApply(argv: string[]): Promise<void> {
   // keys sync, seeding or write. --profile does NOT satisfy it — a profile is not a harness
   // choice; pass both. An unknown harness already exited 2 in parseHarnessList above.
   if (harnessList === undefined) {
-    console.error(
-      `apply: --harness is required (valid harnesses: ${HARNESS_IDS.join(", ")}) — name the harness(es) ` +
-        `this run delivers to (e.g. --harness claude-code,opencode); add --profile <name> alongside it ` +
-        `for an atom profile (the profile alone does not choose a harness). Nothing was written.\n` +
-        NEXT_PROFILE_ADOPTION_HINT,
+    console.error(NEXT_PROFILE_ADOPTION_HINT);
+    usageError(
+      `apply: --harness is required (valid harnesses: ${HARNESS_IDS.join(", ")}) — pass --harness <list> ` +
+        `(e.g. --harness claude-code,opencode) and optionally --profile <name> alongside it (the profile alone does not choose a harness). Nothing was written`,
     );
-    usage(WIRE_EXIT.usage);
   }
   // Component selection (delivery-components.ts): no flags = the apply defaults, i.e.
   // today's apply byte-for-byte. Unknown components already refused in readComponentFlag;
   // an empty result (--only roles --except roles) refuses here, naming the valid set.
   const selection = resolveComponentSelection({ only: onlyComponents, except: exceptComponents });
   if (!selection.ok) {
-    console.error(`apply: ${selection.message}`);
-    usage(WIRE_EXIT.usage);
+    usageError(`apply: ${selection.message}`);
   }
   let selectedComponents: ReadonlySet<DeliveryComponentId> = new Set(selection.selected);
   const harnessFilter: readonly HarnessId[] | undefined =
@@ -2586,17 +2576,15 @@ async function runApply(argv: string[]): Promise<void> {
         publicDir: atomLayerDirs(homedir()).publicDir,
       });
     } catch (e) {
-      console.error(`apply: ${e instanceof Error ? e.message : String(e)}`);
-      usage(WIRE_EXIT.usage);
+      usageError(`apply: ${e instanceof Error ? e.message : String(e)}`);
     }
     const gate = applyProfileComponentGate(atomProfile, selectedComponents);
     for (const note of gate.notes) log(`apply: ${note}`);
     if (gate.selected.size === 0) {
-      console.error(
+      usageError(
         `apply: atom profile "${atomProfile.name}" gates every selected component out ` +
-          `(delivery/protocol/mcp selection leaves nothing) — nothing would be delivered; refusing.`,
+          `(delivery/protocol/mcp selection leaves nothing) — nothing would be delivered; refusing`,
       );
-      usage(WIRE_EXIT.usage);
     }
     selectedComponents = gate.selected;
     log(
@@ -3301,8 +3289,7 @@ async function runRoles(argv: string[]): Promise<void> {
       const a = argv[i];
       if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
       if (a === "--help" || a === "-h") usage(0);
-      console.error(`roles --list-models: unexpected argument: ${a}`);
-      usage();
+      usageError(`roles --list-models: unexpected argument: ${a}`);
     }
     await runRolesListModels();
     return;
@@ -3312,8 +3299,7 @@ async function runRoles(argv: string[]): Promise<void> {
       const a = argv[i];
       if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
       if (a === "--help" || a === "-h") usage(0);
-      console.error(`roles --check-models: unexpected argument: ${a}`);
-      usage();
+      usageError(`roles --check-models: unexpected argument: ${a}`);
     }
     await runRolesCheckModels();
     return;
@@ -3323,8 +3309,7 @@ async function runRoles(argv: string[]): Promise<void> {
       const a = argv[i];
       if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
       if (a === "--help" || a === "-h") usage(0);
-      console.error(`roles export: unexpected argument: ${a}`);
-      usage();
+      usageError(`roles export: unexpected argument: ${a}`);
     }
     const data = loadRoles();
     // stdout only — bootstrap for a new machine (document in usage).
@@ -3332,8 +3317,7 @@ async function runRoles(argv: string[]): Promise<void> {
     return;
   }
   if (sub !== undefined) {
-    console.error(`roles: unexpected argument: ${sub}`);
-    usage();
+    usageError(`roles: unexpected argument: ${sub}`);
   }
   const data = loadRoles();
   if (isEmptyRoles(data) && !data.profiles[data.activeProfile]) {
@@ -3402,14 +3386,13 @@ async function runRolesListModels(): Promise<void> {
 }
 
 // `catalog pull <source> [--overlay]` (phase 5, catalog-pull.ts): clone/update a git atom
-// catalog into the resolver's cache. Argument-shape errors exit 2 via usage(); a refused pull
+// catalog into the resolver's cache. Argument-shape errors exit 2 via usageError(); a refused pull
 // (dirty cache, broken catalog, clone failure) is operational — exit 1, cache not activated.
 async function runCatalog(argv: string[]): Promise<void> {
   const sub = argv[1];
   if (sub === "--help" || sub === "-h") usage(0);
   if (sub !== "pull") {
-    console.error(`catalog: expected "pull <source> [--overlay]"${sub ? `, got "${sub}"` : ""}`);
-    usage();
+    usageError(`catalog: expected "pull <source> [--overlay]"${sub ? `, got "${sub}"` : ""}`);
   }
   let source: string | undefined;
   let overlay = false;
@@ -3419,17 +3402,14 @@ async function runCatalog(argv: string[]): Promise<void> {
     if (a === "--help" || a === "-h") usage(0);
     else if (a === "--overlay") overlay = true;
     else if (a.startsWith("-")) {
-      console.error(`catalog pull: unexpected argument: ${a}`);
-      usage();
+      usageError(`catalog pull: unexpected argument: ${a}`);
     } else if (source === undefined) source = a;
     else {
-      console.error(`catalog pull: unexpected argument: ${a}`);
-      usage();
+      usageError(`catalog pull: unexpected argument: ${a}`);
     }
   }
   if (source === undefined || source.trim() === "") {
-    console.error("catalog pull: requires a <source> (git URL or local path)");
-    usage();
+    usageError("catalog pull: requires a <source> (git URL or local path)");
   }
   try {
     const result = pullCatalog({ source, overlay, homeDir: homedir() });
@@ -3447,7 +3427,7 @@ async function runCatalog(argv: string[]): Promise<void> {
 // Atom-profile verbs (phase 4): list / show / save / export / apply. `use` below keeps its
 // shipped roles.json meaning (set activeProfile) — atom-profile ACTIVATION is `profile
 // apply <name>` ≡ `apply --profile <name>`; see atom-profile.ts's header for the fork.
-// Argument-shape errors exit 2 via usage(); a named profile/catalog that is missing or
+// Argument-shape errors exit 2 via usageError(); a named profile/catalog that is missing or
 // broken is an operational failure (exit 1 via exitWith) — the operator asked for a real
 // thing and the machine answered badly, which is not a usage slip.
 async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void> {
@@ -3457,8 +3437,7 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
       const a = argv[i];
       if (a === undefined) continue;
       if (a === "--help" || a === "-h") usage(0);
-      console.error(`profile ${sub}: unexpected argument: ${a}`);
-      usage();
+      usageError(`profile ${sub}: unexpected argument: ${a}`);
     }
     return true;
   };
@@ -3486,8 +3465,7 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
   }
   const name = argv[2];
   if (!name || name.startsWith("-")) {
-    console.error(`profile ${sub}: requires a non-empty <name>`);
-    usage();
+    usageError(`profile ${sub}: requires a non-empty <name>`);
   }
   if (sub === "apply") {
     await runApply(["apply", "--profile", name, ...argv.slice(3)]);
@@ -3541,8 +3519,7 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
     const sourceName = argv[2];
     const newName = argv[3];
     if (!sourceName || sourceName.startsWith("-") || !newName || newName.startsWith("-")) {
-      console.error("profile derive: requires <source> <new-name> --harness <harness>");
-      usage();
+      usageError("profile derive: requires <source> <new-name> --harness <harness>");
     }
     let deriveHarness: string | undefined;
     let extendChains = false;
@@ -3554,21 +3531,18 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
       else if (a.startsWith("--harness=")) deriveHarness = a.slice("--harness=".length);
       else if (a === "--extend-chains") extendChains = true;
       else {
-        console.error(`profile derive: unexpected argument: ${a}`);
-        usage();
+        usageError(`profile derive: unexpected argument: ${a}`);
       }
     }
     if (!deriveHarness || !(HARNESS_IDS as readonly string[]).includes(deriveHarness)) {
-      console.error(
+      usageError(
         `profile derive: --harness is required and must be one of ${HARNESS_IDS.join(", ")} (got '${deriveHarness ?? ""}')`,
       );
-      usage(WIRE_EXIT.usage);
     }
     try {
       assertAtomProfileName(newName!, join(atomProfilesDir(homedir()), `${newName}.json`));
     } catch (e) {
-      console.error(`profile derive: ${e instanceof Error ? e.message : String(e)}`);
-      usage(WIRE_EXIT.usage);
+      usageError(`profile derive: ${e instanceof Error ? e.message : String(e)}`);
     }
     try {
       assertDeriveDestinationFree(newName!, homedir());
@@ -3663,13 +3637,11 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
   let noBindings = false;
   const parseIdList = (flag: string, value: string | undefined): string[] => {
     if (value === undefined || value.trim() === "") {
-      console.error(`profile save: ${flag} requires a comma-separated list`);
-      usage(WIRE_EXIT.usage);
+      usageError(`profile save: ${flag} requires a comma-separated list`);
     }
     const ids = value.split(",").map((s) => s.trim()).filter(Boolean);
     if (ids.length === 0) {
-      console.error(`profile save: ${flag} requires a comma-separated list`);
-      usage(WIRE_EXIT.usage);
+      usageError(`profile save: ${flag} requires a comma-separated list`);
     }
     return ids;
   };
@@ -3684,8 +3656,7 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
     else if (a === "--protocol") {
       const v = argv[++i]?.trim();
       if (!v || !(PROTOCOL_MODES as readonly string[]).includes(v)) {
-        console.error(`profile save: --protocol must be one of ${PROTOCOL_MODES.join("|")} (got '${argv[i] ?? ""}')`);
-        usage(WIRE_EXIT.usage);
+        usageError(`profile save: --protocol must be one of ${PROTOCOL_MODES.join("|")} (got '${argv[i] ?? ""}')`);
       }
       protocolMode = v as ProtocolMode;
     } else if (a === "--skills-scope") {
@@ -3694,18 +3665,15 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
       saveSkillsScope = parseSkillsScope(a.slice("--skills-scope=".length), "profile save");
     } else if (a === "--no-bindings") noBindings = true;
     else if (a.startsWith("--")) {
-      console.error(`profile save: unexpected argument: ${a}`);
-      usage(WIRE_EXIT.usage);
+      usageError(`profile save: unexpected argument: ${a}`);
     } else {
-      console.error(`profile save: unexpected argument: ${a}`);
-      usage(WIRE_EXIT.usage);
+      usageError(`profile save: unexpected argument: ${a}`);
     }
   }
   try {
     assertAtomProfileName(name, join(atomProfilesDir(homedir()), `${name}.json`));
   } catch (e) {
-    console.error(`profile save: ${e instanceof Error ? e.message : String(e)}`);
-    usage(WIRE_EXIT.usage);
+    usageError(`profile save: ${e instanceof Error ? e.message : String(e)}`);
   }
   const definition = definitionOrExit();
   if (!definition) return;
@@ -3714,15 +3682,13 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
   if (rolesSubset !== undefined) {
     const unknown = rolesSubset.filter((id) => !kitRoleIds.includes(id));
     if (unknown.length > 0) {
-      console.error(`profile save: unknown role id(s): ${unknown.join(", ")} (kit roles: ${kitRoleIds.join(", ")})`);
-      usage(WIRE_EXIT.usage);
+      usageError(`profile save: unknown role id(s): ${unknown.join(", ")} (kit roles: ${kitRoleIds.join(", ")})`);
     }
   }
   if (skillsSubset !== undefined) {
     const unknown = skillsSubset.filter((id) => !kitSkillIds.includes(id));
     if (unknown.length > 0) {
-      console.error(`profile save: unknown skill id(s): ${unknown.join(", ")} (kit skills: ${kitSkillIds.join(", ")})`);
-      usage(WIRE_EXIT.usage);
+      usageError(`profile save: unknown skill id(s): ${unknown.join(", ")} (kit skills: ${kitSkillIds.join(", ")})`);
     }
   }
   const profile = defaultAtomProfile(name, {
@@ -3759,15 +3725,13 @@ async function runProfile(argv: string[]): Promise<void> {
     return;
   }
   if (sub !== "use") {
-    console.error(
+    usageError(
       `profile: expected "use <name>" (roles.json model-binding profile) or list|show|save|export|apply <name> (atom profiles) or derive <source> <new-name> --harness <harness> [--extend-chains]${sub ? `, got "${sub}"` : ""}`,
     );
-    usage();
   }
   const name = argv[2];
   if (!name || name.startsWith("-")) {
-    console.error("profile use: requires a non-empty <name>");
-    usage();
+    usageError("profile use: requires a non-empty <name>");
   }
   // --force/-f (fix D1): confirms the author pi config for the derived refresh below —
   // without it pi role files are NOT refreshed (bindings still switch). Nothing else.
@@ -3778,8 +3742,7 @@ async function runProfile(argv: string[]): Promise<void> {
     if (a === "--help" || a === "-h") usage(0);
     else if (a === "--force" || a === "-f") profileUseForce = true;
     else {
-      console.error(`profile use: unexpected argument: ${a}`);
-      usage();
+      usageError(`profile use: unexpected argument: ${a}`);
     }
   }
   const before = loadRoles();
@@ -3852,20 +3815,17 @@ function parseModelSliceFlags(
     else if (a === "--all-profiles") allProfiles = true;
     else if (opts.allowUnknownModelFlag && a === "--allow-unknown-model") allowUnknownModel = true;
     else {
-      console.error(`${cmdLabel}: unexpected argument: ${a}`);
-      usage();
+      usageError(`${cmdLabel}: unexpected argument: ${a}`);
     }
   }
   if (!allAgents && !agent.trim()) {
-    console.error(
+    usageError(
       `${cmdLabel}: --agent is required (valid agents: ${CANONICAL_AGENT_IDS.join(", ")}; or pass ` +
-        `--all-agents for every agent) — there is no default agent. Nothing was written.`,
+        `--all-agents for every agent) — there is no default agent. Nothing was written`,
     );
-    usage(WIRE_EXIT.usage);
   }
   if (profile !== undefined && allProfiles) {
-    console.error(`${cmdLabel}: --profile and --all-profiles are mutually exclusive`);
-    usage();
+    usageError(`${cmdLabel}: --profile and --all-profiles are mutually exclusive`);
   }
   return { agent, allAgents, profile, allProfiles, allowUnknownModel, force };
 }
@@ -3939,10 +3899,9 @@ async function runModel(argv: string[]): Promise<void> {
     await runModelReset(argv);
     return;
   }
-  console.error(
+  usageError(
     `model: expected "set <role> <model>", "unset <role>" or "reset <role>"${sub ? `, got "${sub}"` : ""}`,
   );
-  usage();
 }
 
 // model set <role|--all-roles> <model> (--agent <id>|--all-agents) [--profile <name>|--all-profiles]
@@ -3951,13 +3910,11 @@ async function runModelSet(argv: string[]): Promise<void> {
   const roleArg = argv[2];
   const allRoles = roleArg === "--all-roles";
   if (!allRoles && (!roleArg || roleArg.startsWith("-"))) {
-    console.error("model set: requires a non-empty <role>, or --all-roles");
-    usage();
+    usageError("model set: requires a non-empty <role>, or --all-roles");
   }
   const model = argv[3];
   if (!model || model.startsWith("-")) {
-    console.error("model set: requires a non-empty <model> (use `model unset <role>` to clear a binding)");
-    usage();
+    usageError("model set: requires a non-empty <model> (use `model unset <role>` to clear a binding)");
   }
   const flags = parseModelSliceFlags(argv, 4, "model set", { allowUnknownModelFlag: true });
 
@@ -4063,8 +4020,7 @@ async function runModelUnset(argv: string[]): Promise<void> {
   const roleArg = argv[2];
   const allRoles = roleArg === "--all-roles";
   if (!allRoles && (!roleArg || roleArg.startsWith("-"))) {
-    console.error("model unset: requires a non-empty <role>, or --all-roles");
-    usage();
+    usageError("model unset: requires a non-empty <role>, or --all-roles");
   }
   const flags = parseModelSliceFlags(argv, 3, "model unset", { allowUnknownModelFlag: false });
 
@@ -4116,8 +4072,7 @@ async function runModelReset(argv: string[]): Promise<void> {
   const roleArg = argv[2];
   const allRoles = roleArg === "--all-roles";
   if (!allRoles && (!roleArg || roleArg.startsWith("-"))) {
-    console.error("model reset: requires a non-empty <role>, or --all-roles");
-    usage();
+    usageError("model reset: requires a non-empty <role>, or --all-roles");
   }
   const flags = parseModelSliceFlags(argv, 3, "model reset", { allowUnknownModelFlag: false });
 
@@ -4215,8 +4170,7 @@ function runLayers(argv: string[]): void {
     if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
     if (a === "--help" || a === "-h") usage(0);
     if (a.startsWith("-")) {
-      console.error(`layers: unexpected flag: ${a}`);
-      usage(LAYERS_EXIT.usage);
+      usageError(`layers: unexpected flag: ${a}`);
     }
     explicitDirs.push(resolve(a));
   }
@@ -4776,8 +4730,7 @@ function runUpdate(argv: string[]): void {
     const a = argv[i];
     if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
     if (a === "--help" || a === "-h") usage(0);
-    console.error(`update: unexpected argument: ${a}`);
-    usage();
+    usageError(`update: unexpected argument: ${a}`);
   }
   log(`update: refreshing stable kit ${STABLE} from ${HERE}`);
   log(`update: source hash ${kitFingerprint(HERE)}`);
@@ -5793,6 +5746,9 @@ function logProviderInconsistencies(label: string, data: RolesFile): void {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  // `help` as a bare word is the same explicit request as --help: full usage on stdout,
+  // exit 0. (Expected refusals no longer print it — they point here instead.)
+  if (argv[0] === "help" || argv[0] === "--help" || argv[0] === "-h") usage(0);
   // Subcommands that need no project/key. Must run before parseArgs, which requires
   // <dir> <projectKey> positionals for the full wire path.
   if (isUpdateCommand(argv)) {
@@ -5817,8 +5773,7 @@ async function main(): Promise<void> {
       else if (a === "--offline") offline = true;
       else if (a === "--all") all = true;
       else {
-        console.error(`status: unexpected argument: ${a}`);
-        usage(WIRE_EXIT.usage);
+        usageError(`status: unexpected argument: ${a}`);
       }
     }
     if (all) {
@@ -5864,8 +5819,7 @@ async function main(): Promise<void> {
       const { publicDir, overlayDir } = atomLayerDirs(homedir());
       bareAtomProfile = loadAtomProfile(args.profile, homedir(), { overlayDir, publicDir });
     } catch (e) {
-      console.error(`wire: ${e instanceof Error ? e.message : String(e)}`);
-      usage(WIRE_EXIT.usage);
+      usageError(`wire: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   const bareHarnesses: readonly HarnessId[] = args.harness ?? HARNESS_IDS;

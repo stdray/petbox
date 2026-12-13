@@ -720,6 +720,12 @@ test("CLI model set/unset/reset without --agent (and without --all-agents): exit
       assert.equal(res.status, WIRE_EXIT.usage, `${argv.join(" ")} without --agent must exit 2. Output:\n${out}`);
       assert.match(out, /--agent is required/, `Output:\n${out}`);
       assert.match(out, /--all-agents/, `Output:\n${out}`);
+      // UX fix: short form — error last, no usage banner.
+      const errLines = (res.stderr ?? "").split("\n").filter((l) => l.trim().length > 0);
+      assert.ok(errLines.length < 15, `refusal must be short, got ${errLines.length} lines:\n${res.stderr}`);
+      assert.match(errLines[errLines.length - 1] ?? "", /--agent is required/, "the --agent error is the LAST stderr line");
+      assert.match(errLines[errLines.length - 1] ?? "", /full help: petbox-wire --help/);
+      assert.doesNotMatch(res.stderr ?? "", /npx petbox-wire profile derive/, "no usage banner on the --agent refusal");
       assert.equal(existsSync(rolesPath(home)), false, "a refused model command must not write roles.json");
     } finally {
       rmSync(home, { recursive: true, force: true });
