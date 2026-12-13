@@ -252,13 +252,20 @@ const CALL_RE = /process\.exit\(\s*[^)\s]/g;
 
 function findExitCalls(file: string, source: string): readonly FoundCall[] {
   const codeOnly = stripCommentsAndStrings(source);
-  const lines = source.split(/\r?\n/);
+  // Split on \n only, then strip a trailing \r for display: lineStarts must be offsets into
+  // the ORIGINAL source, and a CRLF terminator is 2 chars — deriving starts from lines that
+  // already had their \r stripped undercounts by one per line, drifting every later line
+  // index (measured: all five wire.ts sites "unrecognized" on a CRLF working copy while the
+  // anchors matched fine). The repo pins eol=lf (.gitattributes), so this is belt-and-braces
+  // for any checkout that lands CRLF anyway — the guard must not go blind over line endings.
+  const rawLines = source.split("\n");
+  const lines = rawLines.map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
   const lineStarts: number[] = [];
   {
     let offset = 0;
-    for (const line of lines) {
+    for (const rawLine of rawLines) {
       lineStarts.push(offset);
-      offset += line.length + 1;
+      offset += rawLine.length + 1;
     }
   }
   const lineOf = (offset: number): number => {
