@@ -158,6 +158,7 @@ done
 # text names is the one that exists after install.
 install_file "$here/skills/model-tuning/model-tune.mjs" "$target/skills/model-tuning/model-tune.mjs"
 install_file "$here/skills/model-tuning/SKILL.md" "$target/skills/model-tuning/SKILL.md"
+install_file "$here/skills/model-tuning/opencode-go-key.md" "$target/skills/model-tuning/opencode-go-key.md"
 
 # Skills are RENDERED, not copied: the three PetBox procedures come from the kit's own templates
 # (src/clients-ts/petbox-wire/src/templates) through the kit's own renderer, with the pi-specific
