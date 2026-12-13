@@ -11,13 +11,9 @@
 // Run: node --test src/binding-schema.test.ts
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
-import { CODEX_MODEL_PROVIDER, deriveBindingProvider } from "./binding-provider.ts";
+import { deriveBindingProvider } from "./binding-provider.ts";
 import {
-  CODEX_ROLE_MODEL_SEED,
   DEFAULT_ROLE_MODEL_SEED,
   findBindingProviderInconsistencies,
   formatResolvedBinding,
@@ -26,7 +22,6 @@ import {
   makeRoleBinding,
   migrateRolesFile,
   normalizeRoles,
-  QWEN_ROLE_MODEL_SEED,
   ROLES_FORMAT_VERSION,
   rewrittenByMigration,
   seedMissingRoleBindings,
@@ -36,25 +31,6 @@ import {
 
 // ---- provider derivation, one case per harness grammar ----------------------------------------
 
-/** An isolated home directory with no `.qwen/settings.json` at all — forces deriveQwenProvider
- * onto its offline fallback registry, so a test using this is making a claim about that fallback,
- * not about whatever happens to be registered on the machine actually running the suite. */
-function tempHomeNoQwenFile(): string {
-  return mkdtempSync(join(tmpdir(), "petbox-binding-provider-"));
-}
-
-/** An isolated home directory whose `.qwen/settings.json` declares exactly the given
- * `modelProviders` map (key -> bare ids). */
-function tempHomeWithQwenProviders(modelProviders: Record<string, string[]>): string {
-  const home = mkdtempSync(join(tmpdir(), "petbox-binding-provider-"));
-  const dir = join(home, ".qwen");
-  mkdirSync(dir, { recursive: true });
-  const providers: Record<string, Array<{ id: string }>> = {};
-  for (const [key, ids] of Object.entries(modelProviders)) providers[key] = ids.map((id) => ({ id }));
-  writeFileSync(join(dir, "settings.json"), JSON.stringify({ modelProviders: providers }, null, 2), "utf8");
-  return home;
-}
-
 test("provider: opencode reads the segment before the first '/', and a value with no prefix derives nothing rather than a guess", () => {
   assert.equal(deriveBindingProvider("opencode", "deepseek/deepseek-v4-pro").provider, "deepseek");
   assert.equal(deriveBindingProvider("opencode", "opencode-go/glm-5.3-flash").provider, "opencode-go");
@@ -63,51 +39,6 @@ test("provider: opencode reads the segment before the first '/', and a value wit
   const bare = deriveBindingProvider("opencode", "deepseek-v4-pro");
   assert.equal(bare.provider, null);
   assert.match(bare.reason, /no '<provider>\/' prefix/);
-});
-
-test("provider: qwen, no live settings.json — falls back to the kit's own offline registry", () => {
-  const home = tempHomeNoQwenFile();
-  // Both of the kit's provider keys speak protocol `openai`, so the auth-type prefix cannot tell
-  // them apart; only the id decoration (from the offline fallback registry) can.
-  assert.equal(deriveBindingProvider("qwen", "openai:ds-deepseek-v4-pro", home).provider, "deepseek");
-  assert.equal(deriveBindingProvider("qwen", "openai:go-glm-5.3-flash", home).provider, "opencode-go");
-  // An id the offline registry does not know either is honest "unknown", never a default.
-  const unknown = deriveBindingProvider("qwen", "openai:deepseek-v4-pro", home);
-  assert.equal(unknown.provider, null);
-  assert.match(unknown.reason, /unavailable/);
-});
-
-test("provider: qwen, live settings.json present — an OPERATOR-REGISTERED id the kit's offline registry has never seen still resolves (the qwen-binding-provider-null-for-live-registered-id fix)", () => {
-  const home = tempHomeWithQwenProviders({
-    deepseek: ["ds-deepseek-v4-pro", "ds-deepseek-v4-pro-max"],
-    "opencode-go": ["go-glm-5.3-flash", "go-glm-5.3-flash-low"],
-  });
-  // The two ids seeded by the kit still resolve...
-  assert.equal(deriveBindingProvider("qwen", "openai:ds-deepseek-v4-pro", home).provider, "deepseek");
-  assert.equal(deriveBindingProvider("qwen", "openai:go-glm-5.3-flash", home).provider, "opencode-go");
-  // ...and so do the owner's own duplicate registrations, which the offline registry
-  // (qwen-model-registry.ts) has no entry for at all.
-  assert.equal(deriveBindingProvider("qwen", "openai:ds-deepseek-v4-pro-max", home).provider, "deepseek");
-  assert.equal(deriveBindingProvider("qwen", "openai:go-glm-5.3-flash-low", home).provider, "opencode-go");
-});
-
-test("provider: qwen, live settings.json present but silent about an id — the live file is authoritative, so the offline registry is NOT consulted as a second opinion", () => {
-  // This file is live and readable, but registers neither of the kit's own two hardcoded ids.
-  const home = tempHomeWithQwenProviders({ deepseek: ["some-other-model"] });
-  const d = deriveBindingProvider("qwen", "openai:ds-deepseek-v4-pro", home);
-  assert.equal(d.provider, null);
-  assert.match(d.reason, /authoritative/);
-});
-
-test("provider: codex is the process-level model_provider the kit pins — the value itself can never express it", () => {
-  const d = deriveBindingProvider("codex", "deepseek-v4-pro");
-  assert.equal(d.provider, CODEX_MODEL_PROVIDER);
-  assert.match(d.reason, /ONE model_provider per process/);
-});
-
-test("provider: droid names the REGISTRY that resolves the id (custom BYOK vs Factory's built-in), which is all the value can truthfully say", () => {
-  assert.equal(deriveBindingProvider("droid", "custom:DeepSeek-V4-Pro-0").provider, "custom");
-  assert.equal(deriveBindingProvider("droid", "deepseek-v4-pro").provider, "factory");
 });
 
 test("provider: claude-code is anthropic for every value its grammar can express, and null for inherit", () => {
@@ -140,10 +71,10 @@ test("HISTORICAL_ROLE_MODEL_SEEDS contains every CURRENT seed value — the ratc
 });
 
 test("HISTORICAL_ROLE_MODEL_SEEDS matches per harness AND role, so a string that is a seed for one role is not treated as one for another", () => {
-  assert.equal(isHistoricalKitSeed("codex", "orchestrator", "deepseek-v4-pro"), true);
-  // `deepseek-v4-pro` has never been the seed for codex/worker (that is deepseek-v4-flash), so an
-  // operator who bound it there deliberately keeps it.
-  assert.equal(isHistoricalKitSeed("codex", "worker", "deepseek-v4-pro"), false);
+  assert.equal(isHistoricalKitSeed("claude-code", "orchestrator", "opus"), true);
+  // `opus` has never been the seed for claude-code/worker (that is sonnet), so an operator who
+  // bound it there deliberately keeps it.
+  assert.equal(isHistoricalKitSeed("claude-code", "worker", "opus"), false);
   assert.equal(isHistoricalKitSeed("opencode", "worker", "deepseek/deepseek-v4-pro"), false);
 });
 
@@ -263,7 +194,7 @@ function liveRolesJsonV1(): unknown {
   };
 }
 
-test("migration on the owner's real v1 file: exactly the 12 cells that hold a past kit seed are updated, and nothing else moves", () => {
+test("migration on the owner's real v1 file: withdrawn-harness cells are dropped at load, and no surviving cell holds a past kit seed to update", () => {
   const parsed = normalizeRoles(liveRolesJsonV1());
   assert.equal(parsed.formatVersion, 1, "an on-disk file with no formatVersion key is version 1");
 
@@ -274,53 +205,18 @@ test("migration on the owner's real v1 file: exactly the 12 cells that hold a pa
   const rewritten = rewrittenByMigration(migrations).map(
     (m) => `${m.profile}/${m.agent}/${m.role}: ${m.modelBefore} -> ${m.modelAfter}`,
   );
-  assert.deepEqual(rewritten.sort(), [
-    "opencode-direct/codex/reserve: grok-4.6 -> deepseek-v4-pro",
-    "opencode-direct/qwen/explore: openai:glm-5.3-flash -> openai:ds-deepseek-v4-flash",
-    "opencode-direct/qwen/orchestrator: openai:deepseek-v4-pro -> openai:ds-deepseek-v4-pro",
-    "opencode-direct/qwen/reserve: openai:qwen3.8-max -> openai:ds-deepseek-v4-pro",
-    "opencode-direct/qwen/worker-highstakes: openai:deepseek-v4-pro -> openai:ds-deepseek-v4-pro",
-    "opencode-direct/qwen/worker: openai:glm-5.3-flash -> openai:ds-deepseek-v4-flash",
-    "opencode-go-max/codex/reserve: grok-4.6 -> deepseek-v4-pro",
-    "opencode-go-max/qwen/explore: openai:glm-5.3-flash -> openai:ds-deepseek-v4-flash",
-    "opencode-go-max/qwen/orchestrator: openai:deepseek-v4-pro -> openai:ds-deepseek-v4-pro",
-    "opencode-go-max/qwen/reserve: openai:qwen3.8-max -> openai:ds-deepseek-v4-pro",
-    "opencode-go-max/qwen/worker-highstakes: openai:deepseek-v4-pro -> openai:ds-deepseek-v4-pro",
-    "opencode-go-max/qwen/worker: openai:glm-5.3-flash -> openai:ds-deepseek-v4-flash",
-  ]);
+  assert.deepEqual(rewritten.sort(), []);
 });
 
 test("migration attributes the OWNER's own bindings and leaves them byte-for-byte — including three that sit in the same agent block as kit-seeded siblings", () => {
   const { data } = migrateRolesFile(normalizeRoles(liveRolesJsonV1()));
-  const qwen = data.profiles["opencode-main"]?.agents["qwen"]?.roles;
-  assert.ok(qwen);
-
-  // The picked case: `worker` and `explore` and `reserve` are on `go-*` ids the kit has never
-  // seeded — the owner's second subscription. They must survive untouched, while `orchestrator`
-  // and `worker-highstakes`, one key away in the same object, are recognised as the kit's own.
-  assert.equal(qwen["worker"]?.model, "openai:go-glm-5.3-flash");
-  assert.equal(qwen["worker"]?.origin, "owner");
-  assert.equal(qwen["worker"]?.provider, "opencode-go");
-  assert.equal(qwen["explore"]?.model, "openai:go-glm-5.3-flash");
-  assert.equal(qwen["explore"]?.origin, "owner");
-  assert.equal(qwen["reserve"]?.model, "openai:go-qwen3.8-max");
-  assert.equal(qwen["reserve"]?.origin, "owner");
-  assert.equal(qwen["orchestrator"]?.origin, "kit");
-  assert.equal(qwen["worker-highstakes"]?.origin, "kit");
-
   // opencode has never been seeded at all, so every one of its bindings is the owner's.
   for (const profile of Object.values(data.profiles)) {
     for (const binding of Object.values(profile.agents["opencode"]?.roles ?? {})) {
       assert.equal(binding.origin, "owner");
     }
   }
-  // droid's live bindings are `custom:*` BYOK ids; the kit only ever seeded the literal `inherit`.
-  for (const profile of Object.values(data.profiles)) {
-    for (const binding of Object.values(profile.agents["droid"]?.roles ?? {})) {
-      assert.equal(binding.origin, "owner");
-      assert.equal(binding.provider, "custom");
-    }
-  }
+
 });
 
 test("migration stamps a provider on every binding it can name one for, straight from the value", () => {
@@ -330,8 +226,6 @@ test("migration stamps a provider on every binding it can name one for, straight
   assert.equal(main["opencode"]?.roles["orchestrator"]?.provider, "deepseek");
   assert.equal(main["opencode"]?.roles["worker"]?.provider, "opencode-go");
   assert.equal(main["claude-code"]?.roles["orchestrator"]?.provider, "anthropic");
-  assert.equal(main["codex"]?.roles["orchestrator"]?.provider, CODEX_MODEL_PROVIDER);
-  assert.equal(main["qwen"]?.roles["orchestrator"]?.provider, "deepseek");
   // Nothing is left unlabelled on this file — the acceptance shape for "roles.json now says which
   // subscription serves each role".
   for (const profile of Object.values(data.profiles)) {
@@ -374,34 +268,6 @@ test("migration never touches a v2 file, whatever it holds — the version, not 
 
 // ---- what the origin field buys once the file is at v2 -----------------------------------------
 
-test("seedMissingRoleBindings refreshes a KIT binding when the kit's default moves, and refuses to touch the identical value when the OWNER set it", () => {
-  const stale = "openai:deepseek-v4-pro"; // a past kit seed for qwen/orchestrator
-  const asKit: RolesFile = {
-    formatVersion: ROLES_FORMAT_VERSION,
-    activeProfile: "p",
-    profiles: { p: { agents: { qwen: { roles: { orchestrator: makeRoleBinding("qwen", stale, "kit") } } } } },
-  };
-  const asOwner: RolesFile = {
-    formatVersion: ROLES_FORMAT_VERSION,
-    activeProfile: "p",
-    profiles: { p: { agents: { qwen: { roles: { orchestrator: makeRoleBinding("qwen", stale, "owner") } } } } },
-  };
-
-  const kitResult = seedMissingRoleBindings(asKit);
-  assert.equal(
-    kitResult.data.profiles["p"]?.agents["qwen"]?.roles["orchestrator"]?.model,
-    QWEN_ROLE_MODEL_SEED["orchestrator"],
-  );
-  assert.deepEqual(
-    kitResult.refreshed.map((r) => `${r.role}: ${r.modelBefore} -> ${r.modelAfter}`),
-    ["orchestrator: openai:deepseek-v4-pro -> openai:ds-deepseek-v4-pro"],
-  );
-
-  const ownerResult = seedMissingRoleBindings(asOwner);
-  assert.equal(ownerResult.data.profiles["p"]?.agents["qwen"]?.roles["orchestrator"]?.model, stale);
-  assert.deepEqual(ownerResult.refreshed, []);
-});
-
 test("a binding still labelled kit but holding a value this kit never shipped is re-attributed to the owner, value kept — a hand edit is never silently reverted", () => {
   const handEdited: RolesFile = {
     formatVersion: ROLES_FORMAT_VERSION,
@@ -409,18 +275,18 @@ test("a binding still labelled kit but holding a value this kit never shipped is
     profiles: {
       p: {
         agents: {
-          qwen: { roles: { orchestrator: makeRoleBinding("qwen", "openai:go-qwen3.8-max", "kit") } },
+          "claude-code": { roles: { orchestrator: makeRoleBinding("claude-code", "my-custom-cc-model", "kit") } },
         },
       },
     },
   };
   const first = seedMissingRoleBindings(handEdited);
-  const binding = first.data.profiles["p"]?.agents["qwen"]?.roles["orchestrator"];
-  assert.equal(binding?.model, "openai:go-qwen3.8-max", "the edit survives");
+  const binding = first.data.profiles["p"]?.agents["claude-code"]?.roles["orchestrator"];
+  assert.equal(binding?.model, "my-custom-cc-model", "the edit survives");
   assert.equal(binding?.origin, "owner", "and the label is corrected to match reality");
   assert.deepEqual(
     first.reattributed.map((r) => `${r.role}: ${r.model}`),
-    ["orchestrator: openai:go-qwen3.8-max"],
+    ["orchestrator: my-custom-cc-model"],
   );
   // Settled: a second pass has nothing to say.
   assert.deepEqual(seedMissingRoleBindings(first.data).reattributed, []);
@@ -429,13 +295,13 @@ test("a binding still labelled kit but holding a value this kit never shipped is
 test("model set stamps the binding as the OWNER's and derives its provider, so a later kit default change cannot move it", () => {
   const empty: RolesFile = { formatVersion: ROLES_FORMAT_VERSION, activeProfile: "p", profiles: {} };
   const result = setRoleModel(empty, {
-    agent: "qwen",
+    agent: "opencode",
     role: "orchestrator",
-    model: "openai:go-qwen3.8-max",
+    model: "opencode-go/glm-5.3-flash",
   });
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  const binding = result.data.profiles["p"]?.agents["qwen"]?.roles["orchestrator"];
+  const binding = result.data.profiles["p"]?.agents["opencode"]?.roles["orchestrator"];
   assert.equal(binding?.origin, "owner");
   assert.equal(binding?.provider, "opencode-go");
   assert.deepEqual(seedMissingRoleBindings(result.data).refreshed, []);
@@ -457,10 +323,6 @@ test("a freshly seeded harness is labelled kit, with the provider its seed value
   }
   assert.equal(agents["claude-code"]?.roles["orchestrator"]?.model, DEFAULT_ROLE_MODEL_SEED["orchestrator"]);
   assert.equal(agents["claude-code"]?.roles["orchestrator"]?.provider, "anthropic");
-  assert.equal(agents["codex"]?.roles["reserve"]?.model, CODEX_ROLE_MODEL_SEED["reserve"]);
-  assert.equal(agents["codex"]?.roles["reserve"]?.provider, CODEX_MODEL_PROVIDER);
-  // droid seeds the literal `inherit`, which names no provider — an honest null, not "factory".
-  assert.equal(agents["droid"]?.roles["worker"]?.provider, null);
 });
 
 // ---- the label is checked against the value it claims to describe ------------------------------
@@ -495,5 +357,5 @@ test("roles output shows, per role, which subscription serves it and who bound i
   const text = formatResolvedBinding(data);
   assert.match(text, /roles\.json format v2/);
   assert.match(text, /worker: opencode-go\/glm-5\.3-flash {2}\[opencode-go, set by owner\]/);
-  assert.match(text, /orchestrator: deepseek-v4-pro {2}\[deepseek, set by kit\]/);
+  assert.match(text, /orchestrator: opus {2}\[anthropic, set by kit\]/);
 });

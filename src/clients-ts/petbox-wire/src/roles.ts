@@ -8,7 +8,7 @@
 // Plain TS for native node type-stripping: zero deps. Home is injectable so tests never touch
 // the real ~/.petbox.
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { deriveBindingProvider } from "./binding-provider.ts";
@@ -80,19 +80,34 @@ export type ObservedBinding = {
 const EMPTY: RolesFile = { formatVersion: ROLES_FORMAT_VERSION, activeProfile: "default", profiles: {} };
 
 /**
- * Canonical agent ids used by session push / harness matrix (`droid-push-session` stamps
- * agent:"droid", HARNESS_IDS uses droid).
- * Aliases accepted in roles.json for the same bucket — lookup is alias-aware so a file
- * written as `factory-droid` still resolves when push asks for `droid`.
+ * Canonical agent ids used by session push / harness matrix (HARNESS_IDS uses the same set).
+ * Aliases accepted in roles.json for the same bucket — lookup is alias-aware.
  */
-export const CANONICAL_AGENT_IDS = ["claude-code", "opencode", "droid", "codex", "qwen"] as const;
+export const CANONICAL_AGENT_IDS = ["claude-code", "opencode"] as const;
 
 const AGENT_ALIASES: Readonly<Record<string, string>> = {
-  "factory-droid": "droid",
-  factory: "droid",
   cc: "claude-code",
   claude: "claude-code",
 };
+
+/**
+ * Harnesses withdrawn from the wire canon (owner decision 2026-12-13): droid, codex and qwen
+ * are no longer wire targets. Bindings under these keys in an existing roles.json are DROPPED
+ * at load (normalizeRoles), never written back — `takeDroppedWithdrawnBindings` reports how
+ * many were dropped so `doctor` can say so instead of failing silently.
+ */
+const WITHDRAWN_AGENT_IDS: ReadonlySet<string> = new Set(["droid", "codex", "qwen", "factory", "factory-droid"]);
+
+let droppedWithdrawnBindings = 0;
+const droppedWithdrawnHarnesses = new Set<string>();
+
+/** How many withdrawn-harness bindings the loads since the last take dropped. Resets the counter. */
+export function takeDroppedWithdrawnBindings(): { readonly count: number; readonly harnesses: readonly string[] } {
+  const out = { count: droppedWithdrawnBindings, harnesses: [...droppedWithdrawnHarnesses] };
+  droppedWithdrawnBindings = 0;
+  droppedWithdrawnHarnesses.clear();
+  return out;
+}
 
 /** Map any alias / known id to the canonical agent id; unknown strings pass through. */
 export function canonicalAgentId(agent: string): string {
@@ -154,6 +169,12 @@ function asProfile(v: unknown): Profile {
   if (!isPlainObject(agentsRaw)) return { agents: {} };
   const agents: Record<string, AgentRoles> = {};
   for (const [agent, ar] of Object.entries(agentsRaw)) {
+    if (WITHDRAWN_AGENT_IDS.has(canonicalAgentId(agent))) {
+      const parsed = asAgentRoles(ar);
+      droppedWithdrawnBindings += parsed ? Object.keys(parsed.roles).length : 0;
+      droppedWithdrawnHarnesses.add(agent);
+      continue;
+    }
     const parsed = asAgentRoles(ar);
     if (parsed) agents[agent] = parsed;
   }
@@ -249,7 +270,11 @@ export function loadRolesMigrated(
 export function saveRoles(data: RolesFile, homeDir: string = homedir()): void {
   const path = rolesPath(homeDir);
   mkdirSync(dirname(path), { recursive: true });
+  // Backup-before-write: the previous file (if any) is copied to roles.json.bak first, so a
+  // bad write or a bad in-memory model can never destroy the only copy of the operator's
+  // bindings. One generation only — a .bak of a .bak would just be noise.
   const normalized = normalizeRoles(data);
+  if (existsSync(path)) copyFileSync(path, `${path}.bak`);
   writeFileSync(path, JSON.stringify(normalized, null, 2) + "\n", "utf8");
 }
 
@@ -490,79 +515,24 @@ export const DEFAULT_ROLE_MODEL_SEED: Readonly<Record<string, string>> = {
   reserve: "fable",
 };
 
-// Default codex role->model seed for a brand-new machine (task wire-support-codex-qwen; REVISED
-// 2026-09-08, owner decision: both codex and qwen run entirely on the DIRECT DeepSeek
-// subscription until a routing proxy exists — Codex pins one `model_provider` per process,
-// measured: a role file's `model_provider` field is accepted and silently DROPPED, so a per-role
-// split across two subscriptions is impossible on this harness today). Unlike
-// DEFAULT_ROLE_MODEL_SEED above, these are NOT aliases — codex's model policy is OPEN
-// (harness-models.ts), so the kit cannot write a portable tier name; it writes the concrete
-// provider slugs direct DeepSeek serves (live `GET https://api.deepseek.com/models`, 2026-09-08):
-// exactly `deepseek-v4-pro`, `deepseek-v4-flash`, `deepseek-v4-flash-vision-exp`. There is no
-// third family on this subscription, so `reserve` deliberately COLLAPSES onto `deepseek-v4-pro`
-// — a known, accepted cost, not a bug to fix by inventing a substitute model.
-export const CODEX_ROLE_MODEL_SEED: Readonly<Record<string, string>> = {
-  orchestrator: "deepseek-v4-pro",
-  worker: "deepseek-v4-flash",
-  "worker-highstakes": "deepseek-v4-pro",
-  explore: "deepseek-v4-flash",
-  reserve: "deepseek-v4-pro",
-};
-
-// Default qwen role->model seed for a brand-new machine (task wire-support-codex-qwen; REVISED
-// 2026-09-08, owner decision — see CODEX_ROLE_MODEL_SEED's comment for the "why both harnesses
-// collapse onto the direct subscription" reasoning: identical bindings on both harnesses until a
-// routing proxy exists). Qwen's model policy is OPEN (harness-models.ts), and the kit writes
-// real modelProviders entries for these exact ids at user scope.
-//
-// A provider name can never appear in the `model:` selector itself — qwen matches the pre-colon
-// segment against a closed auth-type enum and silently treats any unknown prefix as a bare model
-// id (measured: `opencode-go:glm-5.3-flash` silently hit the wrong provider, exit 0, no warning)
-// — so routing goes through the `deepseek` provider key under `providerProtocol`, exposed as an
-// `openai`-keyed `modelProviders.deepseek` entry with a globally-unique decorated id (`ds-*`) and
-// the true wire model name in `generationConfig.extra_body.model`. The `opencode-go` provider key
-// stays registered (wire.ts's installGlobalHooks) — it documents the owner's second subscription
-// and makes a future rebinding a config edit, not a rewrite — but no role binds through it today.
-//
-// orchestrator/worker-highstakes/reserve → `ds-deepseek-v4-pro`, worker/explore →
-// `ds-deepseek-v4-flash` (mirrors CODEX_ROLE_MODEL_SEED's own pro/flash split; `reserve`
-// collapses onto `ds-deepseek-v4-pro` for the same "no third family on this subscription" reason
-// as codex's seed). Values are the `authType:model-id` form a role .md file's `model:` key
-// requires (qwen-spec.md §5) — never a bare id, and `authType` here is always the literal
-// `openai` (an auth TYPE, not a provider slug — see wire.ts's installGlobalHooks for why a
-// custom prefix can never appear here).
-export const QWEN_ROLE_MODEL_SEED: Readonly<Record<string, string>> = {
-  orchestrator: "openai:ds-deepseek-v4-pro",
-  worker: "openai:ds-deepseek-v4-flash",
-  "worker-highstakes": "openai:ds-deepseek-v4-pro",
-  explore: "openai:ds-deepseek-v4-flash",
-  reserve: "openai:ds-deepseek-v4-pro",
-};
-
 // Per-harness role->model seed, one map per harness this kit knows how to seed automatically.
 // `opencode` is DELIBERATELY absent — its model space is open/unknowable from the kit (see
 // DEFAULT_ROLE_MODEL_SEED's doc comment above): it stays unbound and `apply` warns instead of
 // seeding a made-up value. Single source of truth for BOTH seedMissingRoleBindings below (the
 // existing-file case: bug harness-seed-skipped-when-roles-json-exists, a newly added HARNESS_IDS
-// entry — codex/qwen — silently got zero bindings on any machine whose roles.json already held
+// entry silently got zero bindings on any machine whose roles.json already held
 // other profiles, because the old seeder only ever ran on a totally absent file) and wire.ts's
 // seedDefaultRoleBindingsIfMissing (the totally-fresh-file case, which now also just reads this
 // map instead of hand-building each harness's role set separately).
 export const HARNESS_ROLE_MODEL_SEEDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "claude-code": DEFAULT_ROLE_MODEL_SEED,
-  // droid's model space is open too, but Factory documents a real `inherit` frontmatter default
-  // (https://docs.factory.ai/cli/configuration/custom-droids) — every role DEFAULT_ROLE_MODEL_SEED
-  // knows gets that literal value, turning the implicit fallback into a visible binding.
-  droid: Object.fromEntries(Object.keys(DEFAULT_ROLE_MODEL_SEED).map((role) => [role, "inherit"])),
-  codex: CODEX_ROLE_MODEL_SEED,
-  qwen: QWEN_ROLE_MODEL_SEED,
 };
 
 /**
  * Add the full seed role set for any harness that is COMPLETELY ABSENT from a profile's
  * `agents`, across EVERY profile in `data` — from HARNESS_ROLE_MODEL_SEEDS. Purely additive
- * (bug harness-seed-skipped-when-roles-json-exists — codex/qwen added to HARNESS_IDS after most
- * machines already had a roles.json, so the OLD seeder, which only ever ran on a totally absent
+ * (bug harness-seed-skipped-when-roles-json-exists — a harness added to HARNESS_IDS after most
+ * machines already had a roles.json would, so the OLD seeder, which only ever ran on a totally absent
  * file, never gave them a single binding):
  *   - never overwrites a binding that is already present,
  *   - never touches a harness the seed map does not know about (opencode stays exactly as the
@@ -978,26 +948,6 @@ export const HISTORICAL_ROLE_MODEL_SEEDS: Readonly<
     explore: ["haiku"],
     reserve: ["fable"],
   },
-  droid: Object.fromEntries(
-    ["orchestrator", "worker", "worker-highstakes", "utility", "explore", "reserve"].map((role) => [
-      role,
-      ["inherit"],
-    ]),
-  ),
-  codex: {
-    orchestrator: ["deepseek-v4-pro"],
-    worker: ["deepseek-v4-flash"],
-    "worker-highstakes": ["deepseek-v4-pro"],
-    explore: ["deepseek-v4-flash"],
-    reserve: ["grok-4.6", "deepseek-v4-pro"],
-  },
-  qwen: {
-    orchestrator: ["openai:deepseek-v4-pro", "openai:ds-deepseek-v4-pro"],
-    worker: ["openai:glm-5.3-flash", "openai:ds-deepseek-v4-flash"],
-    "worker-highstakes": ["openai:deepseek-v4-pro", "openai:ds-deepseek-v4-pro"],
-    explore: ["openai:glm-5.3-flash", "openai:ds-deepseek-v4-flash"],
-    reserve: ["openai:qwen3.8-max", "openai:ds-deepseek-v4-pro"],
-  },
   // `opencode` is absent because the kit has NEVER seeded it (its `provider/model` space has no
   // safe placeholder — see HARNESS_ROLE_MODEL_SEEDS). Absent here means every opencode binding on
   // every machine is, correctly, the owner's.
@@ -1095,11 +1045,10 @@ export function rewrittenByMigration(
  * where the label lies about the value.
  *
  * A derived `null` (this harness's value genuinely cannot name a provider) never contradicts a
- * stored label: that is the opencode/qwen "unknown id" case, where a label the operator added by
+ * stored label: that is the opencode "unknown id" case, where a label the operator added by
  * hand carries information the value does not.
  *
- * Deliberately NOT a check against live machine config (qwen's modelProviders, codex's /models) —
- * that is stage B2. This one is internal: value vs label, nothing else.
+ * Deliberately NOT a check against live machine config — that is stage B2. This one is internal: value vs label, nothing else.
  */
 export function findBindingProviderInconsistencies(data: RolesFile): string[] {
   const issues: string[] = [];

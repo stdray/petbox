@@ -14,7 +14,6 @@ import {
   planApply,
   planOpencodeApply,
   renderAgentMarkdown,
-  renderDroidMarkdown,
   renderOpencodeAgentMarkdown,
 } from "./apply-artifacts.ts";
 import { hasPetboxMarker } from "./origin-marker.ts";
@@ -60,79 +59,6 @@ test("opencode declares role_files + mcp_subagent + spawn_subagents, not dynamic
   assert.equal(caps.has("builtin_explore_inherits_model"), true);
   assert.equal(caps.has("spawn_subagents"), true);
   assert.equal(caps.has("dynamic_model_at_spawn"), false);
-});
-
-test("droid matrix from Factory docs: role_files+spawn+mcp+dynamic+hooks; no explore-inherit claim", () => {
-  // https://docs.factory.ai/cli/configuration/custom-droids
-  // https://docs.factory.ai/cli/configuration/mcp
-  const caps = harnessCapabilities("droid");
-  for (const c of [
-    "mcp_main_session",
-    "mcp_subagent",
-    "spawn_subagents",
-    "role_files",
-    "dynamic_model_at_spawn",
-    "hooks",
-  ] as const) {
-    assert.equal(caps.has(c), true, `droid must declare ${c}`);
-  }
-  assert.equal(
-    hasCapability("droid", "builtin_explore_inherits_model"),
-    false,
-    "do not claim CC-style Explore inherit without separate verification",
-  );
-});
-
-test("codex: dynamic_model_at_spawn WITHDRAWN 2026-09-09 (spawn_agent ignores model_providers/base_url — observations/codex-spawn-agent-model-ignores-configured-provider), other codex caps + other harnesses untouched", () => {
-  const codex = harnessCapabilities("codex");
-  assert.equal(
-    codex.has("dynamic_model_at_spawn"),
-    false,
-    "codex must NOT claim dynamic_model_at_spawn — spawn_agent validates against a closed " +
-      "internal list before resolving a provider (see harness-capabilities.ts codex row)",
-  );
-  for (const c of ["hooks", "role_files", "spawn_subagents", "mcp_main_session", "mcp_subagent"] as const) {
-    assert.equal(codex.has(c), true, `codex must still declare ${c} — unrelated to the withdrawal`);
-  }
-  // The other four harnesses are untouched by the codex-only withdrawal.
-  assert.equal(harnessCapabilities("claude-code").has("dynamic_model_at_spawn"), true);
-  assert.equal(harnessCapabilities("droid").has("dynamic_model_at_spawn"), true);
-  assert.equal(harnessCapabilities("qwen").has("dynamic_model_at_spawn"), true);
-  assert.equal(harnessCapabilities("opencode").has("dynamic_model_at_spawn"), false);
-});
-
-test("codex refusal for dynamic_model_at_spawn names the capability AND points at intake/codex-subagent-byok-model-blocked", () => {
-  const def: AgentDefinition = {
-    name: "t",
-    roles: [
-      {
-        slug: "worker",
-        tier: "worker",
-        requiredCapabilities: ["dynamic_model_at_spawn"],
-      },
-    ],
-  };
-  const v = checkTruthfulness(def, "codex");
-  assert.equal(v.length, 1);
-  assert.deepEqual(v[0], { role: "worker", capability: "dynamic_model_at_spawn", harness: "codex" });
-  const msg = formatViolations(v);
-  assert.match(msg, /worker/);
-  assert.match(msg, /dynamic_model_at_spawn/);
-  assert.match(msg, /codex/);
-  assert.match(
-    msg,
-    /intake\/codex-subagent-byok-model-blocked/,
-    "the refusal must name the intake node so a human knows where to go instead of guessing",
-  );
-});
-
-test("codex: a role NOT needing dynamic_model_at_spawn still renders cleanly (no regression)", () => {
-  const def: AgentDefinition = {
-    name: "t",
-    roles: [{ slug: "worker", tier: "worker", requiredCapabilities: ["hooks", "mcp_main_session"] }],
-  };
-  const v = checkTruthfulness(def, "codex");
-  assert.deepEqual(v, [], formatViolations(v));
 });
 
 test("constructed def requiring missing cap fails with role+capability+harness in message", () => {
@@ -197,7 +123,7 @@ test("gate still fires: role needing undeclared cap on a harness that lacks it",
   assert.equal(violation.harness, "opencode");
 });
 
-test("planApply: paths for claude-code, opencode, droid (.factory/droids)", () => {
+test("planApply: paths for claude-code and opencode", () => {
   const portable: AgentDefinition = {
     name: "portable",
     roles: [
@@ -224,39 +150,23 @@ test("planApply: paths for claude-code, opencode, droid (.factory/droids)", () =
   assert.ok(oc.files.every((f) => f.relativePath.startsWith(".opencode/agent/")));
   assert.ok(oc.files.some((f) => f.relativePath === ".opencode/agent/petbox-worker.md"));
 
-  const dr = planApply(portable, "droid", { worker: "sonnet" });
-  assert.equal(dr.violations.length, 0);
-  assert.ok(dr.files.every((f) => f.relativePath.startsWith(".factory/droids/")));
-  assert.ok(dr.files.some((f) => f.relativePath === ".factory/droids/petbox-worker.md"));
-  assert.ok(dr.files.some((f) => f.legacyRelativePath === ".factory/droids/worker.md"));
 });
 
-test("planApply DEFAULT writes all three harnesses including droid droids", () => {
+test("planApply DEFAULT writes both harnesses", () => {
   for (const h of HARNESS_IDS) {
     const plan = planApply(DEFAULT_AGENT_DEFINITION, h, ALL_DEFAULT_BOUND);
     assert.equal(plan.violations.length, 0, formatViolations(plan.violations));
     assert.ok(plan.files.length >= 5, `${h} should emit all default roles`);
   }
-  const droid = planApply(DEFAULT_AGENT_DEFINITION, "droid", {
+  const oc = planApply(DEFAULT_AGENT_DEFINITION, "opencode", {
     ...ALL_DEFAULT_BOUND,
-    orchestrator: "custom:deepseek-v4-pro",
+    orchestrator: "deepseek/deepseek-v4-pro",
   });
-  const orch = droid.files.find((f) => f.relativePath.includes("orchestrator"));
+  const orch = oc.files.find((f) => f.relativePath.includes("orchestrator"));
   assert.ok(orch);
   assert.match(orch!.content, /^---\nname: petbox-orchestrator\n/m);
-  assert.match(orch!.content, /model: custom:deepseek-v4-pro/);
-  assert.match(orch!.content, /mcpServers: \["petbox"\]/);
+  assert.match(orch!.content, /model: deepseek\/deepseek-v4-pro/);
   assert.ok(hasPetboxMarker(orch!.content), "every generated file carries the origin marker");
-});
-
-test("renderDroidMarkdown: unbound model is inherit; bound uses roles.json value", () => {
-  const role = DEFAULT_AGENT_DEFINITION.roles.find((r) => r.slug === "worker")!;
-  const inherit = renderDroidMarkdown(role);
-  assert.match(inherit, /name: petbox-worker/);
-  assert.match(inherit, /model: inherit/);
-
-  const pinned = renderDroidMarkdown(role, "claude-sonnet-4-5-20250929");
-  assert.match(pinned, /model: claude-sonnet-4-5-20250929/);
 });
 
 test("planApply: emits clean roles, skips only dirty ones", () => {
@@ -438,19 +348,12 @@ test("model gate: planApply WRITES a role bound to an unknown-tier model, with a
   );
 });
 
-test("model gate: droid/opencode id spaces stay open (no invented allow-list)", () => {
-  // Both resolve ids against a local/provider registry — the kit makes no claim, so a real
-  // binding like custom:DeepSeek-V4-Pro-0 or deepseek/deepseek-v4-pro must NOT be blocked.
-  assert.equal(allowedModels("droid"), null);
+test("model gate: opencode id space stays open (no invented allow-list)", () => {
+  // opencode resolves ids against a local/provider registry — the kit makes no claim, so a
+  // real binding like deepseek/deepseek-v4-pro must NOT be blocked.
   assert.equal(allowedModels("opencode"), null);
-  assert.equal(isResolvableModel("droid", "custom:DeepSeek-V4-Pro-0"), true);
   assert.equal(isResolvableModel("opencode", "deepseek/deepseek-v4-pro"), true);
 
-  const droid = planApply(DEFAULT_AGENT_DEFINITION, "droid", {
-    ...ALL_DEFAULT_BOUND,
-    worker: "custom:DeepSeek-V4-Pro-0",
-  });
-  assert.equal(droid.violations.length, 0, formatViolations(droid.violations));
   const oc = planApply(DEFAULT_AGENT_DEFINITION, "opencode", {
     ...ALL_DEFAULT_BOUND,
     worker: "deepseek/deepseek-v4-pro",
@@ -561,16 +464,11 @@ test("emitted agent names are namespaced petbox-<slug> across the whole default 
     for (const role of DEFAULT_AGENT_DEFINITION.roles) {
       const file = plan.files.find((f) => f.relativePath.includes(`petbox-${role.slug}`));
       assert.ok(file, `${harness}: expected a petbox-${role.slug} file`);
-      // codex role files are whole TOML documents (`name = "petbox-<slug>"`), not YAML
-      // frontmatter (`name: petbox-<slug>`) — see apply-artifacts.ts's renderCodexAgentToml.
-      const nameLineRe =
-        harness === "codex"
-          ? new RegExp(`name = "petbox-${role.slug}"`)
-          : new RegExp(`name: petbox-${role.slug}\\b`);
+      const nameLineRe = new RegExp(`name: petbox-${role.slug}\\b`);
       assert.match(file!.content, nameLineRe);
       assert.ok(hasPetboxMarker(file!.content));
       // Never emit the bare, unprefixed name as the CURRENT (non-legacy) path.
-      const legacyExt = harness === "codex" ? "toml" : "md";
+      const legacyExt = "md";
       assert.ok(
         !plan.files.some((f) => f.relativePath.endsWith(`/${role.slug}.${legacyExt}`)),
         `${harness}: must not also emit an unprefixed ${role.slug}.${legacyExt} as a current artifact`,
@@ -598,13 +496,11 @@ test("orchestrator body's spawn/escalation prose names the NAMESPACED target rol
   assert.match(workerMd, /Escalation[\s\S]*`petbox-orchestrator`/);
 });
 
-test("renderAgentMarkdown / renderDroidMarkdown: role.notes land in the rendered body", () => {
+test("renderAgentMarkdown: role.notes land in the rendered body", () => {
   const role = DEFAULT_AGENT_DEFINITION.roles.find((r) => r.slug === "orchestrator")!;
   assert.ok(role.notes && role.notes.length > 0);
   const cc = renderAgentMarkdown(role);
   assert.ok(cc.includes(role.notes!), "claude-code/opencode body must include role.notes");
-  const droid = renderDroidMarkdown(role);
-  assert.ok(droid.includes(role.notes!), "droid body must include role.notes");
 });
 
 test("leaf role body states the no-spawn rule imperatively, independent of harness tool grants", () => {

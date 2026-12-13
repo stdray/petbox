@@ -146,7 +146,6 @@ import { petboxDir, petboxKeysJsonPath, petboxWireMirrorDir } from "./petbox-dir
 import { classifySelfSmokeResponse, finishWireRun } from "./self-smoke.ts";
 import {
   buildSkillReports,
-  claudeSkillsDir,
   describeWorkspaceProbeFailure,
   formatSkillFile,
   PROJECT_SKILLS,
@@ -204,6 +203,7 @@ import {
   rewrittenByMigration,
   saveRoles,
   seedMissingRoleBindings,
+  takeDroppedWithdrawnBindings,
   setRoleModel,
   setRoleModelSlice,
   unsetRoleModel,
@@ -224,31 +224,6 @@ import {
 } from "./model-validity.ts";
 import { buildTelemetryOtlpEnv } from "./telemetry-settings.ts";
 import { checkTruthfulness, formatViolations } from "./truthfulness.ts";
-import { codexHomeDir } from "./codex-paths.ts";
-import {
-  CODEX_CATALOG_FILE_NAME,
-  findCodexConfigDivergence,
-  readCodexCatalogPathFromConfig,
-  renderCodexConfigFragmentText,
-} from "./codex-config-fragment.ts";
-import { findUnregisteredRoleBindings } from "./model-registration-check.ts";
-import { findQwenConfigDivergence, renderQwenConfigFragmentText } from "./qwen-config-fragment.ts";
-import { buildQwenMcpServerEntry } from "./qwen-mcp-entry.ts";
-import { qwenHomeDir } from "./qwen-paths.ts";
-import { mergeQwenProjectSettings, type QwenProjectSettingsOutcome } from "./qwen-project-settings.ts";
-import {
-  applyCodexProjectTrust,
-  buildHookStateBlock,
-  buildMcpServerBlock,
-  findBlock,
-  parseTomlBlocks,
-  serializeTomlBlocks,
-  tomlString,
-  type TomlBlock,
-  upsertBlock,
-} from "./codex-toml.ts";
-import { codexHookStateKey, computeCodexHookTrustHash } from "./codex-hook-trust.ts";
-
 const DEFAULT_BASE_URL = "https://petbox.3po.su";
 
 // ---- loopback sandbox (petbox-wire's OWN test suite only) ------------------
@@ -372,7 +347,7 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             inside a git working tree) — NEVER the registry's project prefix, so apply run from a\n" +
     "             worktree targets that worktree, not the primary tree it was branched from. Always\n" +
     "             prints which root it resolved and how (git/cwd). Targets:\n" +
-    "             claude-code .claude/agents/, opencode .opencode/agent/, droid .factory/droids/.\n" +
+    "             claude-code .claude/agents/, opencode .opencode/agent/.\n" +
     "             Emitted names are namespaced petbox-<role> (frontmatter name: + file basename) —\n" +
     "             role.slug and ~/.petbox/roles.json stay unprefixed; only the render is. Every\n" +
     "             generated file carries a `# petbox: managed` origin marker (a comment line, never\n" +
@@ -381,7 +356,7 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             user file. An owned pre-rename unprefixed leftover (e.g. worker.md) is removed once\n" +
     "             its petbox-<role>.md replacement is written; a same-named file without our marker is\n" +
     "             left alone.\n" +
-    "             model: frontmatter only when bound (droid unbound → model: inherit) — never invents\n" +
+    "             model: frontmatter only when bound — never invents\n" +
     "             a concrete model id. Clean roles written; dirty skipped and reported.\n" +
     "             Exit codes: 0 full success; 1 hard failure (invalid definition/throw, OR a write was\n" +
     "             refused to avoid clobbering a non-PetBox file); 2 usage/args;\n" +
@@ -407,7 +382,7 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             into each project tree. user (default on a fresh machine — no ~/.petbox/wire.json\n" +
     "             yet, since 2026-09-09): ONCE into the three harness profiles —\n" +
     "             ~/.claude/agents, ~/.config/opencode/agents (plural; the singular `agent` is\n" +
-    "             opencode legacy), ~/.factory/droids — 15 files instead of 90, and each project's own\n" +
+    "             opencode legacy) — files instead of 90, and each project's own\n" +
     "             role copies are then swept (marker-gated: a file without `# petbox: managed` is\n" +
     "             reported and kept, never deleted). Skills stay per-project either way — their\n" +
     "             bodies carry {{PROJECT}} substitution. The choice is REMEMBERED in\n" +
@@ -472,32 +447,30 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "roles --check-models\n" +
     "             Check EVERY binding in roles.json against its harness's LIVE model source and\n" +
     "             print the three-way tally. READ-ONLY: writes nothing, gates nothing, always exits\n" +
-    "             0. Costs one network round trip (codex) and one `opencode models` spawn, once for\n" +
+    "             0. Costs one `opencode models` spawn, once for\n" +
     "             the whole sweep — which is why it is opt-in rather than part of plain `roles`.\n" +
     "roles export Write a bootstrap copy of roles.json to stdout (no secrets; pipe to a file on a\n" +
     "             new machine). Offline.\n" +
     "profile use  Set activeProfile in ~/.petbox/roles.json (creates an empty profile shell if missing).\n" +
     "             Offline. Re-run apply to rebuild artifacts after changing the active profile.\n" +
     "model set    Bind one role to a model for --agent (default: claude-code; aliases: cc/claude,\n" +
-    "             factory/factory-droid/droid, opencode). Validated against harness-models.ts's\n" +
+    "             opencode). Validated against harness-models.ts's\n" +
     "             three-tier policy — known/unknown write (unknown warns); a recognizably foreign\n" +
-    "             harness id (e.g. a droid custom:* id in a claude-code binding — the 2026-07-12\n" +
-    "             incident shape) is refused unless --allow-unknown-model forces it through. For\n" +
+    "             harness id) is refused unless --allow-unknown-model forces it through. For\n" +
     "             claude-code, name a TIER ALIAS (sonnet|opus|haiku|fable|inherit) — the Task tool's\n" +
     "             model parameter is a closed enum of exactly those. A SECOND gate then asks the\n" +
-    "             harness's LIVE source whether the identifier is known at all (qwen: settings.json\n" +
-    "             modelProviders; droid: built-in catalog + customModels; codex: /models of the\n" +
-    "             active model_provider; opencode: `opencode models`), with THREE outcomes: valid;\n" +
+    "             harness's LIVE source whether the identifier is known at all (opencode: `opencode\n" +
+    "             models`), with THREE outcomes: valid;\n" +
     "             invalid (warns and writes — that source describes THIS machine, not the model's\n" +
     "             existence); and COULD NOT VERIFY (source unreachable: no key, not on PATH, no\n" +
     "             config yet), which never masquerades as invalid and never blocks. Not offline for\n" +
-    "             codex/opencode. --all-roles/--all-agents/--all-profiles write the SAME model across\n" +
+    "             --all-roles/--all-agents/--all-profiles write the SAME model across\n" +
     "             a SLICE of the matrix instead of one cell — the live gate runs ONCE per distinct\n" +
     "             agent in the slice (shared cache), and the write is all-or-nothing: any agent the\n" +
     "             live gate blocks refuses the WHOLE slice, nothing partial is ever written; a\n" +
     "             non-blocking outcome (invalid-but-warn, unverified) never blocks any of it. Printed\n" +
     "             cell by cell so it is visible what changed. Right after writing, refreshes the\n" +
-    "             codex/qwen printed fragments and (when this machine's roleScope is `user`) the\n" +
+    "             (when this machine's roleScope is `user`) the\n" +
     "             per-harness role files themselves — no separate `wire`/`apply` needed for that; a\n" +
     "             `project`-scope machine still needs `apply`. Prints `next: petbox-wire apply` as a\n" +
     "             safety net either way.\n" +
@@ -661,6 +634,14 @@ async function runDoctor(argv: string[]): Promise<void> {
   }
 
   const roles = loadRoles();
+  const droppedWithdrawn = takeDroppedWithdrawnBindings();
+  if (droppedWithdrawn.count > 0) {
+    log(
+      `doctor: dropped ${droppedWithdrawn.count} binding(s) for withdrawn harness(es) ` +
+        `${droppedWithdrawn.harnesses.join(", ")} — droid/codex/qwen were removed from the wire ` +
+        `canon (2026-12-13); the next roles.json save writes the file without them.`,
+    );
+  }
   const bindingNote = isEmptyRoles(roles)
     ? "local binding: (empty — capability gate only; no model ids to check)"
     : `local binding: activeProfile=${roles.activeProfile} (model ids are gated against each harness)`;
@@ -1286,53 +1267,6 @@ async function performApply(opts: {
     }
   }
 
-  // ---- qwen project settings (card wire-qwen-project-settings-mcp-and-skills) ----------------
-  // The gap this closes: `wire` wrote `<project>/.qwen/settings.json` and `apply` did not, so a
-  // project wired by an older kit and kept current with `apply` alone never grew the file. Caught
-  // live in D:\my\prj\petsonde: no `.qwen` directory at all, qwen fell back to `.mcp.json`
-  // (claude-code's format, which qwen does not env-var-resolve) and reported `needs
-  // authentication` with zero tools, on a key that was verified healthy against the live server.
-  //
-  // Preconditions, both load-bearing:
-  //   - `via === "git"` — the SAME reason the scatter guard above exists, and it matters more
-  //     here than anywhere else in this function. Under roleScope=user apply legitimately runs
-  //     with root = the HOME directory (HOME is not a git working tree, so resolveApplyRoot falls
-  //     back to cwd); writing `.qwen/settings.json` there would create a USER-scope settings file
-  //     carrying `skills.directories`, and qwen loads every directory from that key at `user`
-  //     level — i.e. exactly the one-project's-skills-in-every-project spill this card names as
-  //     its second measured trap. `via` is the axis that tells a project from a fallback.
-  //   - a registry hit — the envVar is the registry's to state, and `apply` never invents a
-  //     project identity (same rule the skills refresh above follows).
-  // Deliberately NOT gated on `--offline`: this write is pure filesystem, unlike the workspace
-  // probe, so an offline apply is entitled to a complete one.
-  //
-  // DEFAULT_BASE_URL, not `resolvedForSkills.baseUrl`, and that is not an oversight: every one of
-  // the five project MCP configs writeProjectFiles emits is built from this same constant, so
-  // taking the registry's value here would make `wire` and `apply` write DIFFERENT urls into the
-  // same file — each run overwriting the other's, flip-flopping forever and warning about a name
-  // conflict every time. (In production the two agree by construction: upsertRegistry stores
-  // `baseUrl` only when it DIFFERS from this constant, and nothing but the test loopback seam
-  // ever makes it differ.) If per-project base urls are ever really wanted, that is one change
-  // across all five sites, not a sixth site quietly disagreeing.
-  if (via === "git" && resolvedForSkills) {
-    const qwenReport = wireQwenProjectSettings(root, resolvedForSkills.envVar, DEFAULT_BASE_URL, opts.label, {
-      dryRun,
-    });
-    emit(
-      qwenReport.outcome.reason === "unchanged"
-        ? { kind: "unchanged", subject: "qwen", path: qwenReport.path }
-        : {
-            kind: "write",
-            subject: "qwen",
-            path: qwenReport.path,
-            note:
-              qwenReport.outcome.reason === "new"
-                ? "created — petbox MCP server + skills.directories"
-                : "petbox MCP server + skills.directories merged (other keys untouched)",
-          },
-    );
-  }
-
   // ---- the single git policy for managed paths (card item 5) ---------------------------------
   // Owner decision 2026-09-02: managed paths belong in the PROJECT's `.gitignore`, not in
   // `.git/info/exclude`. Only the kit's own delimited block is ever read or replaced
@@ -1523,13 +1457,6 @@ async function runApply(argv: string[]): Promise<void> {
   // never silently re-renders 90 project copies of roles the owner just moved into the profile.
   const { scope: roleScope, source: roleScopeSource } = resolveRoleScope(roleScopeFlag, homedir());
   log(`apply: roles → ${roleScope} scope (from ${roleScopeSource})`);
-  // Same fragment refresh model set/unset/reset/profile use trigger (task
-  // role-model-bindings-review-refactor, remainder E) — a standalone `apply` used to compile role
-  // files without ever re-checking whether the machine's codex/qwen printed fragments still match
-  // the roster it just compiled against. Once per invocation regardless of --all: the fragments
-  // are machine-scoped (codex/qwen home configs), not per-project.
-  printCodexRosterFragment("apply:");
-  printQwenRosterFragment("apply:");
   if (roleScopeFlag !== undefined && !dryRun) {
     // Persist the DECISION, not the run. A --dry-run must leave the machine exactly as it found
     // it, this file included — a preview that changed the policy would make the next real run
@@ -2779,21 +2706,6 @@ function writeJson(path: string, obj: unknown): void {
   writeFileSync(path, JSON.stringify(obj, null, 2) + "\n", "utf8");
 }
 
-// Raw-text counterparts to readJson/writeJson, for codex's config.toml (codex-toml.ts's
-// section-preserving merge operates on the whole file's text, not a parsed object).
-function readText(path: string): string {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return "";
-  }
-}
-
-function writeText(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, text, "utf8");
-}
-
 function toFileUrl(absPath: string): string {
   // Build a file:/// URL the way Node does (handles Windows drive letters / backslashes).
   return new URL("file://" + (process.platform === "win32" ? "/" : "") + absPath.replace(/\\/g, "/")).href;
@@ -3031,7 +2943,6 @@ function copyKitToStable(label: string = "[5/10]"): CopyKitResult {
 function pruneLegacyPromptRagHooks(label: string): void {
   const targets: Array<[string, string]> = [
     ["claude", join(homedir(), ".claude", "settings.json")],
-    ["droid", join(homedir(), ".factory", "settings.json")],
   ];
   for (const [agent, path] of targets) {
     const settings = readJson(path);
@@ -3218,58 +3129,10 @@ function reportSkillOutcomes(emit: (action: ApplyAction) => void, result: SkillW
   return refused;
 }
 
-// The project-scope `<project>/.qwen/settings.json` write, in ONE place because it now has TWO
-// callers with two different reasons (card wire-qwen-project-settings-mcp-and-skills):
-//
-//   - writeProjectFiles, below — the full `wire` path, which has always written this file.
-//   - performApply — `apply` never touched it, which is the bug the card was filed for: a project
-//     wired by an older kit and kept current with `apply` alone never grew a `.qwen` directory,
-//     so qwen fell back to `.mcp.json` (no env-var resolution) and reported zero tools.
-//
-// Warnings, not refusals, on both anomalies: a name conflict is the same "petbox wins the name,
-// out loud" contract mergeMcpServer carries for the other four MCP sites (commit 1655231a), and a
-// malformed `skills` key costs the skills pointer but must not cost the MCP server too.
-function wireQwenProjectSettings(
-  dir: string,
-  envVar: string,
-  baseUrl: string,
-  label: string,
-  opts?: { readonly dryRun?: boolean },
-): { readonly path: string; readonly outcome: QwenProjectSettingsOutcome } {
-  const settingsPath = join(dir, ".qwen", "settings.json");
-  let outcome: QwenProjectSettingsOutcome;
-  try {
-    outcome = mergeQwenProjectSettings({
-      settingsPath,
-      skillsDir: claudeSkillsDir(dir),
-      mcpEntry: buildQwenMcpServerEntry(baseUrl, envVar),
-      dryRun: opts?.dryRun,
-    });
-  } catch (e) {
-    // mergeQwenProjectSettings throws on a present-but-unparseable settingsPath (defect
-    // wire-mcp-configs-silently-replace-unparseable-json-whole) or a non-absolute skillsDir —
-    // converted to abortRun here (both writeProjectFiles's full-wire path and performApply reach
-    // this call) so the operator gets the actionable message alone, not a raw stack trace, same as
-    // every other refused-write abort in this file.
-    return abortRun(WIRE_EXIT.hard, `${label} ${e instanceof Error ? e.message : String(e)}`);
-  }
-  if (outcome.mcpNameConflict) {
-    console.error(
-      `${label} WARNING: ${settingsPath} already had a "petbox" MCP server entry with different ` +
-        `content — overwriting it with petbox's own config now. If that entry belonged to ` +
-        `someone else's server, rename it before the next wire so this name is not claimed again.`,
-    );
-  }
-  if (outcome.skillsWarning) {
-    console.error(`${label} WARNING: ${settingsPath} — ${outcome.skillsWarning}`);
-  }
-  return { path: settingsPath, outcome };
-}
-
 function writeProjectFiles(dir: string, project: string, envVar: string, workspace: string): void {
   // .mcp.json (Claude Code) — a project-level file a person may hand-edit to add their own MCP
-  // servers, so merge (never clobber) rather than regenerate whole, same primitive as droid's
-  // .factory/mcp.json below (bug wire-mcp-wipes-foreign-servers: this used to be a whole-file
+  // servers, so merge (never clobber) rather than regenerate whole (bug
+  // wire-mcp-wipes-foreign-servers: this used to be a whole-file
   // writeJson that silently destroyed every foreign server and any other top-level key on each
   // full `wire`).
   const mcpJsonPath = join(dir, ".mcp.json");
@@ -3297,104 +3160,6 @@ function writeProjectFiles(dir: string, project: string, envVar: string, workspa
     { serversKey: "mcp", defaults: { $schema: "https://opencode.ai/config.json" } },
   );
   log(`[7/10] merged petbox MCP server into ${opencodeJsonPath}`);
-
-  // .factory/mcp.json (Factory Droid) — a project-level MCP config that may be shared with team
-  // servers, so merge (never clobber) rather than regenerate whole. Droid supports `${VAR}`
-  // env-var expansion in header values, so the key stays out of the file (no secret committed).
-  const droidMcpPath = join(dir, ".factory", "mcp.json");
-  mergeMcpServer(droidMcpPath, "petbox", {
-    type: "http",
-    url: `${DEFAULT_BASE_URL}/mcp`,
-    headers: { "X-Api-Key": `\${${envVar}}` },
-    disabled: false,
-  });
-  log(`[7/10] merged petbox MCP server into ${droidMcpPath}`);
-
-  // .codex/config.toml (Codex CLI) — ONLY `[mcp_servers.petbox]`. `model_providers` /
-  // `model_provider` are on codex's PROJECT-scope denylist (codex-spec.md §1) and must live in
-  // USER scope instead (see installGlobalHooks below); `mcp_servers` is not denylisted, so this
-  // is the one codex config key legitimately written per-project. Section-preserving merge
-  // (codex-toml.ts), never a whole-file regenerate — a project's own config.toml (sandbox
-  // policy, `instructions`, etc.) must survive untouched.
-  // Name-conflict warning (bug wire-mcp-wipes-foreign-servers, second half): upsertBlock replaces
-  // a `[mcp_servers.petbox]` section wholesale, silently, whether it was ours from a prior run or
-  // someone else's block that happens to carry this name. Say so before overwriting, same as
-  // mergeMcpServer does for the JSON configs above — quiet on a byte-identical idempotent re-run.
-  const codexProjectConfigPath = join(dir, ".codex", "config.toml");
-  const codexProjectBlocksBefore = parseTomlBlocks(readText(codexProjectConfigPath));
-  const codexMcpBodyLines = buildMcpServerBlock(DEFAULT_BASE_URL, envVar);
-  const existingCodexMcpBlock = findBlock(codexProjectBlocksBefore, "mcp_servers.petbox");
-  // Trailing blank lines are a round-trip artifact when this is the FILE'S LAST block (the final
-  // "\n" splits into a trailing "" element) — serializeTomlBlocks itself discards them on write,
-  // so they must not count as a content difference here either, or every idempotent re-run would
-  // misreport itself as a name conflict.
-  const trimTrailingBlankLines = (lines: readonly string[]): string[] => {
-    const out = [...lines];
-    while (out.length > 0 && out[out.length - 1] === "") out.pop();
-    return out;
-  };
-  if (
-    existingCodexMcpBlock !== undefined &&
-    trimTrailingBlankLines(existingCodexMcpBlock.lines).join("\n") !== codexMcpBodyLines.join("\n")
-  ) {
-    console.error(
-      `[7/10] WARNING: ${codexProjectConfigPath} already had a [mcp_servers.petbox] section ` +
-        `with different content — overwriting it with petbox's own config now. If that section ` +
-        `belonged to someone else's server, rename it before the next wire so this name is not ` +
-        `claimed again.`,
-    );
-  }
-  const codexProjectBlocks = upsertBlock(codexProjectBlocksBefore, "mcp_servers.petbox", codexMcpBodyLines);
-  writeText(codexProjectConfigPath, serializeTomlBlocks(codexProjectBlocks));
-  log(`[7/10] merged petbox MCP server into ${codexProjectConfigPath}`);
-
-  // .qwen/settings.json mcpServers.petbox (Qwen Code) — WORKSPACE scope, not project .mcp.json.
-  // This is now the ONLY petbox MCP entry the kit writes for qwen: installGlobalHooks no longer
-  // writes a user-scope one (owner decision 09.09.2026 — see its header). Defect
-  // qwen-mcp-json-shadows-workspace-entry, live smoke wire-support-codex-qwen; verified against
-  // the qwen-code source, packages/cli/src/config:
-  //   - `.mcp.json` (written above, for claude-code) has NO env-var resolution
-  //     (mcpJson.ts's loadProjectMcpServers never calls resolveEnvVarsInObject) — its `petbox`
-  //     entry, read by qwen too (assembleMcpServers reads every settings source, .mcp.json
-  //     included), would send the header literally as `${envVar}` text, and PetBox 401s.
-  //   - `.mcp.json` also OUTRANKS anything at USER scope by name (mcpServers.ts:27-55's
-  //     precedence: user/default < project .mcp.json < workspace/system < --mcp-config) — so back
-  //     when a user-scope entry existed it never even got a chance to run inside a wired root; the
-  //     broken .mcp.json one won and the model got zero mcp__petbox__* tools ("MCP server(s)
-  //     failed to start"). Workspace scope is what actually clears it.
-  //   - A `.qwen/settings.json` (`SettingScope.Workspace`) entry OUTRANKS `.mcp.json`
-  //     (mcpServers.ts, same precedence list) AND is env-var-resolved (settings.ts's
-  //     workspaceSettings = resolveEnvVarsInObject(...)) — this is the one file that both wins
-  //     the precedence fight and actually expands `${envVar}`.
-  //   - Workspace scope IS held behind qwen's pending-approval gate for an interactive run
-  //     (mcp-server-config.ts's isGatedMcpScope: 'project' | 'workspace' both gated) — this kit
-  //     does NOT pre-approve it (an approval hash is computed over the RESOLVED config, i.e. the
-  //     literal key, so a later key rotation would silently invalidate a baked-in approval and
-  //     the server would go back to being silently dropped). Headless callers already pass
-  //     `--approval-mode yolo` (bypasses the gate outright); an interactive user gets a one-time
-  //     approval prompt on first launch — see finishWireRun's closing NOTE (self-smoke.ts).
-  // Only `mcpServers` belongs in this file: `modelProviders` has `mergeStrategy: REPLACE` at
-  // USER scope (installGlobalHooks), so a partial copy here would silently wipe that map — hooks/
-  // security.auth/agents.modelGrades stay user-scope-only too, unchanged by this block. Merge via
-  // mergeMcpServer (same primitive as droid's `.factory/mcp.json` above): touches ONLY
-  // mcpServers.petbox, never a project's own pre-existing `.qwen/settings.json` content.
-  // `alwaysLoadTools: true`: qwen defers
-  // MCP tools to `tool_search` by default UNLESS the active model's id matches
-  // `/deepseek-(v3|v4|chat)/i` (config.ts) — see qwen-mcp-entry.ts's own header for why this is
-  // set unconditionally regardless of which model a role currently binds.
-  //
-  // `skills.directories` rides in the SAME file and the same merge (card
-  // wire-qwen-project-settings-mcp-and-skills): qwen reads foreign skill roots from that key, so
-  // it gets an ABSOLUTE pointer at this project's own `.claude/skills` instead of a third copy of
-  // every skill body. Absolute because qwen resolves a relative entry against the RUNTIME's cwd,
-  // and PROJECT-scope because entries from that key always load at qwen's `user` LEVEL — putting
-  // it in `~/.qwen/settings.json` would spill one project's skills into every project on the
-  // machine. Both traps are measured; see qwen-project-settings.ts's header.
-  const qwenReport = wireQwenProjectSettings(dir, envVar, DEFAULT_BASE_URL, "[7/10]");
-  log(
-    `[7/10] merged petbox MCP server + skills.directories into ${qwenReport.path} ` +
-      `(workspace scope, ${qwenReport.outcome.reason})`,
-  );
 
   // Skill bodies: `petbox` (project-scoped), `petbox-agent-factory` (on-demand, no
   // placeholders), `petbox-methodology` (thin, project-agnostic pointer at the LIVE
@@ -3496,14 +3261,7 @@ function mergeEnvIntoSettings(settingsPath: string, envMap: Record<string, strin
 const KIT_HOOK_SUFFIXES = [
   'push-session.ts"',
   'pull-memory.ts"',
-  'droid-push-session.ts"',
-  'droid-pull-memory.ts"',
   'subagent-model-gate.ts"',
-  'codex-push-session.ts"',
-  'codex-pull-memory.ts"',
-  'codex-subagent-model-gate.ts"',
-  'qwen-push-session.ts"',
-  'qwen-pull-memory.ts"',
 ];
 
 // Remove kit hook entries whose command is NOT one of the current stable commands (validCmds),
@@ -3533,35 +3291,12 @@ function pruneStaleKitHooks(hooksObj: any, validCmds: Set<string>): number {
 // write per file, so the prune costs nothing extra and cannot be skipped.
 //
 // NO MCP SERVER ENTRY IS WRITTEN AT USER SCOPE — OWNER DECISION 09.09.2026, verbatim «Нет —
-// убрать глобальную запись», answering "does qwen launched OUTSIDE any project need PetBox
-// tools?". This function used to write `mcpServers.petbox` into $QWEN_HOME/settings.json with
-// THIS run's project env-var name, and that write took a `envVar: string` parameter which is why
-// the parameter is gone now. Why it was removed, concretely: the entry is machine-global while
-// the env var it names is per-project, so it could only ever point at ONE project at a time and
-// every subsequent `wire` run silently repointed it. Measured on the owner's own box: the file
-// held `${PETBOX_SMOKE_API_KEY}` because the last `wire` had run from a throwaway smoke
-// directory, that variable was set and VALID (`whoami` → project "smoke", scopes including
-// tasks:write/memory:write/data:write), so a qwen session started outside any wired root was
-// quietly reading and WRITING another project's boards and memory. Nothing warned.
-// ACCEPTED COST, stated so nobody "fixes" it back: qwen launched outside a wired directory now
-// has no PetBox boards and no memory at all. That is the decision, not an oversight.
-// Inside a wired project nothing changes: writeProjectFiles's WORKSPACE-scope
-// `.qwen/settings.json` entry is the one that has always actually governed (defect
-// qwen-mcp-json-shadows-workspace-entry, live smoke wire-support-codex-qwen — see that
-// function's own comment): it outranks the project's `.mcp.json` (whose petbox entry is never
-// env-var resolved and would silently 401), and it resolves each project's OWN env var.
-// Regression cover: wire-qwen-user-scope-no-mcp.test.ts (a real `wire` run against a fresh
-// $HOME must leave $QWEN_HOME/settings.json with no `mcpServers` key at all).
-// See doc/agent-wiring.md.
-function installGlobalHooks(dir: string): void {
+function installGlobalHooks(_dir: string): void {
   const pushCmd = `node "${join(STABLE, "push-session.ts")}"`;
   const pullCmd = `node "${join(STABLE, "pull-memory.ts")}"`;
-  const droidPushCmd = `node "${join(STABLE, "droid-push-session.ts")}"`;
-  const droidPullCmd = `node "${join(STABLE, "droid-pull-memory.ts")}"`;
   // Claude Code ONLY — subagent-model-enforcement-hook. The Task tool's `model` spawn parameter
   // is the surface being gated, and Claude Code is the only harness where that parameter does
-  // anything (Factory Droid ignores it; opencode has no equivalent parameter at all), so this
-  // command is never added to the droid settings block below. See subagent-model-gate.ts's own
+  // anything (opencode has no equivalent parameter at all), so this command is Claude-Code-only. See subagent-model-gate.ts's own
   // header comment for the rule and why it stops at petbox-* + explicit model.
   const modelGateCmd = `node "${join(STABLE, "subagent-model-gate.ts")}"`;
   // Perf, not correctness: without a matcher this hook's node process would spawn on EVERY
@@ -3581,7 +3316,7 @@ function installGlobalHooks(dir: string): void {
   // spawn call, not assume this comment is still accurate.
   const MODEL_GATE_MATCHER = "^(Task|Agent)$";
   // Every kit hook command this run considers current — the prune keeps these, drops the rest.
-  const validCmds = new Set([pushCmd, pullCmd, droidPushCmd, droidPullCmd, modelGateCmd]);
+  const validCmds = new Set([pushCmd, pullCmd, modelGateCmd]);
 
   const settingsPath = join(homedir(), ".claude", "settings.json");
   const settings = readJson(settingsPath) ?? {};
@@ -3621,42 +3356,6 @@ function installGlobalHooks(dir: string): void {
   writeJson(settingsPath, settings);
   log(`[8/10] merged hooks into ${settingsPath}`);
 
-  // Factory Droid hooks: same JSON shape as Claude Code, merged into ~/.factory/settings.json
-  // under the `hooks` key (a documented fallback location). Droid exposes petbox tools as
-  // `mcp__petbox__*` and delivers Claude-Code-compatible snake_case payloads, so it reuses the
-  // shared protocol/append flow via its own thin hooks. No `enableHooks` flag is set: the droid
-  // hooks reference does not document one gating hook execution.
-  const droidSettingsPath = join(homedir(), ".factory", "settings.json");
-  const droidSettings = readJson(droidSettingsPath) ?? {};
-  if (!droidSettings.hooks || typeof droidSettings.hooks !== "object") droidSettings.hooks = {};
-  const prunedDroid = pruneStaleKitHooks(droidSettings.hooks, validCmds);
-  if (prunedDroid > 0) log(`[8/10] pruned ${prunedDroid} stale droid kit hook(s) not pointing at ${STABLE}.`);
-
-  const ensureDroidHook = (event: string, command: string) => {
-    const groups: any[] = Array.isArray(droidSettings.hooks[event]) ? droidSettings.hooks[event] : [];
-    const already = groups.some(
-      (g) => Array.isArray(g?.hooks) && g.hooks.some((h: any) => h?.command === command),
-    );
-    if (already) {
-      log(`[8/10] droid hook ${event} already present — skipped.`);
-      return;
-    }
-    groups.push({ hooks: [{ type: "command", command }] });
-    droidSettings.hooks[event] = groups;
-    log(`[8/10] droid hook ${event} added.`);
-  };
-
-  ensureDroidHook("Stop", droidPushCmd);
-  ensureDroidHook("SessionStart", droidPullCmd);
-  // Same migration on the Droid side. Its legacy command carried an `--agent droid` suffix, which is
-  // why the prune matches the QUOTED BASENAME (`prompt-rag.ts"`) and catches both variants.
-  const ragPrunedDroid = pruneDeadPromptRagHooks(droidSettings.hooks);
-  if (ragPrunedDroid > 0) {
-    log(`[8/10] pruned ${ragPrunedDroid} dead droid prompt-rag UserPromptSubmit hook(s) (feature removed).`);
-  }
-  writeJson(droidSettingsPath, droidSettings);
-  log(`[8/10] merged droid hooks into ${droidSettingsPath}`);
-
   // Global opencode plugin: thin shim re-exporting the kit plugin from the stable copy's file
   // URL (overwritten each run, so an old shim pointing at a checkout is replaced).
   const pluginAbs = join(STABLE, "opencode-plugin.ts");
@@ -3672,460 +3371,17 @@ export { PetboxPlugin, default } from "${pluginUrl}";
   writeFileSync(shimPath, shim, "utf8");
   log(`[8/10] wrote global opencode plugin shim ${shimPath} → ${pluginUrl}`);
 
-  // ---- Codex CLI: hooks.json + config.toml (providers, hook trust, model catalog) -----------
-  //
-  // codex-spec.md §3: an UNTRUSTED hook is skipped SILENTLY in headless codex runs — no error,
-  // no warning. Route (a): the kit computes each hook's `trusted_hash` (codex-hook-trust.ts,
-  // source-anchored) and writes it into `[hooks.state."<key>"]` in $CODEX_HOME/config.toml
-  // ALONGSIDE the hooks.json entry it describes, in the SAME run, so a hook is never live
-  // without also being pre-trusted.
-  //
-  // Providers/model_provider/model/model_catalog_json are USER-scope ONLY (codex-spec.md §1:
-  // `model_provider`/`model_providers` are on codex's PROJECT-scope denylist) — this is the
-  // only place they are written; writeProjectFiles's `.codex/config.toml` carries just
-  // `[mcp_servers.petbox]`.
-  const codexHome = codexHomeDir();
-  const codexHooksJsonPath = join(codexHome, "hooks.json");
-  const codexConfigPath = join(codexHome, "config.toml");
-  // codexCatalogPath is no longer needed here — printCodexRosterFragment (below) computes its
-  // own copy, since the fragment print was extracted out of this function.
-
-  const codexPullCmd = `node "${join(STABLE, "codex-pull-memory.ts")}"`;
-  const codexPushCmd = `node "${join(STABLE, "codex-push-session.ts")}"`;
-  const codexGateCmd = `node "${join(STABLE, "codex-subagent-model-gate.ts")}"`;
-
-  // hooks.json: the SAME `{event: [{matcher?, hooks:[{...}]}]}` shape Claude Code/Droid
-  // settings.json hooks use (codex-spec.md §3's validated shape), so pruneStaleKitHooks is
-  // reused unchanged; only the handler object's own fields differ (camelCase timeout/
-  // commandWindows). `command` AND `commandWindows` are always written IDENTICAL: codex uses
-  // `commandWindows` INSTEAD of `command` on Windows (discovery.rs:513-517) for BOTH execution
-  // and the trust hash's normalized `command` field (codex-hook-trust.ts's header) — writing the
-  // same value to both means "which one wins" never matters, on any platform.
-  const codexHooksDoc = readJson(codexHooksJsonPath) ?? {};
-  if (typeof codexHooksDoc.description !== "string") codexHooksDoc.description = "petbox-wire";
-  if (!codexHooksDoc.hooks || typeof codexHooksDoc.hooks !== "object") codexHooksDoc.hooks = {};
-  const codexValidCmds = new Set([codexPullCmd, codexPushCmd, codexGateCmd]);
-  const prunedCodex = pruneStaleKitHooks(codexHooksDoc.hooks, codexValidCmds);
-  if (prunedCodex > 0) {
-    log(`[8/10] pruned ${prunedCodex} stale codex kit hook(s) not pointing at ${STABLE}.`);
-  }
-
-  const ensureCodexHook = (
-    event: string,
-    command: string,
-    opts: { matcher?: string; timeoutSec?: number } = {},
-  ): { groupIndex: number; handlerIndex: number } => {
-    const groups: any[] = Array.isArray(codexHooksDoc.hooks[event]) ? codexHooksDoc.hooks[event] : [];
-    for (let gi = 0; gi < groups.length; gi++) {
-      const g = groups[gi];
-      if (!g || !Array.isArray(g.hooks)) continue;
-      for (let hi = 0; hi < g.hooks.length; hi++) {
-        if (g.hooks[hi]?.command === command) {
-          log(`[8/10] codex hook ${event} already present — skipped.`);
-          return { groupIndex: gi, handlerIndex: hi };
-        }
-      }
-    }
-    const handler: any = { type: "command", command, commandWindows: command };
-    if (opts.timeoutSec !== undefined) handler.timeout = opts.timeoutSec;
-    const group: any = { hooks: [handler] };
-    if (opts.matcher !== undefined) group.matcher = opts.matcher;
-    groups.push(group);
-    codexHooksDoc.hooks[event] = groups;
-    log(`[8/10] codex hook ${event} added.`);
-    return { groupIndex: groups.length - 1, handlerIndex: 0 };
-  };
-
-  // Timeouts: SessionStart/PreToolUse use codex-spec.md §3's own validated example values (30,
-  // 15) — the general branch of normalize_command_hook has no upper clamp, so these apply
-  // as-is. SessionEnd is DIFFERENT from that same spec example: codex clamps SessionEnd (and
-  // Interrupt) to a HARD [1,3]-second ceiling regardless of configured value
-  // (discovery.rs:742-763) — writing 30 here (as the spec's own example TOML does) would still
-  // only ever run for 3s and, worse, would make the pre-computed trust hash WRONG (the hash
-  // must hash the CLAMPED value, not the configured one) — see codex-push-session.ts's own
-  // header for the operational consequence. So this writes 3, matching what codex actually
-  // enforces, not what the spec's illustrative example happened to show.
-  const codexStartPos = ensureCodexHook("SessionStart", codexPullCmd, { timeoutSec: 30 });
-  const codexEndPos = ensureCodexHook("SessionEnd", codexPushCmd, { timeoutSec: 3 });
-  const codexGatePos = ensureCodexHook("PreToolUse", codexGateCmd, {
-    matcher: "spawn_agent",
-    timeoutSec: 15,
-  });
-
-  writeJson(codexHooksJsonPath, codexHooksDoc);
-  log(`[8/10] merged codex hooks into ${codexHooksJsonPath}`);
-
-  // config.toml: pre-trusted [hooks.state] entries for the three hooks just written above, plus
-  // the wired project's trust entry. NOTHING ELSE.
-  //
-  // OWNER DECISION 09.09.2026, verbatim «и назад тоже. все унифицировать» (task
-  // wire-codex-config-print-fragment): the kit STOPPED writing `model_providers.*`,
-  // `model_provider`, `model`, `http_headers` and `model_catalog_json` here, and stopped writing
-  // the `petbox-model-catalog.json` those keys point at — the same scope boundary already applied
-  // to qwen (see the qwen block below), applied backwards to codex. Two concrete harms went with
-  // the old behaviour: a SINGLE static `x-opencode-session` uuid minted per install collapsed
-  // every conversation on this machine into one prompt-cache bucket, and `context_window` was the
-  // kit's own unverified 128000 against a measured 1048576.
-  //
-  // What replaced it is NOT silence. Dropping the catalog quietly would have cost every codex
-  // role the `apply_patch` tool (9 tools instead of 10, measured) and swapped its window for
-  // codex's 272000 fallback — exit 0, no warning anywhere. So the print is LOUD and the
-  // divergence check names that consequence: see the block after the trust entries below, and
-  // codex-config-fragment.ts's own header.
-  let codexBlocks: readonly TomlBlock[] = parseTomlBlocks(readText(codexConfigPath));
-
-  const codexTrustEntries: { key: string; hash: string }[] = [
-    {
-      key: codexHookStateKey(
-        codexHooksJsonPath,
-        "SessionStart",
-        codexStartPos.groupIndex,
-        codexStartPos.handlerIndex,
-      ),
-      hash: computeCodexHookTrustHash({ event: "SessionStart", command: codexPullCmd, timeoutSec: 30 }),
-    },
-    {
-      key: codexHookStateKey(codexHooksJsonPath, "SessionEnd", codexEndPos.groupIndex, codexEndPos.handlerIndex),
-      hash: computeCodexHookTrustHash({ event: "SessionEnd", command: codexPushCmd, timeoutSec: 3 }),
-    },
-    {
-      key: codexHookStateKey(
-        codexHooksJsonPath,
-        "PreToolUse",
-        codexGatePos.groupIndex,
-        codexGatePos.handlerIndex,
-      ),
-      hash: computeCodexHookTrustHash({
-        event: "PreToolUse",
-        matcher: "spawn_agent",
-        command: codexGateCmd,
-        timeoutSec: 15,
-      }),
-    },
-  ];
-  for (const entry of codexTrustEntries) {
-    codexBlocks = upsertBlock(codexBlocks, `hooks.state.${tomlString(entry.key)}`, buildHookStateBlock(entry.hash));
-  }
-
-  // Trust the wired project directory (defect codex-mcp-inert-untrusted-project, live smoke
-  // wire-support-codex-qwen) — see applyCodexProjectTrust's own header comment (codex-toml.ts)
-  // for why this is required at all and what it never touches.
-  const codexTrust = applyCodexProjectTrust(codexBlocks, dir);
-  codexBlocks = codexTrust.blocks;
-  if (codexTrust.outcome === "already-trusted") {
-    log(`[8/10] codex project trust: ${dir} already trusted in ${codexConfigPath} — skipped.`);
-  } else if (codexTrust.outcome === "left-existing") {
-    log(
-      `[8/10] codex project trust: ${codexConfigPath} already sets trust_level = ` +
-        `${codexTrust.existingValue} for ${dir} — an operator's own choice, left as-is. ` +
-        `mcp_servers.petbox for this project stays inert until you trust it yourself ` +
-        `(codex's own trust prompt, or set trust_level = "trusted" by hand).`,
-    );
-  } else {
-    log(
-      `[8/10] codex project trust: marked ${dir} trusted in ${codexConfigPath} ` +
-        `(required for mcp_servers.petbox to load — codex config/src/loader/mod.rs).`,
-    );
-  }
-
-  writeText(codexConfigPath, serializeTomlBlocks(codexBlocks));
-  log(
-    `[8/10] merged codex config into ${codexConfigPath} (${codexTrustEntries.length} hook trust ` +
-      `entries + project trust only — model_providers/model_provider/model/http_headers/` +
-      `model_catalog_json are printed, never written).`,
-  );
-
-  // The codex counterpart of the qwen fragment block below: compare the LIVE config.toml and the
-  // catalog it points at against the roster, and print the ready-to-paste fragment when they
-  // diverge. Extracted to printCodexRosterFragment (task role-model-bindings-review-refactor,
-  // remainder E) so every roles.json write path — not only this full `wire` run's step 8 — can
-  // show the SAME up-to-date fragment right after it writes, not only on the next full wire.
-  printCodexRosterFragment("[8/10]", homedir());
-
-  // ---- Qwen Code: everything in ONE user-scope settings.json ----------------------------------
-  //
-  // Unlike codex, qwen needs no separate hooks.json and no hook-trust hashing: qwen's own hook
-  // schema nests `{matcher?, hooks:[{...}]}` groups directly under `settings.json`'s `hooks` key
-  // (qwen-spec.md §3 — the SAME shape Claude Code's settings.json hooks already use, so
-  // pruneStaleKitHooks/the ensureHook closure pattern below are reused, not reinvented), and
-  // folder trust is DISABLED by default (qwen-spec.md §1: `security.folderTrust.enabled` default
-  // false, and when disabled every folder reports trusted) — a user-scope hook is ALSO always
-  // honored regardless of trust (qwen-spec.md §1) — so there is no codex-style "untrusted hook is
-  // silently skipped" trap to defend against here.
-  //
-  // mcpServers.petbox is NOT written here (owner decision 09.09.2026 — see this function's own
-  // header for the measured cross-project leak that motivated it and the accepted cost). The ONLY
-  // petbox MCP entry the kit writes for qwen is writeProjectFiles's WORKSPACE-scope
-  // `.qwen/settings.json` one (defect qwen-mcp-json-shadows-workspace-entry — see that entry's own
-  // comment): it outranks the project's `.mcp.json` in qwen's own precedence order, and unlike
-  // `.mcp.json` it is env-var-resolved. Workspace scope IS gated for an interactive run
-  // (mcp-server-config.ts's isGatedMcpScope), same as project scope; this kit deliberately does
-  // NOT pre-approve it (an approval hash bakes in the RESOLVED — i.e. literal-key — config, so a
-  // later key rotation would silently invalidate it) — headless callers pass
-  // `--approval-mode yolo` instead, and an interactive user gets a one-time prompt (finishWireRun
-  // in self-smoke.ts).
-  //
-  // security.auth.selectedType/modelProviders/agents.modelGrades are also written here (qwen-spec.md
-  // §7/§11/§12): `modelProviders` has `mergeStrategy: REPLACE`, so the whole map is regenerated
-  // each run (same discipline as codex's provider blocks), and `agents.modelGrades` must be
-  // seeded or EVERY spawn-time `model` parameter is rejected (qwen-spec.md §6).
-  const qwenHome = qwenHomeDir();
-  const qwenSettingsPath = join(qwenHome, "settings.json");
-  const qwenSettings = readJson(qwenSettingsPath) ?? {};
-
-  const qwenPullCmd = `node "${join(STABLE, "qwen-pull-memory.ts")}"`;
-  const qwenPushCmd = `node "${join(STABLE, "qwen-push-session.ts")}"`;
-  // Reuses the SAME PreToolUse gate script Claude Code installs (modelGateCmd, above) — qwen's
-  // Agent tool params are byte-identical to Claude Code's Task/Agent tool (`subagent_type` +
-  // optional `model`, verified live in the installed clone, agent.ts:225/718), so no payload
-  // adapter is needed the way codex's `agent_type` field required one (codex-subagent-model-
-  // gate.ts). Reusing evaluateModelGate's SAME policy, not a second one, per this task's brief.
-  const qwenGateCmd = modelGateCmd;
-
-  if (!qwenSettings.hooks || typeof qwenSettings.hooks !== "object") qwenSettings.hooks = {};
-  const qwenValidCmds = new Set([qwenPullCmd, qwenPushCmd, qwenGateCmd]);
-  const prunedQwen = pruneStaleKitHooks(qwenSettings.hooks, qwenValidCmds);
-  if (prunedQwen > 0) {
-    log(`[8/10] pruned ${prunedQwen} stale qwen kit hook(s) not pointing at ${STABLE}.`);
-  }
-
-  // Qwen HookDefinition shape (qwen-spec.md §3, types.ts:215-219): {matcher?, hooks:[HookConfig]}
-  // — hooks.<Event> is CONCAT-merged across scopes, so appending a group here is safe. `timeout`
-  // is MILLISECONDS for qwen (default 60000) — deliberately NOT the codex second-based numbers
-  // (this task's brief). No hook here is ever marked `"async": true` — critical for SessionStart
-  // specifically (qwen-spec.md §3: the async path returns no `additionalContext` at all before
-  // the first model request is built) — so `async` is simply never set on any of these.
-  //
-  // `shell: "powershell"` on win32 (task qwen-stop-hook-path): measured live against the
-  // installed 0.23.0 clone's own getShellConfigForHook (chunk-4F7GQGXB.js:151533-151551) — with
-  // no `shell` set, a hook falls through to getShellConfiguration(), which on a plain Windows
-  // shell (no MSYSTEM/git-bash markers — the owner's actual interactive terminal) resolves to
-  // cmd.exe (argsPrefix ["/d","/s","/c"]). Reproduced the EXACT node spawn(executable,
-  // [...argsPrefix, command], {shell:false}) call qwen's hookRunner makes with our real
-  // `node "<STABLE path>"` command string: node's own Windows argv auto-quoting (triggered by the
-  // command string's embedded space+quotes) double-escapes the inner `"` as `\"`, which cmd.exe's
-  // OWN command-line parser does NOT unescape (cmd has no backslash-quote convention) — the
-  // literal `\"` survives into the parsed token, landing INSIDE the path passed to node, which
-  // then resolves it relative to cwd because the corrupted string no longer starts with a bare
-  // drive letter. That is the reported symptom byte-for-byte: `Cannot find module
-  // 'C:\"C:\...\qwen-push-session.ts"'`. Forcing `shell: "powershell"` picks
-  // getShellConfigForHook's OTHER branch (executable "powershell", argsPrefix
-  // ["-Command"]) — powershell.exe's own argv parsing DOES follow the standard
-  // CommandLineToArgvW/MSVCRT convention that node's escaping targets, so it correctly recovers
-  // the original string and hands node the clean, unquoted path. Measured working end-to-end with
-  // the identical spawn call (exit 0, target script's process.argv came back byte-exact, no cwd-
-  // relative corruption). Non-Windows is untouched: getShellConfigForHook maps any non-"powershell"
-  // `shell` value to bash, and the default (no `shell` key) is already bash's own argsPrefix
-  // ["-c"], which does not exhibit this corruption — the mis-escape is a cmd.exe-specific gap in
-  // node's Windows quoting, not a general shell one.
-  const ensureQwenHook = (event: string, command: string, opts: { matcher?: string; timeoutMs: number }) => {
-    const wantShell = process.platform === "win32" ? "powershell" : undefined;
-    const groups: any[] = Array.isArray(qwenSettings.hooks[event]) ? qwenSettings.hooks[event] : [];
-    // Match on command AND shell, not command alone: an existing group installed before this
-    // fix (no `shell` field, quietly broken on win32 — see this closure's header comment) must
-    // NOT be treated as "already present" on a re-run, or the owner's already-installed, already-
-    // corrupt hook survives every future `wire` forever. Stale-shell groups for this exact
-    // command are dropped so the corrected handler below replaces them (this is idempotent
-    // upgrade repair, not routine pruning — pruneStaleKitHooks above only drops commands whose
-    // PATH no longer matches STABLE, so it never touches this case).
-    for (const g of groups) {
-      if (!Array.isArray(g?.hooks)) continue;
-      g.hooks = g.hooks.filter((h: any) => !(h?.command === command && h?.shell !== wantShell));
-    }
-    qwenSettings.hooks[event] = groups.filter(
-      (g) => !(g && Array.isArray(g.hooks) && g.hooks.length === 0),
-    );
-    const already = qwenSettings.hooks[event].some(
-      (g: any) => Array.isArray(g?.hooks) && g.hooks.some((h: any) => h?.command === command && h?.shell === wantShell),
-    );
-    if (already) {
-      log(`[8/10] qwen hook ${event} already present — skipped.`);
-      return;
-    }
-    const handler: any = { type: "command", command, timeout: opts.timeoutMs };
-    if (wantShell !== undefined) handler.shell = wantShell;
-    const group: any = { hooks: [handler] };
-    if (opts.matcher !== undefined) group.matcher = opts.matcher;
-    qwenSettings.hooks[event].push(group);
-    log(`[8/10] qwen hook ${event} added.`);
-  };
-
-  ensureQwenHook("SessionStart", qwenPullCmd, { timeoutMs: 10000 });
-  // Stop AND StopFailure both point at the SAME push script (qwen-push-session.ts's own header):
-  // StopFailure fires INSTEAD of Stop when a turn dies on an API error, so both must be hooked
-  // for guaranteed coverage. Stop/StopFailure have NO matcher target (qwen-spec.md §3).
-  ensureQwenHook("Stop", qwenPushCmd, { timeoutMs: 15000 });
-  ensureQwenHook("StopFailure", qwenPushCmd, { timeoutMs: 15000 });
-  // Matcher = "agent" (the tool's CANONICAL/internal name, `ToolNames.AGENT`, NOT the "Agent"
-  // display name — verified live in the installed clone: coreToolScheduler.ts's `canonicalName`
-  // is what `firePreToolUseHook` receives as `toolName`, and `tool_name` on the hook payload is
-  // that same canonical name). Same perf rationale as Claude Code's own matcher (wire.ts's
-  // MODEL_GATE_MATCHER comment): scopes the process spawn to spawn-tool calls only.
-  ensureQwenHook("PreToolUse", qwenGateCmd, { matcher: "agent", timeoutMs: 5000 });
-
-  // mcpServers.petbox — DELIBERATELY ABSENT (owner decision 09.09.2026; see this function's
-  // header). Nothing is written under `mcpServers` at user scope, and nothing pre-existing there
-  // is pruned either: a hand-added entry of the owner's own is not this kit's to delete, and the
-  // one stale entry the kit itself had left behind was removed by hand, once, with a backup.
-  // buildQwenMcpServerEntry still has exactly one caller — writeProjectFiles's workspace-scope
-  // write (qwen-mcp-entry.ts is still the single source of truth for that shape).
-
-  // security.auth.selectedType — the owner's live ~/.qwen/settings.json was found with
-  // `selectedType: "qwen-oauth"` alongside an unrelated apiKey/baseUrl pair (qwen-spec.md §7's
-  // own "inconsistent state" note) — qwen-oauth ignores both, so nothing resolved. Switching to
-  // "openai" is what makes the modelProviders block below actually take effect.
-  if (!qwenSettings.security || typeof qwenSettings.security !== "object") qwenSettings.security = {};
-  if (!qwenSettings.security.auth || typeof qwenSettings.security.auth !== "object") {
-    qwenSettings.security.auth = {};
-  }
-  qwenSettings.security.auth.selectedType = "openai";
-
-  // modelProviders / providerProtocol / agents.modelGrades / outboundCorrelation —
-  // OWNER DECISION 09.09.2026 (task wire-print-config-fragment): the kit STOPPED writing these.
-  // They used to be regenerated whole every run (`modelProviders`/`providerProtocol` merge as
-  // REPLACE, packages/cli settingsSchema.ts) — on this hand-configured machine that silently
-  // destroyed a working three-leg layout: `${session_id}` (qwen's own per-request template,
-  // QwenLM/qwen-code#11282) collapsed to a static uuid, `contextWindowSize` vanished (~1M context
-  // fell back to a ~200k default), and `modelGrades` shrank to two ids. Provider entries are
-  // hermetic — a top-level `model.generationConfig` does not fill a missing provider field — so
-  // there was no way to merge around this short of not writing the map at all.
-  //
-  // The kit's role in this now stops at PRINTING a ready-to-paste fragment (qwen-config-
-  // fragment.ts, built from qwen-model-catalog.ts's known ids + this machine's roles.json role→
-  // model bindings, so `petbox-wire model set <role> <id> --agent qwen` changes the printed
-  // `agents.modelGrades`/`model.name`) and WARNING when the live config's own modelProviders/
-  // providerProtocol/modelGrades/outboundCorrelation/model.name diverge from what that roster
-  // expects — never auto-fixing (task brief: "если фрагмент уже присутствует — кит говорит, что
-  // присутствует, и не трогает"; `model.name` specifically is the owner's own `/model`-picker
-  // choice — task qwen-model-name-into-fragment). See the wiki page `qwen-three-provider-legs-
-  // howto` for the full manual howto this compiles.
-  // Extracted to printQwenRosterFragment (task role-model-bindings-review-refactor, remainder E) —
-  // same reasoning as printCodexRosterFragment above: every roles.json write path calls this, not
-  // only this full `wire` run's step 8. Reads the settings file fresh from disk rather than the
-  // in-memory `qwenSettings` this function has been mutating above — the fields this check reads
-  // (modelProviders/providerProtocol/agents.modelGrades/outboundCorrelation) are none of
-  // the ones this function's own hooks/security.auth mutations touch, so a fresh read
-  // is equivalent, and it is what makes the function callable with no coupling to this one.
-  printQwenRosterFragment("[8/10]", homedir());
-
-  // model.name — task qwen-model-name-into-fragment, owner decision 09.09.2026: the kit STOPPED
-  // writing this key too (previously set unconditionally to fix defect qwen-dead-default-model —
-  // live smoke, wire-support-codex-qwen — a stale value like "coder-model" matching no
-  // `modelProviders.<key>[].id`, which made a bare `qwen` run fall through to `security.auth`'s
-  // own apiKey/baseUrl instead of the routing this kit wires). That fix over-corrected: qwen
-  // itself treats `model.name` as a USER-CHOICE key, persisted as a pair with `model.baseUrl`
-  // every time the owner picks a model via `/model` — the kit's write replaced only the `name`
-  // half of that pair, so every `wire` run silently reverted the owner's own `/model` pick
-  // (measured: the now-stale `baseUrl` then matches no provider, and qwen falls back to a
-  // hardcoded default leg — a warning at startup, and the wrong model in use). `model.name` is
-  // now PRINTED ONLY, as part of the same fragment as agents.modelGrades (qwen-config-fragment.ts,
-  // findQwenConfigDivergence above already covers the "live value resolves to nothing" case with a
-  // warning, never a rewrite) — never written here.
-
-  // agents.modelGrades — NOT written (see the modelProviders block above): printed only, as part
-  // of the same fragment, since it gates the Agent tool's spawn-time `model` PARAMETER (a
-  // DIFFERENT thing from a role file's own `model:` frontmatter field, which is never gated) and
-  // an unseeded machine rejects EVERY explicit spawn-time `model` with an empty `Available:` list.
-
-  writeJson(qwenSettingsPath, qwenSettings);
-  log(
-    `[8/10] merged qwen settings into ${qwenSettingsPath} (hooks, ` +
-      `security.auth.selectedType=openai — mcpServers.petbox is NOT written at user scope ` +
-      `(owner decision 09.09.2026: qwen outside a wired project gets no petbox tools); ` +
-      `modelProviders/providerProtocol/agents.modelGrades/outboundCorrelation/model.name ` +
-      `are printed only, never written).`,
-  );
-}
-
-// ---- printed-fragment refresh, callable from ANY roles.json write path ------------------------
-// (task role-model-bindings-review-refactor, remainder E, defect #7: before this, the codex/qwen
-// fragment checks only ever ran inside installGlobalHooks, i.e. only on a full `wire` run's step
-// 8 — `model set`/`model unset`/`profile use`/a standalone `apply` all wrote roles.json without
-// ever re-printing whether the machine's codex config.toml / qwen settings.json still matched it.
-// Pure extraction of the two blocks installGlobalHooks used to inline (see the calls above) —
-// same divergence checks, same output, just reachable from more than one call site now.
-
-/** Compare the live codex config.toml + the catalog it points at against roles.json's ACTIVE
- * profile, and print the ready-to-paste fragment when they diverge. `label` is the caller's own
- * step/command tag, so the printed lines read as coming from whichever command actually ran. */
-function printCodexRosterFragment(label: string, homeDir: string = homedir()): void {
-  const codexHome = codexHomeDir(homeDir);
-  const codexConfigPath = join(codexHome, "config.toml");
-  const codexCatalogPath = join(codexHome, CODEX_CATALOG_FILE_NAME);
-  const codexRolesData = loadRoles(homeDir);
-  const liveConfigText = readText(codexConfigPath);
-  const livePathRaw = readCodexCatalogPathFromConfig(liveConfigText);
-  const livePath = livePathRaw === undefined ? undefined : resolve(codexHome, livePathRaw);
-  let liveCatalog: unknown;
-  let catalogError: string | undefined;
-  if (livePath !== undefined) {
-    try {
-      liveCatalog = JSON.parse(readFileSync(livePath, "utf8"));
-    } catch (e) {
-      catalogError = e instanceof Error ? e.message : String(e);
-    }
-  }
-  const divergence = findCodexConfigDivergence(
-    { configText: liveConfigText, catalog: liveCatalog, catalogError },
-    codexRolesData,
-  );
-  if (divergence.warnings.length === 0) {
-    log(
-      `${label} codex model_providers/model_provider/model/model_catalog_json at ` +
-        `${codexConfigPath} (catalog: ${livePath}) already match the kit's roster — nothing to paste.`,
-    );
-  } else {
-    console.error(
-      `${label} codex config at ${codexConfigPath} diverges from the kit's roster in ` +
-        `${divergence.warnings.length} way(s). The kit does NOT write these keys (owner ` +
-        `decision 09.09.2026) — until you paste the fragment below, codex roles here can run ` +
-        `WITHOUT the apply_patch tool and on the wrong context window, at exit 0 and with no ` +
-        `warning from codex itself:`,
-    );
-    for (const w of divergence.warnings) console.error(`  - ${w}`);
-    console.error(renderCodexConfigFragmentText(codexRolesData, codexCatalogPath).text);
-  }
-  for (const n of divergence.notes) log(`${label} codex config note: ${n}`);
-}
-
-/** Compare the live qwen settings.json against roles.json's ACTIVE profile, and print the
- * ready-to-paste fragment when they diverge. Reads settings.json fresh from disk — never coupled
- * to installGlobalHooks's own in-memory mutations (see its call site's comment). */
-function printQwenRosterFragment(label: string, homeDir: string = homedir()): void {
-  const qwenHome = qwenHomeDir(homeDir);
-  const qwenSettingsPath = join(qwenHome, "settings.json");
-  const qwenSettings = readJson(qwenSettingsPath) ?? {};
-  const qwenRolesData = loadRoles(homeDir);
-  const divergence = findQwenConfigDivergence(qwenSettings, qwenRolesData);
-  if (divergence.warnings.length === 0) {
-    log(
-      `${label} qwen modelProviders/providerProtocol/agents.modelGrades/outboundCorrelation/` +
-        `model.name at ${qwenSettingsPath} already match the kit's roster — nothing to paste.`,
-    );
-  } else {
-    console.error(
-      `${label} qwen config at ${qwenSettingsPath} diverges from the kit's roster in ` +
-        `${divergence.warnings.length} way(s) — the kit does NOT write these keys (owner ` +
-        `decision 09.09.2026); paste the fragment below yourself:`,
-    );
-    for (const w of divergence.warnings) console.error(`  - ${w}`);
-    log(renderQwenConfigFragmentText(qwenRolesData, qwenSettings));
-  }
-  for (const n of divergence.notes) log(`${label} qwen config note: ${n}`);
 }
 
 /**
  * Everything a roles.json write path can safely refresh WITHOUT a separate `wire`/`apply` call
- * (acceptance #4): both PRINTED fragments always (they are machine-scoped, independent of
- * roleScope), and the WRITTEN per-harness role files (applyUserRoles) only when this machine's
+ * (acceptance #4): the WRITTEN per-harness role files (applyUserRoles) only when this machine's
  * roleScope is "user" — applyUserRoles needs no project cwd at all (its own doc comment), so it is
  * always safe to call from here; roleScope "project" needs a project cwd this command was never
  * given (a bare `model set` has no idea which project to render into), so that case is left on
  * the existing "next: petbox-wire apply" hint instead of guessing a directory.
  */
 async function refreshDerivedArtifactsAfterRolesWrite(label: string): Promise<void> {
-  printCodexRosterFragment(`${label}:`);
-  printQwenRosterFragment(`${label}:`);
   const { scope } = resolveRoleScope(undefined, homedir());
   if (scope !== "user") {
     log(
@@ -4283,7 +3539,6 @@ function seedDefaultRoleBindingsIfMissing(label: string): void {
   const migrated = loaded.migrations.length > 0;
   if (!changed && !migrated) {
     log(`${label} roles: ${rolesPath()} already exists — left as-is (existing bindings kept).`);
-    logUnregisteredModelWarnings(label, after);
     logProviderInconsistencies(label, after);
     return;
   }
@@ -4293,7 +3548,6 @@ function seedDefaultRoleBindingsIfMissing(label: string): void {
       `${label} roles: ${rolesPath()} rewritten at format v${ROLES_FORMAT_VERSION} ` +
         `(origin + provider recorded per binding); no seed binding was missing.`,
     );
-    logUnregisteredModelWarnings(label, after);
     logProviderInconsistencies(label, after);
     return;
   }
@@ -4323,7 +3577,6 @@ function seedDefaultRoleBindingsIfMissing(label: string): void {
           `left byte-for-byte; kit-set ones are refreshed to the current defaults and reported ` +
           `above).`,
   );
-  logUnregisteredModelWarnings(label, after);
   logProviderInconsistencies(label, after);
 }
 
@@ -4395,27 +3648,6 @@ function logProviderInconsistencies(label: string, data: RolesFile): void {
       `own model value. Warning only: nothing was rewritten or blocked.`,
   );
   for (const i of issues) console.error(`  - ${i}`);
-}
-
-// Runs on EVERY seedDefaultRoleBindingsIfMissing call — both the freshly-seeded/newly-changed
-// path and the no-op "already exists, left as-is" path — because the gap this closes
-// (task wire-support-codex-qwen, silent-misroute follow-up) is specifically about bindings
-// seedMissingRoleBindings deliberately never touches: a profile that already had a codex/qwen
-// entry before the kit's own seed values changed keeps its OLD id forever, invisibly, exactly
-// because the seeder is purely additive. Warn-only (findUnregisteredRoleBindings never mutates
-// roles.json or blocks the run) — see model-registration-check.ts's header for the full
-// consequence-by-harness reasoning. Runs for BOTH `wire`'s step 11 and the standalone `apply`
-// subcommand, since both call seedDefaultRoleBindingsIfMissing (this file's own comment on that
-// function) — a single hook point instead of two call sites that could drift.
-function logUnregisteredModelWarnings(label: string, data: RolesFile): void {
-  const warnings = findUnregisteredRoleBindings(data);
-  if (warnings.length === 0) return;
-  console.error(
-    `${label} roles: ${warnings.length} role binding(s) name a model id the kit does not ` +
-      `currently register — see roles.ts's CODEX_ROLE_MODEL_SEED/QWEN_ROLE_MODEL_SEED for what ` +
-      `changed. Warning only: nothing was rewritten or blocked.`,
-  );
-  for (const w of warnings) console.error(`  - ${w}`);
 }
 
 // ---- main ------------------------------------------------------------------

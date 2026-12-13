@@ -59,7 +59,7 @@ function runWire(cwd: string, homeDir: string, args: string[]): { out: string; s
   return { out: (res.stdout ?? "") + (res.stderr ?? ""), status: res.status };
 }
 
-const USER_ROLE_DIRS = [".claude/agents", ".config/opencode/agents", ".factory/droids"] as const;
+const USER_ROLE_DIRS = [".claude/agents", ".config/opencode/agents"] as const;
 
 function snapshotUserRoleFiles(homeDir: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -93,7 +93,7 @@ test(
       const first = runWire(projSystem, homeDir, ["apply", "--roles=user"]);
       assert.equal(first.status, WIRE_EXIT.ok, `run from the $system-shaped dir failed; output:\n${first.out}`);
       const afterSystem = snapshotUserRoleFiles(homeDir);
-      assert.equal(Object.keys(afterSystem).length, 15, `expected 15 files; output:\n${first.out}`);
+      assert.equal(Object.keys(afterSystem).length, 10, `expected 10 files; output:\n${first.out}`);
 
       const workerFile = afterSystem[".claude/agents/petbox-worker.md"];
       assert.ok(workerFile, `no worker profile file was written; output:\n${first.out}`);
@@ -127,14 +127,14 @@ test(
   },
 );
 
-test("apply --roles=user --offline: an UNREGISTERED cwd with no layers at all still renders the full 15-file baseline", () => {
+test("apply --roles=user --offline: an UNREGISTERED cwd with no layers at all still renders the full 10-file baseline", () => {
   const homeDir = freshDir("petbox-cwd-indep-unreg-home-");
   const proj = freshDir("petbox-cwd-indep-unreg-proj-"); // never written to projects.json
   try {
     const run = runWire(proj, homeDir, ["apply", "--offline", "--roles=user"]);
     assert.equal(run.status, WIRE_EXIT.ok, `output:\n${run.out}`);
     const files = snapshotUserRoleFiles(homeDir);
-    assert.equal(Object.keys(files).length, 15, `output:\n${run.out}`);
+    assert.equal(Object.keys(files).length, 10, `output:\n${run.out}`);
     assert.match(
       run.out,
       /roles:user\]: layers=1: base\[kit v\S+\] .*default-agents\.json/,

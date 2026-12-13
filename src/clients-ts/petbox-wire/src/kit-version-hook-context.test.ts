@@ -190,7 +190,7 @@ function describeSpawnFailure(label: string, res: { status: number | null; stdou
 
 declare const Bun: unknown;
 
-test("real `wire.ts update` writes the kit-version stamp, and pull-memory.ts / droid-pull-memory.ts spawned from that real mirror carry a non-\"unknown\" kit identifier in the SessionStart banner", async () => {
+test("real `wire.ts update` writes the kit-version stamp, and pull-memory.ts spawned from that real mirror carries a non-\"unknown\" kit identifier in the SessionStart banner", async () => {
   const homeDir = freshDir("petbox-kv-update-home-");
   const { close, port } = await startFastFakeCanonServer();
   try {
@@ -224,17 +224,6 @@ test("real `wire.ts update` writes the kit-version stamp, and pull-memory.ts / d
       ccHook.stdout,
       /kit v(?!unknown\b)\S/,
       `claude-code SessionStart banner must name a real kit identifier, not "unknown" — got: ${JSON.stringify(ccHook.stdout.slice(0, 400))}`,
-    );
-
-    // Droid's hook, same real mirror. Output is JSON-wrapped (hookSpecificOutput.additionalContext).
-    const droidHook = runHookSync(join(homeDir, ".petbox", "wire", "droid-pull-memory.ts"), input, env, projectDir);
-    assert.equal(droidHook.status, 0, `droid-pull-memory.ts (mirror) failed: ${droidHook.stderr}`);
-    const droidOut = JSON.parse(droidHook.stdout);
-    const droidContext: string = droidOut.hookSpecificOutput.additionalContext;
-    assert.match(
-      droidContext,
-      /kit v(?!unknown\b)\S/,
-      `droid SessionStart banner must name a real kit identifier, not "unknown" — got: ${JSON.stringify(droidContext.slice(0, 400))}`,
     );
   } finally {
     await close();

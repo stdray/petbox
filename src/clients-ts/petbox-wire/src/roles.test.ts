@@ -8,14 +8,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
-  CODEX_ROLE_MODEL_SEED,
   DEFAULT_ROLE_MODEL_SEED,
   formatResolvedBinding,
   HARNESS_ROLE_MODEL_SEEDS,
   isEmptyRoles,
   loadRoles,
   makeRoleBinding,
-  QWEN_ROLE_MODEL_SEED,
   resetRoleModelSlice,
   resetRoleModelToKitDefault,
   resolveAgentRoles,
@@ -225,51 +223,6 @@ test("resolveAgentRoles / resolveObservedBinding do not invent defaults", () => 
   }
 });
 
-test("factory-droid alias resolves to canonical droid (session agent id)", () => {
-  const home = freshHome();
-  try {
-    saveRoles(
-      {
-        formatVersion: ROLES_FORMAT_VERSION,
-        activeProfile: "default",
-        profiles: {
-          default: {
-            agents: {
-              // legacy / display name in roles.json
-              "factory-droid": {
-                roles: {
-                  orchestrator: makeRoleBinding("factory-droid", "deepseek-v4-pro"),
-                  worker: makeRoleBinding("factory-droid", "deepseek-v4-pro"),
-                },
-              },
-            },
-          },
-        },
-      },
-      home,
-    );
-    // push-session / droid-push stamps agent:"droid" — must find factory-droid bucket
-    assert.deepEqual(resolveAgentRoles(loadRoles(home), "droid"), {
-      orchestrator: "deepseek-v4-pro",
-      worker: "deepseek-v4-pro",
-    });
-    assert.deepEqual(resolveAgentRoles(loadRoles(home), "factory-droid"), {
-      orchestrator: "deepseek-v4-pro",
-      worker: "deepseek-v4-pro",
-    });
-    const obs = resolveObservedBinding("droid", home);
-    assert.deepEqual(obs, {
-      profile: "default",
-      agent: "droid", // stamp always uses canonical id
-      roles: { orchestrator: "deepseek-v4-pro", worker: "deepseek-v4-pro" },
-    });
-    // looking up via alias still stamps canonical agent id
-    assert.equal(resolveObservedBinding("factory-droid", home)?.agent, "droid");
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
-
 test("formatResolvedBinding surfaces empty vs populated", () => {
   const home = freshHome();
   try {
@@ -355,12 +308,12 @@ test("setRoleModel: foreign-shaped id writes anyway with --allow-unknown-model, 
   });
 });
 
-test("setRoleModel: open-policy harness (droid) never blocks, never warns", () => {
+test("setRoleModel: open-policy harness (opencode) never blocks, never warns", () => {
   const data = EMPTY_ROLES;
   const result = setRoleModel(data, {
-    agent: "droid",
+    agent: "opencode",
     role: "worker",
-    model: "custom:DeepSeek-V4-Pro-0",
+    model: "deepseek/deepseek-v4-pro",
   });
   assert.equal(result.ok, true);
   if (!result.ok) return;
@@ -370,9 +323,9 @@ test("setRoleModel: open-policy harness (droid) never blocks, never warns", () =
 test("setRoleModel: agent alias resolves to the canonical bucket; --profile targets a non-active profile", () => {
   const data = EMPTY_ROLES;
   const result = setRoleModel(data, {
-    agent: "factory-droid", // alias for droid
+    agent: "cc", // alias for claude-code
     role: "worker",
-    model: "deepseek-v4-pro",
+    model: "sonnet",
     profile: "work",
   });
   assert.equal(result.ok, true);
@@ -381,7 +334,7 @@ test("setRoleModel: agent alias resolves to the canonical bucket; --profile targ
   assert.equal(result.data.activeProfile, "default");
   const workProfile = result.data.profiles["work"];
   assert.ok(workProfile, "the named profile is created as a shell");
-  assert.equal(workProfile.agents["droid"]?.roles["worker"]?.model, "deepseek-v4-pro");
+  assert.equal(workProfile.agents["claude-code"]?.roles["worker"]?.model, "sonnet");
 });
 
 test("setRoleModel: rejects a blank role or model", () => {
@@ -405,24 +358,24 @@ test("setRoleModelSlice: --all-roles on one agent writes the whole canonical ros
     profiles: {
       default: {
         agents: {
-          opencode: { roles: { worker: makeRoleBinding("opencode", "deepseek/deepseek-v4-pro") } },
+          "claude-code": { roles: { worker: makeRoleBinding("claude-code", "sonnet") } },
         },
       },
     },
   };
   const result = setRoleModelSlice(data, {
     profiles: ["default"],
-    agents: ["droid"],
+    agents: ["opencode"],
     roles: "all",
-    model: "custom:DeepSeek-V4-Pro-0",
+    model: "deepseek/deepseek-v4-pro",
     allowUnknownModel: true,
   });
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  // Every canonical role got the same model, for droid only.
-  assert.deepEqual(resolveAgentRoles(result.data, "droid"), Object.fromEntries(CANONICAL_ROLES.map((r) => [r, "custom:DeepSeek-V4-Pro-0"])));
-  // opencode's own pre-existing binding is byte-for-byte untouched — outside the slice.
-  assert.deepEqual(resolveAgentRoles(result.data, "opencode"), { worker: "deepseek/deepseek-v4-pro" });
+  // Every canonical role got the same model, for opencode only.
+  assert.deepEqual(resolveAgentRoles(result.data, "opencode"), Object.fromEntries(CANONICAL_ROLES.map((r) => [r, "deepseek/deepseek-v4-pro"])));
+  // claude-code's own pre-existing binding is byte-for-byte untouched — outside the slice.
+  assert.deepEqual(resolveAgentRoles(result.data, "claude-code"), { worker: "sonnet" });
   assert.equal(result.changes.length, CANONICAL_ROLES.length);
 });
 
@@ -436,7 +389,7 @@ test("setRoleModelSlice: one role across --all-agents touches only that role on 
   });
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  for (const agent of ["claude-code", "opencode", "droid", "codex", "qwen"]) {
+  for (const agent of ["claude-code", "opencode"]) {
     assert.deepEqual(resolveAgentRoles(result.data, agent), { reserve: "fable" });
   }
 });
@@ -545,16 +498,16 @@ test("resetRoleModelSlice: --all-roles resets every seeded role and reports (not
   assert.deepEqual(resolveAgentRoles(result.data, "opencode"), { worker: "deepseek/deepseek-v4-pro" });
 });
 
-test("resetRoleModelSlice: --all-roles on a harness the kit DOES seed (droid) resets every canonical role to 'inherit', origin kit", () => {
-  const owner = setRoleModel(EMPTY_ROLES, { agent: "droid", role: "reserve", model: "custom:Something-Else-0" });
+test("resetRoleModelSlice: --all-roles on a harness the kit DOES seed (claude-code) resets every canonical role to the kit default, origin kit", () => {
+  const owner = setRoleModel(EMPTY_ROLES, { agent: "claude-code", role: "reserve", model: "claude-opus-4-1" });
   assert.equal(owner.ok, true);
   if (!owner.ok) return;
-  const result = resetRoleModelSlice(owner.data, { profiles: ["default"], agents: ["droid"], roles: "all" });
+  const result = resetRoleModelSlice(owner.data, { profiles: ["default"], agents: ["claude-code"], roles: "all" });
   const ok = result.changes.filter((c) => c.ok);
   assert.equal(ok.length, CANONICAL_ROLES.length);
-  assert.deepEqual(resolveAgentRoles(result.data, "droid"), Object.fromEntries(CANONICAL_ROLES.map((r) => [r, "inherit"])));
+  assert.deepEqual(resolveAgentRoles(result.data, "claude-code"), { ...DEFAULT_ROLE_MODEL_SEED });
   for (const role of CANONICAL_ROLES) {
-    assert.equal(result.data.profiles["default"]?.agents["droid"]?.roles[role]?.origin, "kit");
+    assert.equal(result.data.profiles["default"]?.agents["claude-code"]?.roles[role]?.origin, "kit");
   }
 });
 
@@ -620,7 +573,7 @@ test("light validation drops junk role entries without model", () => {
 // because the old seeder (wire.ts's seedDefaultRoleBindingsIfMissing) only ever ran on a totally
 // ABSENT file.
 
-test("seedMissingRoleBindings: pre-existing profile with only the three old harnesses gains codex+qwen with the right models, in every profile, and a user's own binding is untouched", () => {
+test("seedMissingRoleBindings: a profile with no claude-code entry gains the full seed, in every profile, and a user's own binding is untouched", () => {
   const before: RolesFile = {
     formatVersion: ROLES_FORMAT_VERSION,
     activeProfile: "opencode-main",
@@ -644,19 +597,15 @@ test("seedMissingRoleBindings: pre-existing profile with only the three old harn
   const { data: after, changed } = seedMissingRoleBindings(before);
   assert.equal(changed, true);
 
-  for (const profileName of ["opencode-main", "opencode-go-max"] as const) {
-    const agents = after.profiles[profileName]!.agents;
-    assert.deepEqual(
-      Object.fromEntries(Object.entries(agents["codex"]!.roles).map(([r, b]) => [r, b.model])),
-      CODEX_ROLE_MODEL_SEED,
-      `${profileName}: codex seeded with CODEX_ROLE_MODEL_SEED`,
-    );
-    assert.deepEqual(
-      Object.fromEntries(Object.entries(agents["qwen"]!.roles).map(([r, b]) => [r, b.model])),
-      QWEN_ROLE_MODEL_SEED,
-      `${profileName}: qwen seeded with QWEN_ROLE_MODEL_SEED`,
-    );
-  }
+  // opencode-main already HAS a claude-code entry (partial — left completely alone, see the
+  // byte-identical assertions below); opencode-go-max has none and gains the full seed.
+  assert.deepEqual(
+    Object.fromEntries(
+      Object.entries(after.profiles["opencode-go-max"]!.agents["claude-code"]!.roles).map(([r, b]) => [r, b.model]),
+    ),
+    DEFAULT_ROLE_MODEL_SEED,
+    "opencode-go-max: claude-code seeded with DEFAULT_ROLE_MODEL_SEED",
+  );
 
   // Pre-existing bindings, byte-identical: the user's own claude-code/opencode/droid values,
   // and opencode itself (not in HARNESS_ROLE_MODEL_SEEDS — intentionally never auto-bound).
@@ -690,26 +639,22 @@ test("seedMissingRoleBindings: a harness already present but bound for only SOME
     profiles: {
       default: {
         agents: {
-          // codex present, but only "orchestrator" bound — deliberately partial.
-          codex: { roles: { orchestrator: makeRoleBinding("codex", "operator-chosen") } },
+          // claude-code present, but only "orchestrator" bound — deliberately partial.
+          "claude-code": { roles: { orchestrator: makeRoleBinding("claude-code", "operator-chosen") } },
         },
       },
     },
   };
   const { data: after, changed } = seedMissingRoleBindings(before);
-  // qwen was fully absent, so it gets seeded — that IS a change...
-  assert.equal(changed, true);
+  // The only seeded harness is claude-code, and it is already present — so nothing is seeded,
+  // no partial cell is backfilled, and the file comes back untouched (same reference).
+  assert.equal(changed, false);
+  assert.equal(after, before);
   assert.deepEqual(
-    Object.fromEntries(
-      Object.entries(after.profiles["default"]!.agents["qwen"]!.roles).map(([r, b]) => [r, b.model]),
-    ),
-    QWEN_ROLE_MODEL_SEED,
+    after.profiles["default"]!.agents["claude-code"],
+    before.profiles["default"]!.agents["claude-code"],
   );
-  // ...but codex, already present, is untouched byte-for-byte — no "worker"/"explore"/etc
-  // backfilled even though HARNESS_ROLE_MODEL_SEEDS.codex has them.
-  assert.deepEqual(after.profiles["default"]!.agents["codex"], before.profiles["default"]!.agents["codex"]);
 });
-
 test("seedMissingRoleBindings: HARNESS_ROLE_MODEL_SEEDS excludes opencode (its model space is open/unknowable) — a file with no harnesses at all never gets an opencode entry invented", () => {
   const before: RolesFile = {
     formatVersion: ROLES_FORMAT_VERSION,

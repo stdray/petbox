@@ -26,8 +26,8 @@
 //             NON-BLOCKING: write it and warn. If it is actually wrong, the harness itself now
 //             fails loud at runtime (verified above) — an acceptable, visible failure mode this
 //             gate no longer needs to preempt.
-//   foreign — recognizably ANOTHER harness's id shape (droid's `custom:*` BYOK scheme, or a
-//             `provider/model` id — opencode's own syntax) landing in this harness's binding.
+//   foreign — recognizably ANOTHER harness's id shape (a `provider/model` id — opencode's
+//             own syntax) landing in this harness's binding.
 //             That is the 2026-07-12 incident shape exactly. BLOCKING: refuse to write it.
 //
 // Per-harness id-space claim:
@@ -75,30 +75,6 @@ const MODEL_POLICIES: Readonly<Record<HarnessId, HarnessModelPolicy>> = {
     kind: "open",
     reason: "opencode resolves provider/model ids against the locally configured providers",
   },
-  // Factory droid frontmatter takes `inherit` or an id from the workspace's model registry,
-  // including BYOK `custom:*` entries — not knowable from the kit.
-  // https://docs.factory.ai/cli/configuration/custom-droids § Controlling the model
-  droid: {
-    kind: "open",
-    reason: "droid resolves ids against the workspace model registry (incl. custom:* BYOK)",
-  },
-  // Codex model ids are provider slugs resolved against whatever `model_providers` +
-  // `model_catalog_json` this machine's $CODEX_HOME/config.toml declares (codex-spec.md §6).
-  // The kit no longer writes either (task wire-codex-config-print-fragment, owner decision
-  // 09.09.2026 — it PRINTS them, codex-config-fragment.ts), and a user can add or replace
-  // providers and catalog entries freely, so the id space is not enumerable from here at all.
-  codex: {
-    kind: "open",
-    reason: "codex resolves ids against this machine's model_providers + model_catalog_json",
-  },
-  // Qwen model ids are `authType:model-id` pairs resolved against whatever `modelProviders`
-  // this machine's $QWEN_HOME/settings.json declares at user scope (qwen-spec.md §7/§11-12) —
-  // the kit writes the opencode-go provider entries itself, but a user can add/replace
-  // providers this kit knows nothing about, so the id space is not enumerable from here.
-  qwen: {
-    kind: "open",
-    reason: "qwen resolves authType:model-id pairs against this machine's user-scope modelProviders",
-  },
 };
 
 /**
@@ -123,8 +99,8 @@ function stripContextSuffix(model: string): string {
 }
 
 /**
- * Shape of ANOTHER harness's model id landing in this binding: droid's BYOK scheme
- * (`custom:DeepSeek-V4-Pro-0`) or a `provider/model` id (opencode's own syntax, e.g.
+ * Shape of ANOTHER harness's model id landing in this binding: a `provider/model` id
+ * (opencode's own syntax, e.g.
  * `deepseek/deepseek-v4-pro`, `anthropic/claude-sonnet-4`). Claude Code frontmatter never uses
  * either shape — this is a naming-convention fact, not a claim about any specific catalog.
  */

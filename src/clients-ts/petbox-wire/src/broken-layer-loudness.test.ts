@@ -141,7 +141,7 @@ test("apply --roles=user: when the USER pass already wrote and the PROJECT pass 
     assert.doesNotMatch(out, /Nothing was written\. /, `Full output:\n${out}`);
     // …and the run reconciles the two passes out loud.
     assert.match(stderr, /PARTIAL RUN/, `Full output:\n${out}`);
-    assert.match(stderr, /user-scope step already changed 25 file\(s\)/, `Full output:\n${out}`);
+    assert.match(stderr, /user-scope step already changed 10 file\(s\)/, `Full output:\n${out}`);
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
@@ -202,7 +202,7 @@ function registerProject(homeDir: string, projectDir: string): void {
   );
 }
 
-for (const script of ["pull-memory.ts", "droid-pull-memory.ts"] as const) {
+for (const script of ["pull-memory.ts"] as const) {
   test(`${script}: a broken layer keeps the session alive (exit 0) but the banner LEADS with the broken file's path`, async () => {
     const homeDir = freshDir("petbox-broken-hook-home-");
     const projectDir = join(homeDir, "proj");
@@ -215,13 +215,8 @@ for (const script of ["pull-memory.ts", "droid-pull-memory.ts"] as const) {
 
       assert.equal(res.code, 0, `a SessionStart hook must never fail the session. stderr:\n${res.stderr}`);
       assert.ok(res.stdout.length > 0, "the protocol must still ship — a silent hook is the worse failure");
-      // droid's SessionStart contract is the structured JSON envelope, Claude Code's is raw
-      // stdout — unwrap so the SAME assertions apply to the text the agent actually receives.
-      const banner =
-        script === "droid-pull-memory.ts"
-          ? (JSON.parse(res.stdout) as { hookSpecificOutput: { additionalContext: string } })
-              .hookSpecificOutput.additionalContext
-          : res.stdout;
+      // Claude Code's SessionStart contract is raw stdout.
+      const banner = res.stdout;
       assert.ok(
         banner.includes(broken),
         `the banner must name the broken file by absolute path. banner:\n${banner.slice(0, 1200)}`,

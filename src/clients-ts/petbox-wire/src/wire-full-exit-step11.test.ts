@@ -345,9 +345,7 @@ test("a FAILING step 11 still does not abort the run: apply keeps writing past t
     const stillWritten = [
       join(".claude", "agents", "petbox-orchestrator.md"),
       join(".opencode", "agent", "petbox-worker.md"),
-      join(".factory", "droids", "petbox-worker.md"),
       join(".claude", "skills", "petbox", "SKILL.md"),
-      join(".factory", "skills", "petbox", "SKILL.md"),
     ];
     for (const rel of stillWritten) {
       assert.ok(
@@ -362,7 +360,7 @@ test("a FAILING step 11 still does not abort the run: apply keeps writing past t
     // this test's business.
     assert.match(
       w.out,
-      /\[11\/10\]: result roleScope=project ok=\[opencode,droid,codex,qwen\] partial=\[claude-code\]/,
+      /\[11\/10\]: result roleScope=project ok=\[opencode\] partial=\[claude-code\]/,
       `apply must report the partial write it actually performed. Full output:\n${w.out}`,
     );
     assertRunWasNotInterrupted(w);

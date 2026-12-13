@@ -29,11 +29,9 @@ function writeProjectLayer(root: string, notes: string): void {
   writeFileSync(join(dir, "petbox-orchestrator.md"), notes, "utf8");
 }
 
-test("orchestrationPrescriptionsAllowed tracks spawn_subagents for all three harnesses", () => {
+test("orchestrationPrescriptionsAllowed tracks spawn_subagents for both harnesses", () => {
   assert.equal(orchestrationPrescriptionsAllowed("claude-code"), true);
   assert.equal(orchestrationPrescriptionsAllowed("opencode"), true);
-  // Factory Task tool on main session — https://docs.factory.ai/cli/configuration/custom-droids
-  assert.equal(orchestrationPrescriptionsAllowed("droid"), true);
   assert.equal(orchestrationPrescriptionsAllowed(undefined), false);
   assert.equal(orchestrationPrescriptionsAllowed("unknown"), false);
 });
@@ -421,20 +419,6 @@ test("the by-number cross-reference in the self-intro resolves to the delegate-b
   );
 });
 
-test("buildProtocol for droid CONTAINS spawn/orchestrator prose (Factory spawns via Task)", () => {
-  const text = buildProtocol(project, mcpPetboxTool, { harness: "droid" });
-  const lower = text.toLowerCase();
-  assert.ok(
-    lower.includes("spawn workers") || lower.includes("delegate by default"),
-    `droid protocol must prescribe spawn/delegate:\n${text}`,
-  );
-  assert.match(text, /orchestrator/i);
-  assert.match(text, /PetBox memory active/);
-  assert.match(text, /search before rework/i);
-  // Must not fall back to "· main" no-spawn self-intro
-  assert.ok(!lower.includes("· main"), `droid must not use no-spawn main intro:\n${text}`);
-});
-
 test("buildProtocol for claude-code / opencode MUST contain spawn/delegate language", () => {
   for (const harness of ["claude-code", "opencode"] as const) {
     const text = buildProtocol(project, mcpPetboxTool, { harness });
@@ -461,7 +445,7 @@ test("buildProtocol without harness omits spawn prescriptions (safe default)", (
 // source of truth that could drift from the actual .claude/agents/petbox-worker.md apply emits). ---
 
 test("buildProtocol's orchestrator self-intro tells it to spawn the NAMESPACED worker name, not a bare `worker` constant", () => {
-  for (const harness of ["claude-code", "opencode", "droid", "codex", "qwen"] as const) {
+  for (const harness of ["claude-code", "opencode"] as const) {
     const text = buildProtocol(project, mcpPetboxTool, { harness });
     assert.match(text, /Spawn as `petbox-worker`/, `${harness}: must render the computed emitted name`);
     assert.ok(!text.includes("Spawn as `worker`"), `${harness}: must not hardcode the bare slug`);
@@ -500,7 +484,7 @@ test("buildProtocol falls back to petbox-worker when the supplied definition has
 // a "worker preamble" that doesn't exist anywhere else in the kit. ---
 
 test("buildProtocol's orchestrator self-intro no longer tells the orchestrator to dictate a subagent's self-intro", () => {
-  for (const harness of ["claude-code", "opencode", "droid", "codex", "qwen"] as const) {
+  for (const harness of ["claude-code", "opencode"] as const) {
     const text = buildProtocol(project, mcpPetboxTool, { harness });
     assert.ok(
       !text.includes("write their self-intro into the brief"),
@@ -510,7 +494,7 @@ test("buildProtocol's orchestrator self-intro no longer tells the orchestrator t
 });
 
 test("buildProtocol does not reference a nonexistent 'worker preamble'", () => {
-  for (const harness of ["claude-code", "opencode", "droid", "codex", "qwen"] as const) {
+  for (const harness of ["claude-code", "opencode"] as const) {
     const text = buildProtocol(project, mcpPetboxTool, { harness });
     assert.ok(
       !/worker preamble/i.test(text),

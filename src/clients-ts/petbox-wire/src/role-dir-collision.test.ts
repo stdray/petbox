@@ -45,13 +45,6 @@ test("root=HOME: claude-code collides — its project dir IS ~/.claude/agents", 
   assert.equal(c?.userDir, userAgentFilesRoot("claude-code", FAKE_HOME));
 });
 
-test("root=HOME: droid collides — its project dir IS ~/.factory/droids", () => {
-  const c = userProfileCollision(FAKE_HOME, "droid", FAKE_HOME);
-  assert.notEqual(c, null, "the sweep would have deleted the user profile it just rendered");
-  assert.equal(c?.projectDir, join(FAKE_HOME, ".factory", "droids"));
-  assert.equal(c?.userDir, userAgentFilesRoot("droid", FAKE_HOME));
-});
-
 test("root=HOME: opencode does NOT collide — `.opencode/agent` is not `.config/opencode/agents`", () => {
   // This is the accident the guard must not be resting on. Asserted as its own case so that if
   // opencode's layout ever changes to collide, THIS test fails loudly and the guard — which asks
@@ -122,7 +115,6 @@ test("CASE (Windows/macOS): the collision itself survives a case-mangled root", 
     null,
     "a lowercased cwd must not slip the guard",
   );
-  assert.notEqual(userProfileCollision(mangledRoot, "droid", FAKE_HOME), null);
 });
 
 // ---- symlinks / junctions, on the real filesystem ---------------------------------------------

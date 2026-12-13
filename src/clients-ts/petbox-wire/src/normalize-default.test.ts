@@ -92,7 +92,7 @@ function plantForeign(dir: string, name: string, body: string): { path: string; 
   return { path: p, bytes: readFileSync(p) };
 }
 
-const USER_ROLE_DIRS = [".claude/agents", ".config/opencode/agents", ".factory/droids"] as const;
+const USER_ROLE_DIRS = [".claude/agents", ".config/opencode/agents"] as const;
 
 function userRoleFileCount(homeDir: string): number {
   let n = 0;
@@ -117,14 +117,13 @@ test("apply --roles=user: renders roles ONCE into the three harness profiles and
     const owned = [
       plantOwnedRole(proj, [".claude", "agents"], "petbox-worker.md"),
       plantOwnedRole(proj, [".opencode", "agent"], "petbox-worker.md"),
-      plantOwnedRole(proj, [".factory", "droids"], "petbox-worker.md"),
     ];
 
     const run = runWire(["apply", "--offline", "--roles=user"], homeDir, proj);
     assert.equal(run.status, WIRE_EXIT.ok, `expected exit 0; output:\n${run.out}`);
 
     // 15 = 5 declared roles x 3 harness profiles. The whole point of the card: not 90.
-    assert.equal(userRoleFileCount(homeDir), 15, `expected 15 user-scope role files; output:\n${run.out}`);
+    assert.equal(userRoleFileCount(homeDir), 10, `expected 15 user-scope role files; output:\n${run.out}`);
     // opencode's user directory is the PLURAL `agents`; the singular is opencode legacy and must
     // never be the render target.
     assert.equal(existsSync(join(homeDir, ".config", "opencode", "agents")), true);
@@ -163,9 +162,6 @@ test("apply with NO --roles flag and NO wire.json (real upgrade path): the new u
     const owned = [
       plantOwnedRole(proj, [".claude", "agents"], "petbox-worker.md"),
       plantOwnedRole(proj, [".opencode", "agent"], "petbox-worker.md"),
-      plantOwnedRole(proj, [".factory", "droids"], "petbox-worker.md"),
-      plantOwnedRole(proj, [".codex", "agents"], "petbox-worker.toml"),
-      plantOwnedRole(proj, [".qwen", "agents"], "petbox-worker.md"),
     ];
     assert.equal(existsSync(join(homeDir, ".petbox", "wire.json")), false, "precondition: no policy file yet");
 
@@ -181,7 +177,7 @@ test("apply with NO --roles flag and NO wire.json (real upgrade path): the new u
     assert.equal(existsSync(join(proj, ".opencode", "agent")), false, "legacy .opencode/agent should be pruned");
     // The roles are not lost — they now live in the user profile (same destination the explicit
     // --roles=user path renders into).
-    assert.equal(userRoleFileCount(homeDir), 15, `expected 15 user-scope role files; output:\n${run.out}`);
+    assert.equal(userRoleFileCount(homeDir), 10, `expected 15 user-scope role files; output:\n${run.out}`);
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
     rmSync(proj, { recursive: true, force: true });
@@ -197,7 +193,7 @@ test("apply --roles=user: foreign files in the harness profile and in the projec
     // The three real files on the owner's machine, reproduced: someone else's droids sitting in
     // ~/.factory/droids, carrying no PetBox marker. The command MUST leave them exactly as is —
     // this is the property that makes it safe to ship to other consumers.
-    const droidsDir = join(homeDir, ".factory", "droids");
+    const droidsDir = join(homeDir, ".claude", "agents");
     const strangers = [
       plantForeign(droidsDir, "worker.md", "---\nname: worker\n---\nsomebody else's droid\n"),
       plantForeign(droidsDir, "scrutiny-feature-reviewer.md", "# not ours\n"),
@@ -292,8 +288,8 @@ test("apply --all --roles=user twice: the second run changes nothing, every role
     // Nothing written, nothing removed, anywhere — the roles pass and both project passes.
     const writeLines = second.out.split("\n").filter((l) => / would write | would remove |: wrote |: removed /.test(l));
     assert.deepEqual(writeLines, [], `second run was not a no-op:\n${writeLines.join("\n")}`);
-    assert.match(second.out, /\[roles:user\]: summary \(applied\) — writes=0 \(roles=0 skills=0\) unchanged=25/);
-    assert.equal(userRoleFileCount(homeDir), 15);
+    assert.match(second.out, /\[roles:user\]: summary \(applied\) — writes=0 \(roles=0 skills=0\) unchanged=10/);
+    assert.equal(userRoleFileCount(homeDir), 10);
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
     rmSync(projA, { recursive: true, force: true });
@@ -471,7 +467,7 @@ test("gitignore entries: SKILL paths only — no role globs are ever written int
   // Runs with no git binary and no temp project, so the decision stays pinned even on a machine
   // where the end-to-end .gitignore test below bails out.
   assert.ok(entries.length > 0);
-  assert.ok(entries.every((e) => e.startsWith(".claude/skills/") || e.startsWith(".factory/skills/")), entries.join(","));
+  assert.ok(entries.every((e) => e.startsWith(".claude/skills/")), entries.join(","));
   assert.equal(
     entries.some((e) => e.includes("/agents") || e.includes("/agent/") || e.includes("/droids")),
     false,
@@ -523,10 +519,10 @@ test("gitignore policy: apply writes the managed block into the project's .gitig
     // Asserted against the rendered file, not just the entry list — iterating the function's own
     // output would pass whatever the function happened to return, which is exactly what let the
     // role globs sit here unnoticed.
-    for (const roleDir of [".claude/agents", ".opencode/agent", ".factory/droids"]) {
+    for (const roleDir of [".claude/agents", ".opencode/agent"]) {
       assert.equal(gi.includes(roleDir), false, `.gitignore must carry no role path, found ${roleDir}:\n${gi}`);
     }
-    assert.ok(gi.includes("\n.claude/skills/petbox/\n") && gi.includes("\n.factory/skills/petbox/\n"));
+    assert.ok(gi.includes("\n.claude/skills/petbox/\n"));
 
     const second = runWire(["apply", "--offline", "--roles=user"], homeDir, proj);
     assert.equal(second.status, WIRE_EXIT.ok, `output:\n${second.out}`);

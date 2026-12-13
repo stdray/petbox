@@ -51,7 +51,7 @@ import {
   type LocalDefinition,
 } from "./definition-source.ts";
 import { LayerSourceError } from "./layer-cascade.ts";
-import { agentFilesDir, planApply, sanitizeDroidName } from "./apply-artifacts.ts";
+import { agentFilesDir, planApply } from "./apply-artifacts.ts";
 import { resolveApplyRoot } from "./apply-root.ts";
 import { classifyManagedPaths, formatGitState, type GitStateReport } from "./git-state.ts";
 import { managedPathsForGitState, projectRoleFiles } from "./managed-paths.ts";
@@ -71,10 +71,8 @@ import {
   type ResolvedProject,
 } from "./registry.ts";
 import {
-  CODEX_ROLE_MODEL_SEED,
   DEFAULT_ROLE_MODEL_SEED,
   loadRoles,
-  QWEN_ROLE_MODEL_SEED,
   resolveAgentRoles,
   rolesPath,
   type RolesFile,
@@ -207,8 +205,8 @@ export function formatRosterState(state: RosterState): string {
   switch (state.kind) {
     case "absent":
       return (
-        `absent (${path}) — a bare \`wire\`/\`apply\` seeds it (claude-code aliases + droid ` +
-        `inherit; opencode stays unbound — see the per-role lines below)`
+        `absent (${path}) — a bare \`wire\`/\`apply\` seeds it (claude-code aliases; ` +
+        `opencode stays unbound — see the per-role lines below)`
       );
     case "empty-shell":
       return `present but EMPTY (${path}, activeProfile="${state.activeProfile}") — no bindings for any agent`;
@@ -229,12 +227,7 @@ export function formatRosterState(state: RosterState): string {
 
 export function roleRelativePath(harness: HarnessId, role: AgentRole): string {
   const dir = agentFilesDir(harness);
-  const fileName =
-    harness === "droid"
-      ? `${sanitizeDroidName(emittedRoleName(role))}.md`
-      : harness === "codex"
-        ? `${emittedRoleName(role)}.toml`
-        : `${emittedRoleName(role)}.md`;
+  const fileName = `${emittedRoleName(role)}.md`;
   return join(dir, fileName).replace(/\\/g, "/");
 }
 
@@ -262,8 +255,8 @@ export type ModelSource =
 
 /**
  * Where a role's model for `harness` would come from RIGHT NOW, without writing anything —
- * mirrors wire.ts's seedDefaultRoleBindingsIfMissing (droid always gets `inherit` for every
- * seeded role; opencode is never seeded — see roles.ts's DEFAULT_ROLE_MODEL_SEED doc comment) so
+ * mirrors wire.ts's seedDefaultRoleBindingsIfMissing (opencode is never seeded — see
+ * roles.ts's DEFAULT_ROLE_MODEL_SEED doc comment) so
  * the "seed" preview never drifts from what a real `wire`/`apply` run would actually write.
  */
 export function resolveRoleModelSource(
@@ -277,23 +270,6 @@ export function resolveRoleModelSource(
   if (!rolesFileExists) {
     if (harness === "claude-code") {
       const seeded = DEFAULT_ROLE_MODEL_SEED[role];
-      if (seeded) return { kind: "seed", model: seeded };
-    } else if (harness === "droid") {
-      // Every role DEFAULT_ROLE_MODEL_SEED knows gets the literal `inherit` seed for droid
-      // (wire.ts's seedDefaultRoleBindingsIfMissing) — a real, documented Factory default, not
-      // an invented id.
-      if (DEFAULT_ROLE_MODEL_SEED[role]) return { kind: "seed", model: "inherit" };
-    } else if (harness === "codex") {
-      // codex has no universal inherit keyword (open model space, no documented frontmatter
-      // default) — CODEX_ROLE_MODEL_SEED (roles.ts) instead seeds real provider slugs; mirror
-      // wire.ts's seedDefaultRoleBindingsIfMissing so this preview never drifts from it.
-      const seeded = CODEX_ROLE_MODEL_SEED[role];
-      if (seeded) return { kind: "seed", model: seeded };
-    } else if (harness === "qwen") {
-      // Same reasoning as codex: qwen's model space is open too, no universal inherit keyword —
-      // QWEN_ROLE_MODEL_SEED (roles.ts) seeds real authType:model-id pairs; mirror wire.ts's
-      // seedDefaultRoleBindingsIfMissing so this preview never drifts from it.
-      const seeded = QWEN_ROLE_MODEL_SEED[role];
       if (seeded) return { kind: "seed", model: seeded };
     }
     // opencode is never seeded (open, unknowable id space from the kit) — falls through to

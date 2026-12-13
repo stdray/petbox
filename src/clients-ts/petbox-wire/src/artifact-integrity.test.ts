@@ -144,20 +144,6 @@ test("orphan sweep removes the artifact of a role that left the definition — o
   }
 });
 
-test("droid's orphan is found under its SANITIZED name, not the raw one", () => {
-  // .factory/droids files go through sanitizeDroidName; a sweep that assumed `petbox-<slug>.md`
-  // for every harness would silently never find a droid orphan.
-  const harness: HarnessId = "droid";
-  const root = freshRoot();
-  const dir = join(root, agentFilesDir(harness));
-  const name = artifactBasename(harness, "reserve");
-  assert.equal(name, "petbox-reserve.md");
-  assert.equal(agentFilesDir(harness), ".factory/droids");
-  writeOurs(join(dir, name));
-  const outcomes = sweepOrphanArtifacts(root, harness, def(role("worker")));
-  assert.deepEqual(outcomes, [{ path: join(dir, name), outcome: "removed" }]);
-});
-
 test("a user's own petbox-*.md WITHOUT the origin marker survives the sweep, byte-for-byte", () => {
   const root = freshRoot();
   const harness: HarnessId = "claude-code";

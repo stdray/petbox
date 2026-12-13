@@ -13,7 +13,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { collectQwenMainRun } from "./qwen-transcript.ts";
 import { collectMainRun, mainRunFromModels } from "./transcript.ts";
 
 function tmpFile(prefix: string): { dir: string; transcriptPath: string } {
@@ -24,16 +23,6 @@ function tmpFile(prefix: string): { dir: string; transcriptPath: string } {
 function ndjson(lines: unknown[]): string {
   return lines.map((l) => JSON.stringify(l)).join("\n") + "\n";
 }
-
-function qwenApiResponse(model: string): unknown {
-  return {
-    type: "system",
-    subtype: "ui_telemetry",
-    systemPayload: { uiEvent: { "event.name": "qwen-code.api_response", model, status_code: 200 } },
-  };
-}
-
-// ---- mainRunFromModels ----------------------------------------------------------------------
 
 test("mainRunFromModels: no models at all → undefined (omit the key, never invent one)", () => {
   assert.equal(mainRunFromModels([]), undefined);
@@ -102,80 +91,6 @@ test("collectMainRun: assistant turns with no model field → undefined, never a
       ndjson([{ type: "assistant", message: { role: "assistant", content: [] } }]),
     );
     assert.equal(await collectMainRun(transcriptPath), undefined);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-// ---- collectQwenMainRun ------------------------------------------------------------------------
-
-test("collectQwenMainRun: recovers the model from ui_telemetry api_response records", async () => {
-  const { dir, transcriptPath } = tmpFile("petbox-mainrun-qwen-");
-  try {
-    writeFileSync(
-      transcriptPath,
-      ndjson([
-        { type: "user", message: { role: "user", parts: [{ text: "что по задачам?" }] } },
-        qwenApiResponse("deepseek-v4-pro"),
-        { type: "assistant", message: { role: "assistant", parts: [{ text: "ok" }] } },
-      ]),
-    );
-    assert.deepEqual(await collectQwenMainRun(transcriptPath), { actualModel: "deepseek-v4-pro" });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("collectQwenMainRun: other ui_telemetry events carry no model claim", async () => {
-  const { dir, transcriptPath } = tmpFile("petbox-mainrun-qwen-other-");
-  try {
-    writeFileSync(
-      transcriptPath,
-      ndjson([
-        {
-          type: "system",
-          subtype: "ui_telemetry",
-          systemPayload: {
-            uiEvent: { "event.name": "qwen-code.api_request", model: "not-the-answer" },
-          },
-        },
-      ]),
-    );
-    assert.equal(await collectQwenMainRun(transcriptPath), undefined);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("collectQwenMainRun: the prose of the reply is NEVER the source — telemetry wins", async () => {
-  // The reserve-on-qwen3.8-max incident in one file: the model's own text names a Claude model,
-  // the harness's api_response record names what actually served the turn.
-  const { dir, transcriptPath } = tmpFile("petbox-mainrun-qwen-liar-");
-  try {
-    writeFileSync(
-      transcriptPath,
-      ndjson([
-        qwenApiResponse("qwen3.8-max"),
-        {
-          type: "assistant",
-          message: { role: "assistant", parts: [{ text: "claude-opus-4-6 · reserve" }] },
-        },
-      ]),
-    );
-    assert.deepEqual(await collectQwenMainRun(transcriptPath), { actualModel: "qwen3.8-max" });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("collectQwenMainRun: a session with no api_response record yields no claim", async () => {
-  const { dir, transcriptPath } = tmpFile("petbox-mainrun-qwen-empty-");
-  try {
-    writeFileSync(
-      transcriptPath,
-      ndjson([{ type: "user", message: { role: "user", parts: [{ text: "hi" }] } }]),
-    );
-    assert.equal(await collectQwenMainRun(transcriptPath), undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

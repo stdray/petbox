@@ -52,8 +52,8 @@ const ROLE_SLUGS = ["orchestrator", "worker", "worker-highstakes", "reserve", "e
 const ROLE_BASENAMES = ROLE_SLUGS.map((s) => `petbox-${s}.md`);
 
 // codex role files are `.toml`, not `.md` — see apply-artifacts.ts's renderCodexAgentToml.
-function roleBasenamesFor(harness: (typeof HARNESS_IDS)[number]): string[] {
-  const ext = harness === "codex" ? "toml" : "md";
+function roleBasenamesFor(_harness: (typeof HARNESS_IDS)[number]): string[] {
+  const ext = "md";
   return ROLE_SLUGS.map((s) => `petbox-${s}.${ext}`);
 }
 
@@ -130,34 +130,12 @@ test("apply --roles=user from HOME: removals=0, the profile survives, and the ou
       /sweep SKIPPED for claude-code — the project role directory is the user profile itself/,
       `Full output:\n${out}`,
     );
-    assert.match(
-      out,
-      /sweep SKIPPED for droid — the project role directory is the user profile itself/,
-      `Full output:\n${out}`,
-    );
-    // codex's project layout (`.codex/agents`) and default user layout (also `.codex/agents` —
-    // role-scope.ts's userAgentFilesDir) are the SAME string, so it collides at root=HOME just
-    // like claude-code/droid — see that function's own "codex" case comment.
-    assert.match(
-      out,
-      /sweep SKIPPED for codex — the project role directory is the user profile itself/,
-      `Full output:\n${out}`,
-    );
-    // qwen's project layout (`.qwen/agents`) and default user layout (also `.qwen/agents` —
-    // role-scope.ts's userAgentFilesDir "qwen" case) are the SAME string too — exactly the
-    // collision shape this guard exists for, verified deliberately for qwen (task
-    // wire-support-codex-qwen), not assumed from codex's identical shape.
-    assert.match(
-      out,
-      /sweep SKIPPED for qwen — the project role directory is the user profile itself/,
-      `Full output:\n${out}`,
-    );
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
   }
 });
 
-test("PER HARNESS: claude-code, droid, codex and qwen are skipped, opencode is NOT — and opencode's real project leftovers are still swept", () => {
+test("PER HARNESS: claude-code is skipped, opencode is NOT — and opencode's real project leftovers are still swept", () => {
   // The guard must be derived from the two directory functions, per harness, not from "does root
   // look like HOME". opencode survived the live incident only because `.opencode/agent` (project)
   // and `.config/opencode/agents` (user) differ by one character. If the guard were a blanket
@@ -176,9 +154,6 @@ test("PER HARNESS: claude-code, droid, codex and qwen are skipped, opencode is N
     assert.equal(status, WIRE_EXIT.ok, `Full output:\n${out}`);
 
     assert.match(out, /sweep SKIPPED for claude-code/, `Full output:\n${out}`);
-    assert.match(out, /sweep SKIPPED for droid/, `Full output:\n${out}`);
-    assert.match(out, /sweep SKIPPED for codex/, `Full output:\n${out}`);
-    assert.match(out, /sweep SKIPPED for qwen/, `Full output:\n${out}`);
     assert.doesNotMatch(
       out,
       /sweep SKIPPED for opencode/,
@@ -237,9 +212,6 @@ test("CASE: HOME and root spelled in DIFFERENT cases name one directory — the 
     );
 
     assert.match(out, /sweep SKIPPED for claude-code/, `Full output:\n${out}`);
-    assert.match(out, /sweep SKIPPED for droid/, `Full output:\n${out}`);
-    assert.match(out, /sweep SKIPPED for codex/, `Full output:\n${out}`);
-    assert.match(out, /sweep SKIPPED for qwen/, `Full output:\n${out}`);
     assert.match(out, /apply: summary[^\n]*removals=0/, `Full output:\n${out}`);
     assertProfileIntact(mangled, out);
   } finally {

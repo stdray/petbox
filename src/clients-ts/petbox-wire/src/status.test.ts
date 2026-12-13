@@ -70,7 +70,6 @@ const worker = DEFAULT_AGENT_DEFINITION.roles.find((r) => r.slug === "worker")!;
 test("roleRelativePath: namespaced petbox-<slug>.md under each harness's dir; droid sanitized", () => {
   assert.equal(roleRelativePath("claude-code", worker), ".claude/agents/petbox-worker.md");
   assert.equal(roleRelativePath("opencode", worker), ".opencode/agent/petbox-worker.md");
-  assert.equal(roleRelativePath("droid", worker), ".factory/droids/petbox-worker.md");
 });
 
 test("resolveRoleModelSource: bound value always wins as 'roster', regardless of file existence", () => {
@@ -90,13 +89,6 @@ test("resolveRoleModelSource: no roles.json -> 'seed' preview for claude-code (D
   assert.deepEqual(resolveRoleModelSource("worker", "claude-code", false, {}), {
     kind: "seed",
     model: "sonnet",
-  });
-});
-
-test("resolveRoleModelSource: no roles.json -> 'seed' inherit for droid (every seeded role)", () => {
-  assert.deepEqual(resolveRoleModelSource("reserve", "droid", false, {}), {
-    kind: "seed",
-    model: "inherit",
   });
 });
 
@@ -463,8 +455,7 @@ test("CLI: fresh HOME (no roles.json) -> 'seed' for claude-code/droid roles DEFA
     assert.match(out, /\[claude-code\]/);
     assert.match(out, /orchestrator -> .*-> model=opus \(source: seed/);
     assert.match(out, /worker -> .*-> model=sonnet \(source: seed/);
-    assert.match(out, /\[droid\]/);
-    assert.match(out, /reserve -> .*-> model=inherit \(source: seed/);
+    assert.match(out, /reserve -> .*-> model=fable \(source: seed/);
     assert.match(out, /\[opencode\]/);
     assert.match(out, /source: none → inherits session model\).*PROBLEM/);
     assert.match(out, /petbox-wire model set .* --agent opencode/);

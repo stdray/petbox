@@ -16,7 +16,6 @@
 // User-scope directories, all three documented by their harnesses:
 //   claude-code -> ~/.claude/agents
 //   opencode    -> ~/.config/opencode/agents   (PLURAL; the singular `agent` is opencode legacy)
-//   droid       -> ~/.factory/droids
 // The opencode singular/plural split is the real trap here: the PROJECT layout is
 // `.opencode/agent` (apply-artifacts.ts, unchanged), while the USER layout is `agents`. They are
 // not the same string and must not be derived from each other.
@@ -42,7 +41,7 @@ export function isRoleScope(v: string): v is RoleScope {
 /**
  * Agent-file directory for `harness` inside the USER's harness profile, relative to $HOME.
  * Deliberately a separate function from apply-artifacts.ts's agentFilesDir (the project layout):
- * two of the three differ, and opencode differs by a single character (`agents` vs `agent`) —
+ * the two differ, and opencode differs by a single character (`agents` vs `agent`) —
  * exactly the kind of near-miss a shared helper with a boolean would eventually get wrong.
  */
 export function userAgentFilesDir(harness: HarnessId): string {
@@ -53,27 +52,6 @@ export function userAgentFilesDir(harness: HarnessId): string {
       return ".config/opencode/agents";
     case "claude-code":
       return ".claude/agents";
-    case "droid":
-      return ".factory/droids";
-    case "codex":
-      // Default `$CODEX_HOME` is `~/.codex` (codex-spec.md §1) — matches this relative path.
-      // KNOWN GAP: unlike claude-code/opencode/droid, codex's real user-scope root can be
-      // overridden by the `CODEX_HOME` env var. This function (and every caller that resolves a
-      // user-scope dir from `homeDir` alone — apply's `--roles=user`, role-dir-collision.ts,
-      // status.ts) does NOT read that env var; it always assumes the default. wire.ts's global
-      // install step (installGlobalHooks) DOES honor `CODEX_HOME` for config.toml/hooks.json/the
-      // model catalog (see codex-paths.ts), so a machine with `CODEX_HOME` set ends up with role
-      // files under `~/.codex/agents` but config/hooks under `$CODEX_HOME` — a real inconsistency
-      // this task left unresolved (out of scope: plumbing `CODEX_HOME` through the whole
-      // homeDir-based role-scope architecture is a bigger structural change than this task).
-      return ".codex/agents";
-    case "qwen":
-      // Default `$QWEN_HOME` is `~/.qwen` (qwen-spec.md §1/§4, Storage.getGlobalQwenDir()) —
-      // matches this relative path. SAME KNOWN GAP as codex above: qwen's real user-scope root
-      // can be overridden by the `QWEN_HOME` env var (qwen-paths.ts's qwenHomeDir DOES honor it
-      // for wire.ts's global install step), but this function — and every homeDir-only caller —
-      // does not read it, always assuming the default.
-      return ".qwen/agents";
   }
 }
 

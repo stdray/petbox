@@ -16,8 +16,7 @@
 //     like, so an absent one is dirty — a hard violation (UnboundViolation in truthfulness.ts),
 //     never written. Refusing here costs the user nothing they couldn't fix: `model set` with a
 //     known alias.
-//   - OPEN (opencode; droid too, though droid gets a real `inherit` seed instead — see wire.ts's
-//     DEFAULT_ROLE_MODEL_SEED so this rarely fires for it in practice): the kit cannot name a
+//   - OPEN (opencode): the kit cannot name a
 //     correct binding for THIS machine's local provider config, so refusing would punish the user
 //     for the kit's own ignorance, not theirs. NOT dirty: written anyway, with a loud warning
 //     (see ApplyPlan.warnings) — exactly the pre-card behavior for these harnesses.
@@ -28,11 +27,8 @@
 // Paths (documented harness layouts):
 //   opencode     → .opencode/agent/<role>.md
 //   claude-code  → .claude/agents/<role>.md
-//   droid        → .factory/droids/<name>.md  (Factory custom droids; project level)
-//     https://docs.factory.ai/cli/configuration/custom-droids
 //
-// model: from local roles.json binding when present; droid unbound → model: inherit
-// (Factory default). Never invent a concrete model id.
+// model: from local roles.json binding when present. Never invent a concrete model id.
 //
 // Plain TS for native node type-stripping: zero deps.
 
@@ -48,18 +44,6 @@ import {
   type TruthfulnessViolation,
   type UnboundViolation,
 } from "./truthfulness.ts";
-
-/**
- * Factory custom-droid name sanitizer: lowercase/digits/-/_ only (Factory DroidValidator —
- * see renderDroidMarkdown below). Shared by renderDroidMarkdown (frontmatter `name:`) and
- * planApply (the emitted/legacy droid file basenames) so the two can never drift apart.
- */
-export function sanitizeDroidName(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
 
 export type PlannedFile = {
   readonly relativePath: string;
@@ -87,7 +71,7 @@ export type ApplyPlan = {
    *  - A role bound to a model that classifies "unknown" (harness-models.ts) — shape-valid for
    *    the harness, just not on its small known-alias list — is written as bound, unverified.
    *  - A role with NO local model binding on an OPEN-model-space harness (allowedModels ===
-   *    null — opencode; droid too, absent its `inherit` seed) is written inheriting the session
+   *    null — opencode) is written inheriting the session
    *    model, same as before this whole card — the kit cannot name a correct binding for it, so
    *    it warns instead of blocking (see the file header).
    * A role bound to a "foreign"-shaped id, or unbound on a CLOSED-model-space harness, is NOT a
@@ -103,17 +87,6 @@ export function agentFilesDir(harness: HarnessId): string {
       return ".opencode/agent";
     case "claude-code":
       return ".claude/agents";
-    case "droid":
-      // Factory custom droids — project level only (org-locked settings are out of scope).
-      // https://docs.factory.ai/cli/configuration/custom-droids
-      return ".factory/droids";
-    case "codex":
-      // Auto-discovered recursively from `<config folder>/agents/**/*.toml` (codex-spec.md §4).
-      return ".codex/agents";
-    case "qwen":
-      // Project-scope role dir (qwen-spec.md §5, subagent-manager.ts:1411-1412/1449-1450) —
-      // skipped by Qwen itself when projectRoot == homedir, same caveat as its user-scope sibling.
-      return ".qwen/agents";
   }
 }
 
@@ -123,15 +96,10 @@ export function agentFilesDir(harness: HarnessId): string {
  * apply-orphans.ts's delete path both call it, so "what apply writes" and "what apply
  * considers legitimately ours" can never drift — a drift here would have the sweep delete a
  * live role's file, or leave a real orphan behind.
- *
- * droid is the reason this cannot be a template string at the call site: Factory's
- * DroidValidator only accepts [a-z0-9_-], so the emitted name goes through sanitizeDroidName
- * (namespaced FIRST, then sanitized — see renderDroidMarkdown).
  */
 export function artifactBasename(harness: HarnessId, roleOrSlug: { readonly slug: string } | string): string {
+  void harness; // both supported harnesses emit `<name>.md` (see agentFilesDir)
   const name = emittedRoleName(roleOrSlug);
-  if (harness === "droid") return `${sanitizeDroidName(name)}.md`;
-  if (harness === "codex") return `${name}.toml`;
   return `${name}.md`;
 }
 
@@ -218,7 +186,7 @@ export function buildRoleBody(role: AgentRole): string {
 /**
  * Claude Code / opencode agent markdown (YAML frontmatter + body).
  * name: <emittedRoleName(role)> is the required first key — without it Claude Code will not
- * register the file as an agent at all (mirrors renderDroidMarkdown's `name:`). Namespaced
+ * register the file as an agent at all. Namespaced
  * (`petbox-<slug>`), not the bare role.slug — see agent-definition.ts's emittedRoleName.
  * model only when bound — never invent a model id.
  * No `tools:` key: omitting it means the agent inherits the harness's full tool
@@ -241,105 +209,9 @@ export function renderAgentMarkdown(role: AgentRole, model?: string): string {
   return `---\n${frontLines.join("\n")}\n---\n\n${body.endsWith("\n") ? body : body + "\n"}`;
 }
 
-/**
- * Factory custom droid markdown.
- * Docs: https://docs.factory.ai/cli/configuration/custom-droids
- * Frontmatter: name (required), description, model (inherit | explicit), optional
- * reasoningEffort / tools / mcpServers. Body = system prompt.
- * name: sanitizeDroidName(emittedRoleName(role)) — namespaced first, THEN sanitized, so the
- * `petbox-` prefix survives Factory's DroidValidator (`[a-z0-9_-]` only) the same way it
- * does on claude-code/opencode.
- * model: bound value from roles.json, else `inherit` (Factory default — not an invented id).
- * mcpServers: petbox when the role requires MCP (main or subagent surface).
- * Carries PETBOX_MARKER_HASH_LINE (a `# petbox: managed` comment, never a bare key), same as
- * renderAgentMarkdown — see origin-marker.ts.
- */
-export function renderDroidMarkdown(
-  role: AgentRole,
-  model?: string,
-  opts?: { mcpServerName?: string },
-): string {
-  const name = sanitizeDroidName(emittedRoleName(role));
-  if (!name) {
-    throw new Error(`role '${role.slug}': cannot form a valid droid name`);
-  }
-
-  const description = (
-    role.notes?.trim() || `PetBox ${role.tier} role (${emittedRoleName(role)})`
-  ).slice(0, 500);
-  const modelLine =
-    model && model.trim() ? model.trim() : "inherit"; // Factory default when unbound
-
-  const front: string[] = [
-    `name: ${name}`,
-    `description: ${JSON.stringify(description)}`,
-    `model: ${modelLine}`,
-  ];
-
-  // Scope petbox MCP to roles that need it (mcpServers = configured server names).
-  const needsMcp =
-    role.requiredCapabilities.includes("mcp_main_session") ||
-    role.requiredCapabilities.includes("mcp_subagent") ||
-    role.spawn?.allowed === true;
-  if (needsMcp) {
-    const server = opts?.mcpServerName ?? "petbox";
-    front.push(`mcpServers: ["${server}"]`);
-  }
-  front.push(PETBOX_MARKER_HASH_LINE);
-
-  const body = buildRoleBody(role);
-  return `---\n${front.join("\n")}\n---\n\n${body.endsWith("\n") ? body : body + "\n"}`;
-}
-
 /** @deprecated alias — prefer renderAgentMarkdown */
 export function renderOpencodeAgentMarkdown(role: AgentRole, model?: string): string {
   return renderAgentMarkdown(role, model);
-}
-
-// Minimal TOML basic-string escaping — backslash, double-quote, and control chars. Sufficient
-// for the short, plain-ASCII values (names, descriptions, model ids) this renderer ever quotes;
-// see codex-toml.ts for the shared implementation config.toml merging also uses.
-function tomlQuote(s: string): string {
-  let out = '"';
-  for (const ch of s) {
-    if (ch === '"') out += '\\"';
-    else if (ch === "\\") out += "\\\\";
-    else if (ch === "\n") out += "\\n";
-    else if (ch === "\r") out += "\\r";
-    else if (ch === "\t") out += "\\t";
-    else if (ch.codePointAt(0)! < 0x20) out += "\\u" + ch.codePointAt(0)!.toString(16).padStart(4, "0");
-    else out += ch;
-  }
-  return out + '"';
-}
-
-/**
- * Codex agent role file — a whole TOML document (NOT frontmatter over a body), auto-discovered
- * from `<config folder>/agents/**\/*.toml` (codex-spec.md §4: `RawAgentRoleFileToml` — `name`,
- * `developer_instructions` (required, non-blank: the role's body), and `model` via
- * `#[serde(flatten)] ConfigToml`).
- *
- * The origin marker can't live in YAML frontmatter here — a leading `---` line is not valid
- * TOML and would break codex's own parser — so it is written as a leading `# key: value` comment
- * line instead; origin-marker.ts's provenance matcher reads the SAME commented line in either
- * container (markdown's frontmatter block, codex's leading comment block).
- *
- * developer_instructions uses a TOML literal multi-line string (`'''...'''`, no escape
- * processing) rather than a basic string: buildRoleBody's markdown is full of backslash-free but
- * quote- and backtick-heavy prose, and a literal string sidesteps escaping it entirely. The one
- * thing it cannot contain is the literal sequence `'''`, which generated role prose never does.
- */
-export function renderCodexAgentToml(role: AgentRole, model?: string): string {
-  const name = emittedRoleName(role);
-  const lines: string[] = [PETBOX_MARKER_HASH_LINE, `name = ${tomlQuote(name)}`];
-  const description = role.notes?.trim() || `PetBox ${role.tier} role (${name})`;
-  lines.push(`description = ${tomlQuote(description)}`);
-  if (model && model.trim()) {
-    lines.push(`model = ${tomlQuote(model.trim())}`);
-  }
-  const body = buildRoleBody(role);
-  lines.push(`developer_instructions = '''\n${body.endsWith("\n") ? body : body + "\n"}'''`);
-  return lines.join("\n") + "\n";
 }
 
 function renderForHarness(
@@ -347,8 +219,7 @@ function renderForHarness(
   role: AgentRole,
   model: string | undefined,
 ): string {
-  if (harness === "droid") return renderDroidMarkdown(role, model);
-  if (harness === "codex") return renderCodexAgentToml(role, model);
+  void harness;
   return renderAgentMarkdown(role, model);
 }
 
@@ -398,7 +269,7 @@ export function planApply(
     // 2026-07-26, narrowed same-card 2026-07-26): a declared role with no local binding used to
     // be written anyway with only a warning — silently riding the session/parent model, a
     // structural version of the 2026-07-26 fable→opus incident. Blocking unconditionally,
-    // though, broke newcomer-equivalent-experience's own happy path: opencode/droid have no
+    // though, broke newcomer-equivalent-experience's own happy path: opencode has no
     // knowable default binding, so refusing them punished the user for the KIT's ignorance, not
     // theirs. The gate is by model-space closedness, not harness identity (see file header):
     //   - CLOSED (allowedModels(harness) !== null — claude-code): a correct binding is knowable
@@ -406,7 +277,7 @@ export function planApply(
     //     (checkRoleTruthfulness above never produces this itself — it stays the shared gate
     //     doctor also uses, where an absent binding is still legitimate inherit; this refusal is
     //     apply-only).
-    //   - OPEN (allowedModels(harness) === null — opencode; droid absent its `inherit` seed):
+    //   - OPEN (allowedModels(harness) === null — opencode):
     //     no correct binding is knowable from the kit — warn loudly and still write, exactly the
     //     pre-card behavior.
     if (!model || !model.trim()) {
@@ -427,12 +298,7 @@ export function planApply(
     const fileName = artifactBasename(harness, role);
     // Pre-namespacing name — same file this role used to emit before petbox-namespaced-agent-names.
     // The writer uses this to find + remove an owned leftover (never a foreign file at that path).
-    const legacyFileName =
-      harness === "droid"
-        ? `${sanitizeDroidName(role.slug)}.md`
-        : harness === "codex"
-          ? `${role.slug}.toml`
-          : `${role.slug}.md`;
+    const legacyFileName = `${role.slug}.md`;
     files.push({
       relativePath: join(dir, fileName).replace(/\\/g, "/"),
       legacyRelativePath: join(dir, legacyFileName).replace(/\\/g, "/"),

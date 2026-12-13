@@ -105,7 +105,7 @@ function runApply(cwd: string, homeDir: string, args: string[] = []): { out: str
 // `base` is the petbox-<slug> stem, WITHOUT extension — every harness but codex emits `.md`,
 // codex emits `.toml` (apply-artifacts.ts's renderCodexAgentToml).
 function artifactPaths(projectDir: string, base: string): string[] {
-  return HARNESS_IDS.map((h) => join(projectDir, agentFilesDir(h), `${base}.${h === "codex" ? "toml" : "md"}`));
+  return HARNESS_IDS.map((h) => join(projectDir, agentFilesDir(h), `${base}.md`));
 }
 
 test("a layer ADDS a role, then stops declaring it: the artifact appears and is then swept — every harness, marker-gated", async () => {

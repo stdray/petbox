@@ -88,9 +88,6 @@ const SESSION_ID = "test-session";
 // `{ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext } }` JSON envelope.
 const SESSION_START_HOOKS = [
   { script: "pull-memory.ts", channel: "raw" as const },
-  { script: "codex-pull-memory.ts", channel: "json" as const },
-  { script: "droid-pull-memory.ts", channel: "json" as const },
-  { script: "qwen-pull-memory.ts", channel: "json" as const },
 ];
 
 function extractInSessionChannel(script: string, channel: "raw" | "json", stdout: string): string {
@@ -159,7 +156,7 @@ for (const { script } of SESSION_START_HOOKS) {
 // ---- Stop/SessionEnd family: push-session + codex/droid/qwen ports ----------------------------
 // Contract (a5618dbe): these hooks have no in-session channel left by the time they run (the
 // session already ended) — stderr only, still exit 0, still best-effort for everything else.
-const STOP_HOOKS = ["push-session.ts", "codex-push-session.ts", "droid-push-session.ts", "qwen-push-session.ts"];
+const STOP_HOOKS = ["push-session.ts"];
 
 for (const script of STOP_HOOKS) {
   test(`${script}: an unresolved keys.json $VAR reference is surfaced on stderr ONLY (naming the var + project), exit 0`, async () => {

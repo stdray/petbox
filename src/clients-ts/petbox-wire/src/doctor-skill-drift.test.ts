@@ -203,7 +203,7 @@ test("doctor (online) names a foreign (BLOCKED) skill file distinctly from one t
 
     // A drifted file: still carries the marker (still "ours"), but its body no longer matches
     // what the CURRENT template renders — simulates a template edit landing after materialization.
-    const driftedPath = join(projectDir, ".factory", "skills", "petbox-methodology", "SKILL.md");
+    const driftedPath = join(projectDir, ".claude", "skills", "petbox-methodology", "SKILL.md");
     const driftedOriginal = readFileSync(driftedPath, "utf8");
     writeFileSync(driftedPath, `${driftedOriginal}\n<!-- stale local copy -->\n`, "utf8");
 

@@ -1,7 +1,7 @@
 # petbox-wire
 
-Wire any project to [PetBox](https://petbox.3po.su) for **Claude Code**, **opencode** and
-**Factory Droid** — one command, no repo clone:
+Wire any project to [PetBox](https://petbox.3po.su) for **Claude Code** and **opencode**
+— one command, no repo clone:
 
 ```bash
 npx petbox-wire <dir> <project> --key <KEY>
@@ -58,38 +58,35 @@ your machine actually has.
 
 ## What it installs
 
-- **Global hooks** for Claude Code (`~/.claude/settings.json`) and Factory Droid
-  (`~/.factory/settings.json`): a `Stop` hook that mirrors each session into PetBox and a
+- **Global hooks** for Claude Code (`~/.claude/settings.json`): a `Stop` hook that mirrors
+  each session into PetBox and a
   `SessionStart` hook that injects the memory protocol + canon — the only context the wiring
   injects; there is no per-prompt injection. Merged, never clobbered.
 - **A global opencode plugin** (`~/.config/opencode/plugins/petbox.ts`) with the same two behaviors.
 - **Per-project config** in `<dir>`: `.mcp.json` (Claude Code MCP), `.opencode/opencode.json`
-  (opencode MCP), `.factory/mcp.json` (Droid MCP — **merged**, so team servers survive), the rendered
-  `SKILL.md` under `.claude/skills/petbox/` and `.factory/skills/petbox/`, and the on-demand
-  **agent-factory** skill under `.claude/skills/petbox-agent-factory/` and
-  `.factory/skills/petbox-agent-factory/` (`roles` / `profile` / `doctor` / `apply`), plus the
-  **write-economy** skill under `.claude/skills/petbox-write-economy/` and
-  `.factory/skills/petbox-write-economy/` (`bodyRef`/`fragment`, when they pay off and when they
-  don't), plus the **node-authoring** skill under `.claude/skills/petbox-node-authoring/` and
-  `.factory/skills/petbox-node-authoring/` (GFM callouts, the sanitized inline-SVG diagram
-  convention, and when a diagram is not worth drawing), plus the **methodology** skill under
-  `.claude/skills/petbox-methodology/` and `.factory/skills/petbox-methodology/` (a thin,
+  (opencode MCP), the rendered `SKILL.md` under `.claude/skills/petbox/`, and the on-demand
+  **agent-factory** skill under `.claude/skills/petbox-agent-factory/`
+  (`roles` / `profile` / `doctor` / `apply`), plus the **write-economy** skill under
+  `.claude/skills/petbox-write-economy/` (`bodyRef`/`fragment`, when they pay off and when they
+  don't), plus the **node-authoring** skill under `.claude/skills/petbox-node-authoring/`
+  (GFM callouts, the sanitized inline-SVG diagram convention, and when a diagram is not worth
+  drawing), plus the **methodology** skill under `.claude/skills/petbox-methodology/` (a thin,
   project-agnostic pointer that fetches this project's live task-methodology rules at runtime
   instead of assuming another project's), plus three **procedure** skills —
   **petbox-analysis-workspace** (run a voluminous multi-part investigation as staged files in an
   external folder instead of hundreds of tool calls), **petbox-factory-run** (drive a batch of
   prepared task statements to completion in one unattended pass) and **petbox-second-reading** (a
   blind second reading of an ask, before any plan or diff exists, for work that is expensive or
-  hard to reverse) — under the same two roots.
+  hard to reverse) — under the same root.
   Four of the eight — **petbox**, **petbox-methodology**, **petbox-write-economy** and
   **petbox-node-authoring** — declare `petbox-digest: auto`; **petbox-agent-factory**,
   **petbox-analysis-workspace**, **petbox-factory-run** and **petbox-second-reading** declare
   `petbox-digest: manual`. That key drives exactly one thing: the one-line-per-skill salience
   index this kit's **opencode** plugin injects into opencode's system prompt (`auto` in, `manual`
-  out). It is read nowhere else. On Claude Code and Factory Droid it changes nothing and saves
-  nothing — both harnesses already list every discovered skill's name and description in the
-  session, and only the body is fetched lazily on a `skill(name)` call.
-  The lever that does bite on those two harnesses is a different key,
+  out). It is read nowhere else. On Claude Code it changes nothing and saves nothing — Claude
+  Code already lists every discovered skill's name and description in the session, and only the
+  body is fetched lazily on a `skill(name)` call.
+  The lever that does bite on Claude Code is a different key,
   `disable-model-invocation: true`, which makes the harness refuse a *model-initiated* call:
   **petbox-agent-factory**, **petbox-analysis-workspace** and **petbox-factory-run** carry it, so
   they only ever run when a human asks for them by name. **petbox-second-reading** deliberately
@@ -177,10 +174,9 @@ Files compiled, one per role:
 | --- | --- |
 | Claude Code | `.claude/agents/<role>.md` |
 | opencode | `.opencode/agent/<role>.md` |
-| Factory Droid | `.factory/droids/<name>.md` |
 
 These are **overwritten** — don't hand-edit them. Models come from your local `~/.petbox/roles.json`
-binding only; an unbound role gets no `model:` line (droid: `model: inherit`). A role that requires a
+binding only; an unbound role gets no `model:` line. A role that requires a
 capability the target harness does not declare is **skipped and reported**, never silently written
 without it.
 

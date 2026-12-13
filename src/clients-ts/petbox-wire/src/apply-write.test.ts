@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { renderAgentMarkdown, renderCodexAgentToml, renderDroidMarkdown } from "./apply-artifacts.ts";
+import { renderAgentMarkdown } from "./apply-artifacts.ts";
 import { cleanupLegacyArtifact, writeArtifact } from "./apply-write.ts";
 import { DEFAULT_AGENT_DEFINITION } from "./agent-definition.ts";
 import {
@@ -220,9 +220,7 @@ test("simulated apply flow: a real user's own worker.md survives the FIRST apply
 test("rendered frontmatter carries the marker as a `# petbox: managed` COMMENT and never as a bare `petbox:` key, on every harness", () => {
   const role = DEFAULT_AGENT_DEFINITION.roles.find((r) => r.slug === "worker")!;
   const renders: Array<[string, string]> = [
-    ["claude-code/opencode/qwen (renderAgentMarkdown)", renderAgentMarkdown(role)],
-    ["droid (renderDroidMarkdown)", renderDroidMarkdown(role)],
-    ["codex (renderCodexAgentToml)", renderCodexAgentToml(role)],
+    ["claude-code/opencode (renderAgentMarkdown)", renderAgentMarkdown(role)],
   ];
   for (const [harness, content] of renders) {
     assert.ok(
@@ -240,18 +238,4 @@ test("rendered frontmatter carries the marker as a `# petbox: managed` COMMENT a
   for (const [, content] of renders) {
     assert.equal(hasPetboxMarker(content), true, "the rendered marker must satisfy the write/delete gate");
   }
-  // codex is the real leading-`#`-comment path (whole TOML document, no `---` block): the manual
-  // declaration must read through it too, and a `# petbox: managed` typed AFTER content — not
-  // contiguous with byte 0 — must read as nothing.
-  const codex = renderCodexAgentToml(role);
-  assert.equal(
-    hasPetboxMarker(`# petbox: manual\n${codex.replace(PETBOX_MARKER_HASH_LINE + "\n", "")}`),
-    false,
-    "codex: `# petbox: manual` must not satisfy the managed gate",
-  );
-  assert.equal(
-    hasPetboxMarker(codex.replace(PETBOX_MARKER_HASH_LINE, `name = "x"`) + "\n# petbox: managed\n"),
-    false,
-    "codex: a marker comment placed after content (not contiguous with byte 0) is not a declaration",
-  );
 });

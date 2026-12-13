@@ -945,11 +945,6 @@ test("refill: a declared-manual file AT a PROJECT_SKILLS path is skipped, not re
       assert.equal(outcome.kind, "declared-manual", `${target}: expected declared-manual, got ${outcome.kind}`);
       assert.equal(readFileSync(target, "utf8"), body, `${target}: a manual declaration must survive the refill`);
     }
-    // The OTHER surface still received the whole delivery — a manual declaration is per path.
-    for (const spec of PROJECT_SKILLS) {
-      const other = pathFor(dir, SKILL_SURFACES[1]!, spec.dir);
-      assert.ok(hasPetboxMarker(readFileSync(other, "utf8")), `${other}: the rest of the delivery must still land`);
-    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

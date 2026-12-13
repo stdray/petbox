@@ -1,7 +1,7 @@
 {
 	"name": "petbox-wire",
 	"version": "0.0.0",
-	"description": "Wire any project to PetBox (Claude Code, opencode, Factory Droid) — global hooks, MCP configs and skills — with a single npx command, no repo clone.",
+	"description": "Wire any project to PetBox (Claude Code, opencode) — global hooks, MCP configs and skills — with a single npx command, no repo clone.",
 	"type": "module",
 	"bin": {
 		"petbox-wire": "bin/petbox-wire.js"
@@ -22,7 +22,7 @@
 		"@types/node": "^22.10.2",
 		"typescript": "5.7.3"
 	},
-	"keywords": ["petbox", "wiring", "claude-code", "opencode", "factory-droid", "mcp"],
+	"keywords": ["petbox", "wiring", "claude-code", "opencode", "mcp"],
 	"license": "MIT",
 	"repository": {
 		"type": "git",
