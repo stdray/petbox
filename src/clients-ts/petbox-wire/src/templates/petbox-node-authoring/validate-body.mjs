@@ -11,8 +11,8 @@
 // (see the --page block below); without --page only the checks that were always here run.
 //
 // Shipped as a REAL FILE next to SKILL.md (skill-files.ts's `extraFiles`), materialized by
-// `petbox-wire apply`/`wire` on every skill surface (.claude/skills/petbox-node-authoring/,
-// .factory/skills/petbox-node-authoring/) — never pasted from a fenced code block in SKILL.md.
+// `petbox-wire apply`/`wire` on the one skill surface (.claude/skills/petbox-node-authoring/)
+// — never pasted from a fenced code block in SKILL.md.
 // That used to be the delivery path (save the block below as validate-body.mjs) and it broke on
 // at least one shell/tool pipeline that collapses backslash pairs on write (observation
 // bash-quoting-collapses-backslashes-not-just-echo): a re-typed copy of this file's own

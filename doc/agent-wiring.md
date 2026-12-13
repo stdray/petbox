@@ -119,6 +119,9 @@ Kit modules (all under `src/clients-ts/petbox-wire/src/`):
 - `templates/petbox-second-reading/SKILL.md` — the deliberate `petbox-second-reading` skill (no
   placeholders): a blind second reading of an ask, compared against the caller's own sealed
   reading before either becomes work, plus a short acceptance tail scored against the ask itself.
+  **Retained but unregistered:** it is not in `PROJECT_SKILLS` (pinned by
+  `UNREGISTERED_TEMPLATES_RETAINED` in `skill-files.test.ts`), so wire does not deliver it —
+  the template is kept for the catalog only.
 - `templates/petbox-profile-adoption/SKILL.md` — the deliberate `petbox-profile-adoption` skill
   (no placeholders, `petbox-digest: manual`): walk the owner through choosing an atom profile
   (which roles, skills, protocol mode and delivery components to adopt) with a preview, then
@@ -244,13 +247,10 @@ version, then imports `wire.ts`) plus the `src/` kit.
      batch of prepared task statements driven to completion in one unattended pass. Same
      `petbox-digest: manual` gate + owner-triggered description; sweeps a pre-rename copy at
      `factory-run/`.
-   - `.claude/skills/petbox-second-reading/SKILL.md` — the **second-reading** skill
-     (`templates/petbox-second-reading/SKILL.md`, no placeholders): a blind second reading of an
-     ask, compared against the caller's own sealed reading, before any plan or diff exists — for
-     work that is expensive or hard to reverse. `petbox-digest: manual` — out of the digest,
-     still callable by an agent that decides it applies (§2f). Sweeps a pre-rename copy at
-     `petbox-card-check/` (`legacyDirs`, see §2f) — the skill it replaces scored a result against
-     the executor's own plan instead of the ask itself.
+   - **Not written:** `.claude/skills/petbox-second-reading/SKILL.md`. The `petbox-second-reading`
+     template is retained for the catalog but deliberately unregistered (not in `PROJECT_SKILLS`),
+     so the render step above does not write it — its template declares `petbox-digest: manual`
+     and an agent-triggered description (§2f), but no file lands in the project.
    - `.claude/skills/petbox-profile-adoption/SKILL.md` — the **profile-adoption** skill
      (no placeholders): choosing an atom profile with a cost/landing preview before any apply.
      `petbox-digest: manual` — reached when the owner names profiles/atoms/subsetting.
@@ -695,9 +695,10 @@ What remains is deliberately weaker. `petbox-digest: manual` keeps a skill out o
 salience digest — it is still listed by the harness and still callable. For
 `petbox-agent-factory`, `petbox-analysis-workspace` and `petbox-factory-run` the template
 descriptions carry owner-triggered wording (the trigger is the owner naming the process, never
-an automatic routine). `petbox-second-reading` is `manual` too, but its description is
-agent-triggered: an agent must be able to run that check on its own initiative before spawning
-a worker. That is the whole contract now — two prose-level signals, no hard gate.
+an automatic routine). `petbox-second-reading` — retained but undelivered, so not part of this
+contract — is `manual` in its template too, but its description is agent-triggered: an agent must
+be able to run that check on its own initiative before spawning a worker. That is the whole
+contract now — two prose-level signals, no hard gate.
 
 The delivered set as it stands (digest axis only):
 
@@ -710,8 +711,10 @@ The delivered set as it stands (digest axis only):
 | `petbox-agent-factory` | `manual` |
 | `petbox-analysis-workspace` | `manual` |
 | `petbox-factory-run` | `manual` |
-| `petbox-second-reading` | `manual` |
 | `petbox-profile-adoption` | `manual` |
+
+`petbox-second-reading` is absent on purpose: its template (which itself declares `manual`) is
+retained for the catalog but unregistered and undelivered — wire never writes it.
 
 That table is prose and drifts like prose. The frontmatter is the source of truth; the parity
 tests in `skill-files.test.ts` are what hold it to `PROJECT_SKILLS`.
@@ -738,8 +741,7 @@ allowed to fail: if anything else lives there (a `references/` folder, the proje
 it throws `ENOTEMPTY` and the folder survives whole.
 
 Currently declared: `petbox-analysis-workspace` sweeps `analysis-workspace/`, `petbox-factory-run`
-sweeps `factory-run/`, `petbox-second-reading` sweeps `petbox-card-check/` (the skill it
-replaces). Every other entry has none.
+sweeps `factory-run/`. Every other entry has none.
 
 ## 2g. `roles.json` format v2 — binding origin and provider
 

@@ -148,8 +148,8 @@ mechanical check: judging whether a word is jargon needs a reader, not a regex.
 
 Everything in (c) is enforced only at render time — on the server, after the body is already
 written — and a wired project has no PetBox sources to read. So this skill ships its own check as
-a REAL FILE, `validate-body.mjs`, materialized right next to this SKILL.md on every surface
-(`.claude/skills/petbox-node-authoring/`, `.factory/skills/petbox-node-authoring/`) — run it
+a REAL FILE, `validate-body.mjs`, materialized right next to this SKILL.md on the one skill
+surface (`.claude/skills/petbox-node-authoring/`) — run it
 BEFORE writing the body, from that same directory: `node validate-body.mjs path/to/draft.md`.
 Exit 0 = clean; exit 1 = every author-facing violation, with line numbers. It checks the SVG tag
 allowlist, the forbidden tags, the local-only `href`/`url(#id)` reference rules, and the GFM red
