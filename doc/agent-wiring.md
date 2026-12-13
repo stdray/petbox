@@ -1,10 +1,12 @@
 # Agent-wiring kit
 
-A single global TypeScript kit that wires any project to PetBox for **Claude Code** and
-**opencode** — the supported harness canon (owner decision, 2026-12-13: the set is exactly
-`{claude-code, opencode}`; droid, codex and qwen are withdrawn and remain only in git history,
-and pi is supported only under the owner's own author config — a separate local branch, not a
-`wire apply` target) — instead of copying PowerShell hooks and a per-project opencode plugin into
+A single global TypeScript kit that wires any project to PetBox for **Claude Code**,
+**opencode** and **pi** — the supported harness canon (owner decision, 2026-12-13: the set was
+exactly `{claude-code, opencode}` with droid, codex and qwen withdrawn; card
+wire-minimal-default-pi-target then added pi as a third target **with caveats** — pi delivery
+works only under the owner's author config (tintinweb pi-subagents, agent-rules, petbox-pi),
+which wire does not install and whose warnings doctor/apply/generated files print) — instead of
+copying PowerShell hooks and a per-project opencode plugin into
 every repo. The logic is installed once at user scope; each project keeps only thin config files
 (no logic). The active project is resolved per call by **cwd** against a global registry, so the
 global hooks are a clean no-op in unregistered folders.
@@ -77,8 +79,10 @@ Kit modules (all under `src/clients-ts/petbox-wire/src/`):
   asks a server for one; `definition-source.test.ts` carries a structural ratchet against the
   retired `/agent-defs/` path reappearing in non-test source.
 - `harness-capabilities.ts` — kit data: which capabilities each harness declares
-  (`HARNESS_IDS = claude-code, opencode` per the 2026-12-13 canon; droid/codex/qwen are withdrawn,
-  pi is not a wire target). Every cell is a factual claim from that harness's docs.
+  (`HARNESS_IDS = claude-code, opencode, pi` — pi added by wire-minimal-default-pi-target with
+  honest cells: MCP/spawn/dynamic-model declared under the tintinweb author config, hooks and
+  `builtin_explore_inherits_model` never claimed; droid/codex/qwen withdrawn). Every cell is a
+  factual claim from that harness's docs.
 - `truthfulness.ts` — the gate: list every `(role, capability)` a role requires that the target
   harness does not declare. Non-empty ⇒ the caller must fail loud.
 - `apply-artifacts.ts` — pure `planApply(definition, harness, roleModels)` → the per-harness role
@@ -219,6 +223,13 @@ version, then imports `wire.ts`) plus the `src/` kit.
    - **Withdrawn 2026-12-13:** the `.factory/skills/…` copies and qwen's pointer wiring are
      gone; `.claude/skills/` (`SKILL_SURFACES`) is the only surface, serving both supported
      harnesses.
+   - **skillsScope (wire-minimal-default-pi-target):** generic skills (no `{{PROJECT}}`
+     placeholders) now land on HOME surfaces by default — `~/.claude/skills/`,
+     `~/.config/opencode/skills/`, `~/.pi/agent/skills/` — under `skillsScope=user|project|both`
+     (atom-profile field `atoms.skillsScope`, `apply --skills-scope` overrides per run).
+     Project-scoped `{{PROJECT}}`-bearing skills always stay project-side (`.claude/skills/`,
+     pi: `.pi/skills/`); the managed `.gitignore` block lists only project-side paths, and
+     leftover generic project copies are reported by doctor as info, never swept silently.
    - `.claude/skills/petbox-agent-factory/SKILL.md`
      — the on-demand **agent-factory** skill (`templates/petbox-agent-factory/SKILL.md`, no
      placeholders): the `roles` / `profile` / `doctor` / `apply` procedure. It is a skill an agent
@@ -420,16 +431,20 @@ project key and the header goes stale — re-run the wire with `--telemetry` to 
 
 ## 2d. `apply` — compiled agent artifacts
 
-Not part of the full wire; run it explicitly. It resolves the artifact root from git's own toplevel
+Run it explicitly, or as wire's step 11 on a FULL delivery (`wire --harness <list>` and/or
+`--profile <name>` — a bare wire is minimal and delivers no roles/skills/gitignore at all).
+`apply --harness <list>` filters delivery to those harnesses (unknown id → exit 2).
+It resolves the artifact root from git's own toplevel
 for cwd (falling back to cwd), builds the definition from the **file cascade base < user < project**
 (no network on that leg at all — `--offline` does not affect it), then per harness writes
 (**withdrawn 2026-12-13:** the droid/codex/qwen rows below are history only — wire supports
-`{claude-code, opencode}`; pi is the owner's author-config exception, not an `apply` target):
+`{claude-code, opencode, pi}`, pi with the author-config caveats above):
 
 | Harness | Path |
 | --- | --- |
 | `claude-code` | `.claude/agents/<role>.md` |
 | `opencode` | `.opencode/agent/<role>.md` |
+| `pi` | `.pi/agents/<role>.md` (project) / `~/.pi/agent/agents/<role>.md` (user) — tintinweb author format (`tools:`/`thinking:` tier table, `prompt_mode: replace`, comma `skills:` list; a `chain:` binding renders no model — chain runtime is opencode-only) |
 | `droid` | `.factory/droids/<name>.md` — **withdrawn** 2026-12-13 (not a supported target) |
 | `codex` | `.codex/agents/<role>.toml` (whole TOML document, not frontmatter — auto-discovered per codex-spec.md §4) — **withdrawn** 2026-12-13 (not a supported target) |
 | `qwen` | `.qwen/agents/<role>.md` (Claude Code subagent frontmatter schema, byte-identical renderer — qwen-spec.md §5) — **withdrawn** 2026-12-13 (not a supported target) |
@@ -960,8 +975,8 @@ node src/clients-ts/petbox-wire/src/import-sessions.ts
 ## 8. Factory Droid specifics — WITHDRAWN (2026-12-13)
 
 Factory Droid (the `droid` CLI) **was** a first-class wiring target — withdrawn from the harness
-canon by owner decision 2026-12-13 (wire supports `{claude-code, opencode}` only; pi is the
-owner's author-config exception). The text below describes the pre-withdrawal state, kept for
+canon by owner decision 2026-12-13; pi joined the canon later (wire-minimal-default-pi-target)
+as an author-config-gated target. The text below describes the pre-withdrawal state, kept for
 git-history reference: after `wire.ts` it had MCP, hooks and skills with zero manual steps, at
 parity with Claude Code.
 

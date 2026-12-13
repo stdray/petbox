@@ -1,7 +1,8 @@
 // Role preload skills (work: role-preload-skills, phase 6).
 //
 // `AgentRole.preloadSkills` names skill ids whose BODIES should be in the role's
-// context at start. The two canon harnesses preload by entirely different means, and
+// context at start. The canon harnesses preload by entirely different means (cc frontmatter,
+// opencode inlined bodies, pi frontmatter id list on its HOME surface), and
 // this module exists so that difference has exactly one home:
 //
 //   claude-code — native: frontmatter `skills: [id, ...]` in the role file; the HARNESS

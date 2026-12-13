@@ -15,7 +15,7 @@
 // label beside it.
 //
 // SCOPE (stage boundary): this module PARSES the stored value by the harness's own grammar
-// for claude-code and opencode (the two wire-supported harnesses since the 2026-12-13 canon)
+// for claude-code, opencode and pi (pi added by wire-minimal-default-pi-target)
 // and reads NO config file or network for any of them. checkModelValidity in model-validity.ts
 // remains the only place that checks a derived provider against a live source.
 //

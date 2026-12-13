@@ -36,7 +36,7 @@
 // it reports each divergence with the exact `model set` command that would adopt it, and the
 // run proceeds on roles.json's bindings. Silent overwrite of the machine truth from a
 // portable manifest is precisely the failure this phase refuses. `profile save` snapshots the
-// CURRENT roles.json bindings into a new profile as preferences (both canon harnesses).
+// CURRENT roles.json bindings into a new profile as preferences (all canon harnesses).
 //
 // NAME COLLISION, DELIBERATE (fork vs the brief's first sketch, stated here and in the phase
 // report): `petbox-wire profile use <name>` already exists — it sets roles.json's
@@ -384,7 +384,7 @@ export function saveAtomProfile(profile: AtomProfile, homeDir: string = homedir(
   return path;
 }
 
-/** Snapshot of roles.json's ACTIVE bindings as profile preferences — both canon harnesses,
+/** Snapshot of roles.json's ACTIVE bindings as profile preferences — all canon harnesses,
  * only cells that actually have a binding (absence is not a preference). */
 export function bindingPreferencesFromRoles(roles: RolesFile): Record<string, string> {
   const bindings: Record<string, string> = {};

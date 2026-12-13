@@ -1,6 +1,8 @@
 # petbox-wire
 
-Wire any project to [PetBox](https://petbox.3po.su) for **Claude Code** and **opencode**
+Wire any project to [PetBox](https://petbox.3po.su) for **Claude Code**, **opencode**
+and **pi** (pi is a target WITH CAVEATS — it needs the author's tintinweb
+pi-subagents/agent-rules/petbox-pi config; `doctor` prints the full warning list)
 — one command, no repo clone:
 
 ```bash
@@ -18,9 +20,9 @@ Full documentation: <https://petbox.3po.su/doc/wire>.
 
 | Command | What it does |
 | --- | --- |
-| `petbox-wire <dir> <project>` | Full wire: validate the key → persist it → copy the kit → register the directory → write per-project MCP configs and skills → install the global hooks → self-smoke. Idempotent. |
+| `petbox-wire <dir> <project>` | **Minimal by default**: validate the key → persist it → copy the kit → register the directory → write per-project MCP configs → install the global protocol hooks → self-smoke. No roles/skills/`.gitignore` delivery. Pass `--harness <list>` and/or `--profile <name>` for full delivery (see Flags). Idempotent. |
 | `petbox-wire update` | Refresh only the stable kit under `~/.petbox/wire/` (exact mirror + orphan cleanup, content hash before → after). No keys, no registry, no hook reinstall, no MCP/skills, no sticky-flag reset. Does **not** compile agent files. |
-| `petbox-wire apply [--offline]` | Compile the per-harness agent role files from the portable agent definition (built from files: base < user < project) + your local role→model binding. |
+| `petbox-wire apply [--offline] [--harness <list>] [--skills-scope user\|project\|both]` | Compile the per-harness agent role files from the portable agent definition (built from files: base < user < project) + your local role→model binding. `--harness` filters delivery to those harnesses; `--skills-scope` overrides the profile's skill placement for this run. Unknown harness/scope exits 2. |
 | `petbox-wire layers [dir...]` | Show the definition cascade: which layers exist, what each did to the roster, and which layer supplied every field. Read-only. |
 | `petbox-wire status [--offline]` | Print fact, not a verdict: per role × harness, the materialized artifact path, its bound model and where that model came from, plus a layers/roster/canon/skills summary. Read-only, never gates; `--offline` skips network lookups (the definition never needed one). Always exits 0 unless `status` itself crashes. |
 | `petbox-wire doctor [--offline]` | Gate (exit code is significant): resolves the agent definition from the file cascade (base < user < project) and checks it against every known harness, printing OK or each violation, plus the layers and their per-field provenance. A broken layer is a hard failure here, same as in `apply`. Also reports skill-file drift against the kit templates, the session-banner budget margin, and a tail of `~/.petbox/wire.log`. Network checks are skipped with an explicit reason when the server is unreachable; `--offline` skips them itself up front (skill-file drift and banner-budget checks) — the definition resolve and the truthfulness gate still run, because neither touches a network. |
@@ -42,6 +44,9 @@ Full documentation: <https://petbox.3po.su/doc/wire>.
 | `--cleanup-legacy` | Remove a project's old per-project hook/plugin copies. |
 | `--telemetry` | Wire Claude Code OTLP export into the project (off by default; Claude Code only). |
 | `--telemetry-log <name>` | Target named log for telemetry (default `cc-telemetry`; created if missing). |
+| `--harness <list>` | Full delivery ONLY for these harnesses (comma list, repeatable): `claude-code`, `opencode`, `pi`. On bare `wire` its presence (or `--profile`) switches the minimal default OFF and delivers roles/skills/gitignore for the listed harnesses. On `apply` it filters roles/skills/MCP delivery. Unknown id → exit 2 naming the valid harnesses. |
+| `--profile <name>` | Deliver this atom profile (same manifest `apply --profile` uses). Counts as full delivery on bare `wire`. |
+| `--skills-scope user\|project\|both` | Where GENERIC skills land: `user` (default — HOME surfaces: `~/.claude/skills`, `~/.config/opencode/skills`, `~/.pi/agent/skills`), `project` (project surfaces only), `both`. Overridden by the atom profile's `atoms.skillsScope` when neither flag nor profile names one. Project-scoped skills (`petbox`, `petbox-methodology`, `petbox-write-economy`, `petbox-node-authoring` — they bake `{{PROJECT}}`) ALWAYS stay project-side; doctor/apply name that explicitly. |
 | `--help`, `-h` | Usage banner, exit 0. |
 
 The API key is validated against the server **before** anything is persisted, so a bad key never
@@ -102,7 +107,14 @@ your machine actually has.
 - **Optional**, per flag: the Claude Code OTLP export env (`--telemetry`).
 
 All MCP configs reference the key as `${VAR}` / `{env:VAR}` — the key itself is never written into a
-project file.
+project file. (pi registers at `.pi/mcp.json`; with `--harness`, MCP files are written only for the
+listed harnesses — a bare minimal wire writes all three.)
+
+**Where skills land** follows `--skills-scope` (default `user` for generic skills): generic skills
+write to the HOME surfaces above, project-scoped `{{PROJECT}}`-bearing skills always to the project
+(`.claude/skills/`, plus `.pi/skills/` for pi). The managed `.gitignore` block lists only
+project-side paths. `doctor` prints the final surface of every skill; leftover generic copies an
+older kit left in a project tree are reported as info, never swept silently.
 
 ## `apply` — generated agent files
 
@@ -180,6 +192,7 @@ Files compiled, one per role:
 | --- | --- |
 | Claude Code | `.claude/agents/<role>.md` |
 | opencode | `.opencode/agent/<role>.md` |
+| pi | `.pi/agents/<role>.md` (author tintinweb format; user scope `~/.pi/agent/agents/`) |
 
 These are **overwritten** — don't hand-edit them. Models come from your local `~/.petbox/roles.json`
 binding only; an unbound role gets no `model:` line. A role that requires a
