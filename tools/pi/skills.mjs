@@ -205,8 +205,8 @@ const DELTAS = [
     skill: "petbox-node-authoring",
     delta: "validator path: it sits next to this SKILL.md in pi's skills tree",
     find: [
-      "a REAL FILE, `validate-body.mjs`, materialized right next to this SKILL.md on every surface",
-      "(`.claude/skills/petbox-node-authoring/`, `.factory/skills/petbox-node-authoring/`) — run it",
+      "a REAL FILE, `validate-body.mjs`, materialized right next to this SKILL.md on the one skill",
+      "surface (`.claude/skills/petbox-node-authoring/`) — run it",
       "BEFORE writing the body, from that same directory: `node validate-body.mjs path/to/draft.md`.",
     ].join("\n"),
     replace: [
