@@ -102,6 +102,16 @@ import { resolveProject, UnresolvedEnvRefError, type ResolvedProject } from "./r
 import { buildAutoSkillsIndex } from "./skill-files.ts";
 import { buildStaleBaseWarning } from "./worktree-base-guard.ts";
 import type { Msg } from "./transcript.ts";
+import { homedir } from "node:os";
+import {
+  chainRuntimePath,
+  decideRoute,
+  isRetryableChainError,
+  tryLoadChainRuntime,
+  type ChainRuntimeAgent,
+  type ChainRuntimeCandidate,
+  type ChainRuntimeFile,
+} from "./chains.ts";
 
 // ---------------------------------------------------------------------------------------------
 // SHARED (version-independent) load-time resolution and system-prompt block construction. Both
@@ -293,6 +303,176 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
 // directly with a minimal mock `PluginInput`.
 // ---------------------------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------------------------
+// CHAIN RUNTIME (work virtual-chains-opencode, phase 7) — V2 only.
+//
+// API facts this is built on (opencode 2.5.1 installed; @opencode/plugin 2.0.12 types in the
+// kit's devDeps, docs at opencode.ai/v2/docs/build/plugins/server):
+//   - `ctx.session.hook("retry", …)` gives {sessionID, agent, model, error, attempt, decision}
+//     and the hook may REPLACE the decision ({retry:true, delay}) — including making a terminal
+//     failure retryable. It does NOT expose a model switch by itself.
+//   - `ctx.session.switchModel({sessionID, model:{providerID, id, variant}})` changes the model
+//     "used by subsequent requests" with NO same-provider restriction in type or docs — this is
+//     the cross-provider advance the chain needs.
+//   - `ctx.session.hook("experimental.model.resolve", …)` exists in the v2 docs (a router there
+//     picks "another model FROM THE SAME PROVIDER"; a model from another provider "fails as
+//     unavailable") but is absent from the 2.0.12 SessionHooks type union. Same-provider-only
+//     routing cannot express cross-provider chains, so it was considered and REJECTED as the
+//     mechanism (switchModel has no such restriction); the resolve hook would only ever re-pick
+//     within one provider, which switchModel already covers.
+//   - A virtual `router` provider (ctx.provider.transform editor.add) + ctx.aisdk language-hook
+//     delegation was also considered: registering models is supported, but obtaining a real
+//     candidate's LanguageModelV3 on demand is not — the aisdk hooks only observe models
+//     opencode itself materializes, so a first-use candidate could not be delegated to.
+//
+// Mechanism (pi decideRoute parity, chains.ts): apply renders a chain-bound role's FIRST
+// resolved candidate and writes ~/.petbox/wire-chains.json; here the "prompt" hook resets a
+// chain-bound session to chain[0] on a new user turn (decideRoute "user"), and the "retry" hook
+// on a candidate-local failure (isRetryableChainError) switchModels to the NEXT candidate and
+// forces {retry:true, delay:0} (decideRoute "retry"). Continuation steps keep the switched
+// model — the session's selected model already changed, which is pi's continuation arm.
+// The built-in maximum attempt count remains a hard limit (docs), so a chain longer than
+// opencode's attempt budget advances only that far per request; the NEXT user turn restarts
+// at chain[0] via the prompt hook. Every failure path swallows: a broken chain runtime must
+// never break a turn (same best-effort contract as the hooks above). V1 has no retry hook or
+// switchModel in its plugin surface, so v1 renders the first candidate only — stated, not
+// imitated (the V1 function below is untouched).
+// ---------------------------------------------------------------------------------------------
+
+export type ChainHookContext = {
+  readonly session: {
+    hook: (name: string, callback: (event: any) => Promise<void> | void) => Promise<unknown>;
+    switchModel: (input: {
+      sessionID: string;
+      model: { providerID: string; id: string; variant?: string };
+    }) => Promise<unknown>;
+    get?: (input: { sessionID: string }) => Promise<any>;
+  };
+  readonly model?: {
+    list: (providerID?: string) => Promise<any>;
+  };
+};
+
+function chainRefOf(c: ChainRuntimeCandidate): { providerID: string; id: string; variant?: string } {
+  return { providerID: c.providerID, id: c.id, ...(c.variant !== undefined ? { variant: c.variant } : {}) };
+}
+
+/** Register the prompt-reset + retry-advance hooks for a loaded chain runtime. Exported for
+ * tests (a mock ctx drives it directly, like PetboxPlugin/PetboxPluginV2Setup below). */
+export async function registerOpencodeChainHooks(
+  ctx: ChainHookContext,
+  runtime: ChainRuntimeFile,
+): Promise<void> {
+  // Variant honesty: a candidate's thinking becomes an opencode model VARIANT, but only
+  // variants the model actually declares may be sent (pi's guardrail: "never assign a level
+  // the model does not offer"). When the model list is readable, an undeclared variant is
+  // dropped from the candidate (the model default then applies); when it is not readable,
+  // the candidate passes through unchanged (switchModel to an unknown variant is opencode's
+  // to judge, and the failure stays loud at dispatch).
+  let variantsByModel: ReadonlyMap<string, ReadonlySet<string>> | null = null;
+  if (typeof ctx.model?.list === "function") {
+    try {
+      const models = (await ctx.model.list()) as any[];
+      if (Array.isArray(models)) {
+        const map = new Map<string, ReadonlySet<string>>();
+        for (const m of models) {
+          if (typeof m?.providerID !== "string" || typeof m?.id !== "string") continue;
+          const vars = Array.isArray(m.variants)
+            ? m.variants
+                .map((v: any) => (typeof v === "string" ? v : typeof v?.id === "string" ? v.id : undefined))
+                .filter((v: unknown): v is string => typeof v === "string")
+            : [];
+          map.set(`${m.providerID}/${m.id}`, new Set(vars));
+        }
+        variantsByModel = map;
+      }
+    } catch {
+      variantsByModel = null;
+    }
+  }
+  const effective = new Map<string, ChainRuntimeAgent>();
+  for (const [agentId, entry] of Object.entries(runtime.agents)) {
+    const candidates = entry.candidates.map((c) => {
+      if (c.variant === undefined || variantsByModel === null) return c;
+      const declared = variantsByModel.get(`${c.providerID}/${c.id}`);
+      if (declared === undefined || declared.has(c.variant)) return c;
+      return { providerID: c.providerID, id: c.id };
+    });
+    effective.set(agentId, { ...entry, candidates });
+  }
+  // Runtime keys are roles.json role slugs; opencode agent ids are the emitted names
+  // (`petbox-<slug>`, agent-definition.ts emittedRoleName) — accept both spellings.
+  const lookup = (agent: unknown): ChainRuntimeAgent | undefined => {
+    if (typeof agent !== "string" || !agent) return undefined;
+    return effective.get(agent) ?? effective.get(agent.replace(/^petbox-/, "")) ?? effective.get(`petbox-${agent}`);
+  };
+  const triggersOf = (entry: ChainRuntimeAgent): readonly string[] => entry.triggers ?? ["user", "retry"];
+  const itemsOf = (entry: ChainRuntimeAgent) =>
+    entry.candidates.map((c) => ({ model: `${c.providerID}/${c.id}`, ...(c.variant !== undefined ? { thinkingLevel: c.variant } : {}) }));
+
+  // New user turn → decideRoute "user" → chain[0] (+ its variant). switchModel runs only when
+  // the session's current model differs, so a plain chain[0] session costs one session.get on
+  // prompt admission and no switch. Prompt admission is the only "user" signal opencode gives
+  // a plugin; continuation steps never re-enter here, so a mid-turn fallback is not reset.
+  await ctx.session.hook("prompt", async (event: any) => {
+    try {
+      if (typeof ctx.session.get !== "function" || typeof event?.sessionID !== "string") return;
+      const session = await ctx.session.get({ sessionID: event.sessionID });
+      const entry = lookup(session?.agent ?? session?.agentID);
+      if (!entry || entry.candidates.length === 0 || !triggersOf(entry).includes("user")) return;
+      const items = itemsOf(entry);
+      const pick = decideRoute(items, { reason: "user" });
+      const idx = items.indexOf(pick as any);
+      const candidate = entry.candidates[idx] ?? entry.candidates[0]!;
+      const current = session?.model;
+      const same =
+        current !== null &&
+        typeof current === "object" &&
+        current.providerID === candidate.providerID &&
+        current.id === candidate.id &&
+        (current.variant ?? undefined) === (candidate.variant ?? undefined);
+      if (!same) {
+        await ctx.session.switchModel({ sessionID: event.sessionID, model: chainRefOf(candidate) });
+      }
+    } catch {
+      /* best-effort: never break the turn */
+    }
+  });
+
+  // Candidate-local failure → decideRoute "retry" → switchModel(next) + force the retry.
+  // At the last candidate the hook leaves opencode's own decision untouched (pi clamps at
+  // the last too — there is nowhere further to advance, and vetoing opencode's same-model
+  // retries would change behavior the chain never promised to change).
+  await ctx.session.hook("retry", async (event: any) => {
+    try {
+      if (process.env["PETBOX_CHAIN_DEBUG"]) {
+        console.error(
+          `[petbox-chains] retry agent=${String(event?.agent)} model=${event?.model?.providerID}/${event?.model?.id} error=${JSON.stringify(event?.error)} attempt=${String(event?.attempt)} known=${lookup(event?.agent)?.chainId ?? "-"}`,
+        );
+      }
+      const entry = lookup(event?.agent);
+      if (!entry || entry.candidates.length === 0 || !triggersOf(entry).includes("retry")) return;
+      if (!isRetryableChainError(event.error ?? {})) return;
+      const failedIdx = entry.candidates.findIndex(
+        (c) => c.providerID === event.model?.providerID && c.id === event.model?.id,
+      );
+      if (failedIdx < 0) return;
+      const items = itemsOf(entry);
+      const pick = decideRoute(items, {
+        reason: "retry",
+        failed: { model: `${event.model.providerID}/${event.model.id}` },
+      });
+      const pickIdx = items.indexOf(pick as any);
+      if (pickIdx <= failedIdx) return;
+      const candidate = entry.candidates[pickIdx]!;
+      await ctx.session.switchModel({ sessionID: event.sessionID, model: chainRefOf(candidate) });
+      event.decision = { retry: true, delay: 0 };
+    } catch {
+      /* best-effort: never break the turn */
+    }
+  });
+}
+
 export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   const directory = ctx.location.directory;
   const state = resolveOnLoad(directory);
@@ -364,6 +544,23 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
     const blocks = await buildSystemBlocks(state, directory);
     for (const text of blocks) event.system.push({ type: "text", text });
   });
+
+  // Chain runtime (phase 7): registered ONLY when apply wrote a non-empty
+  // ~/.petbox/wire-chains.json — a machine without chain bindings sees zero new hooks.
+  // Load/registration failures are swallowed (best-effort, never break plugin load).
+  try {
+    const chainPath = chainRuntimePath(homedir());
+    const chainRuntime = tryLoadChainRuntime(chainPath);
+    if (process.env["PETBOX_CHAIN_DEBUG"]) {
+      console.error(`[petbox-chains] setup chainPath=${chainPath} runtime=${chainRuntime ? Object.keys(chainRuntime.agents).join(",") || "(empty)" : "null"}`);
+    }
+    if (chainRuntime && Object.keys(chainRuntime.agents).length > 0) {
+      await registerOpencodeChainHooks(ctx as unknown as ChainHookContext, chainRuntime);
+      if (process.env["PETBOX_CHAIN_DEBUG"]) console.error("[petbox-chains] hooks registered");
+    }
+  } catch {
+    /* best-effort: never break plugin load */
+  }
 
   // Port of push-session: v1's `event` hook becomes a subscription to the public event stream
   // (https://opencode.ai/v2/docs/build/plugins/migrate-v1#migrate-events-and-cleanup). Cleanup
