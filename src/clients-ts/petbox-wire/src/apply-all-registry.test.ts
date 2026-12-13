@@ -84,7 +84,7 @@ test("apply --all --offline --dry-run: writes NOTHING, reports every project inc
     // fixture became a real checkout (test-git-tree.ts, card wire-apply-guard-registered-dir):
     // the managed-path block is written for a git working tree, which every registered project
     // is and this fixture previously was not.
-    assert.match(out, /writes=11 \(roles=10 skills=0\)/);
+    assert.match(out, /writes=16 \(roles=15 skills=0\)/);
     assert.match(out, /missing=1/);
   } finally {
     rmSync(homeDir, { recursive: true, force: true });

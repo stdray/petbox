@@ -376,7 +376,9 @@ test("P2 doctor side: diskMaterializedSkillIds counts only skills physically on 
     mkdirSync(presentDir, { recursive: true });
     writeFileSync(join(presentDir, "SKILL.md"), "present from a previous apply", "utf8");
     const universe = new Set(["petbox-write-economy", "petbox-methodology"]);
-    assert.deepEqual([...diskMaterializedSkillIds(root, universe)], ["petbox-write-economy"]);
+    // {homeDir: root} — diskMaterializedSkillIds now also checks HOME surfaces (card D), and the
+    // developer machine's real HOME may legitimately hold petbox-methodology; root is empty of them.
+    assert.deepEqual([...diskMaterializedSkillIds(root, universe, { homeDir: root })], ["petbox-write-economy"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

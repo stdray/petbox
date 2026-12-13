@@ -33,7 +33,9 @@
 // a write at the current one.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { HARNESS_IDS, type HarnessId } from "./harness-capabilities.ts";
 import { cleanupLegacyArtifact, writeArtifact, type LegacyCleanupOutcome } from "./apply-write.ts";
 import {
   hasPetboxMarker,
@@ -208,6 +210,129 @@ export function defaultKitTemplatesRoot(): string {
 export function kitSkillIsProjectScoped(id: string, templatesRoot: string = defaultKitTemplatesRoot()): boolean {
   const spec = PROJECT_SKILLS.find((s) => s.dir === id);
   return spec !== undefined && skillIsProjectScoped(spec, templatesRoot);
+}
+
+// ---- skills scope: WHERE a skill lands (card wire-minimal-default-pi-target, D + addon) ------
+//
+// A CHOICE, not only a default: `skillsScope: "user" | "project" | "both"` (atom-profile
+// manifest field, overridable per run by `apply --skills-scope`).
+//   user    — HOME surfaces only: cc ~/.claude/skills, opencode ~/.config/opencode/skills,
+//             pi ~/.pi/agent/skills (one per selected harness).
+//   project — project surfaces only: cc/opencode share <project>/.claude/skills (opencode
+//             discovers through the Claude-compatible path), pi <project>/.pi/skills.
+//   both    — both sets.
+// Default (no profile field, no flag): "user" for GENERIC skills. PROJECT-SCOPED skills
+// (skillIsProjectScoped above) ignore the scope and ALWAYS land project-side — their bodies
+// bake {{PROJECT}}/{{ENV_VAR}}, so a HOME copy would be one project's copy masquerading as
+// every project's. That override is REPORTED (doctor/preview/apply surfaces), never silent.
+
+export type SkillsScope = "user" | "project" | "both";
+export const SKILLS_SCOPES: readonly SkillsScope[] = ["user", "project", "both"] as const;
+export const DEFAULT_SKILLS_SCOPE: SkillsScope = "user";
+
+export function isSkillsScope(v: string): v is SkillsScope {
+  return (SKILLS_SCOPES as readonly string[]).includes(v);
+}
+
+/** HOME-relative skill-surface segments per harness (the surface root, before <id>). */
+export function userSkillSurfaceSegments(harness: HarnessId): string[] {
+  switch (harness) {
+    case "claude-code":
+      return [".claude", "skills"];
+    case "opencode":
+      return [".config", "opencode", "skills"];
+    case "pi":
+      return [".pi", "agent", "skills"];
+  }
+}
+
+/** Absolute HOME skill-surface root for a harness under `homeDir`. */
+export function userSkillSurfaceRoot(harness: HarnessId, homeDir: string = homedir()): string {
+  return join(homeDir, ...userSkillSurfaceSegments(harness));
+}
+
+/** Project-relative skill-surface segments per harness (opencode shares claude-code's). */
+export function projectSkillSurfaceSegments(harness: HarnessId): string[] {
+  switch (harness) {
+    case "pi":
+      return [".pi", "skills"];
+    default:
+      return [".claude", "skills"];
+  }
+}
+
+export type SkillTarget = {
+  readonly harness: HarnessId;
+  readonly kind: "user" | "project";
+  /** Absolute surface ROOT (the dir holding <skill-id> folders). */
+  readonly absRoot: string;
+  /** Human surface label for doctor/preview: `~/.claude/skills` or `<project>/.claude/skills`. */
+  readonly label: string;
+};
+
+export type SkillTargetOpts = {
+  readonly scope?: SkillsScope;
+  readonly harnesses?: readonly HarnessId[];
+  readonly homeDir?: string;
+  readonly templatesRoot: string;
+};
+
+/**
+ * Every surface `spec` lands on under (scope × harnesses), de-duplicated by absolute root
+ * (cc+opencode share the project surface). Project-scoped specs always land project-side
+ * regardless of `scope` (see the section header) — callers surface that fact via
+ * describeSkillSurfaces / their own report lines.
+ */
+export function skillTargetsFor(spec: SkillTemplateSpec, projectDir: string, opts: SkillTargetOpts): SkillTarget[] {
+  const harnesses = opts.harnesses ?? HARNESS_IDS;
+  const homeDir = opts.homeDir ?? homedir();
+  const scoped = skillIsProjectScoped(spec, opts.templatesRoot);
+  const wantUser = !scoped && (opts.scope ?? DEFAULT_SKILLS_SCOPE) !== "project";
+  const wantProject = scoped || (opts.scope ?? DEFAULT_SKILLS_SCOPE) !== "user";
+  const out: SkillTarget[] = [];
+  const seen = new Set<string>();
+  const push = (t: SkillTarget): void => {
+    if (seen.has(t.absRoot)) return;
+    seen.add(t.absRoot);
+    out.push(t);
+  };
+  if (wantUser) {
+    for (const h of harnesses) {
+      push({
+        harness: h,
+        kind: "user",
+        absRoot: userSkillSurfaceRoot(h, homeDir),
+        label: `~/${userSkillSurfaceSegments(h).join("/")}`,
+      });
+    }
+  }
+  if (wantProject) {
+    for (const h of harnesses) {
+      const segs = projectSkillSurfaceSegments(h);
+      push({
+        harness: h,
+        kind: "project",
+        absRoot: join(projectDir, ...segs),
+        label: `<project>/${segs.join("/")}`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * One line naming every surface a spec lands on (doctor/preview/apply):
+ * `<id>: user ~→/.claude/skills/<id> … | project <project>/.claude/skills/<id> — PROJECT-SCOPED ({{PROJECT}} substitution): project surface even under skillsScope=user`.
+ */
+export function describeSkillSurfaces(spec: SkillTemplateSpec, projectDir: string, opts: SkillTargetOpts): string {
+  const targets = skillTargetsFor(spec, projectDir, opts);
+  const scoped = skillIsProjectScoped(spec, opts.templatesRoot);
+  const scope = opts.scope ?? DEFAULT_SKILLS_SCOPE;
+  const parts = targets.map((t) => `${t.kind} ${t.label}/${spec.dir}`);
+  const note = scoped
+    ? ` — PROJECT-SCOPED (per-project {{PROJECT}}/{{ENV_VAR}} substitution): stays project-side even under skillsScope=${scope}`
+    : ` — generic, skillsScope=${scope}`;
+  return `${spec.dir}: ${parts.join(" | ")}${note}`;
 }
 
 // Substitute {{PROJECT}}, {{WORKSPACE}} and {{ENV_VAR}}. Safe to call uniformly even for a
@@ -394,12 +519,11 @@ export type SkillWriteResult = {
  * anything else the kit did not write (a `references/`, the project's own notes) survives whole.
  */
 function cleanupLegacySkillDir(
-  dir: string,
-  surface: string[],
+  surfaceRoot: string,
   legacyDir: string,
   opts: { readonly dryRun?: boolean } = {},
 ): SkillCleanupOutcome {
-  const legacySkillDir = join(dir, ...surface, legacyDir);
+  const legacySkillDir = join(surfaceRoot, legacyDir);
   const legacyPath = join(legacySkillDir, "SKILL.md");
   const outcome = cleanupLegacyArtifact(legacyPath, opts);
   let removedDir = false;
@@ -439,6 +563,13 @@ export function writeSkillFiles(
      * 2). A predicate rather than a set so this module never has to know how paths are
      * normalized across platforms — that belongs to adopt-paths.ts, which owns the comparison. */
     readonly adopt?: (absPath: string) => boolean;
+    /** WHERE generic skills land (see skillTargetsFor). Default "user" — the brief's new
+     * default; project-scoped specs ignore it and stay project-side, reported by callers. */
+    readonly skillsScope?: SkillsScope;
+    /** Harnesses this delivery targets (delivery filter). Default: every known harness. */
+    readonly harnesses?: readonly HarnessId[];
+    /** HOME root for user surfaces. Default homedir(); tests pass their sandbox home. */
+    readonly homeDir?: string;
   } = {},
 ): SkillWriteResult {
   const writes: SkillWriteOutcome[] = [];
@@ -448,8 +579,15 @@ export function writeSkillFiles(
     const renderedRaw = renderSkillTemplate(tpl, project, workspace, envVar);
     const rendered = spec.ensureManagedMarker ? ensureManagedMarkerInSkillBody(renderedRaw) : renderedRaw;
     const legacyRendered = stripMarkerLine(rendered);
-    for (const surface of SKILL_SURFACES) {
-      const skillPath = join(dir, ...surface, spec.dir, "SKILL.md");
+    const targets = skillTargetsFor(spec, dir, {
+      templatesRoot,
+      ...(opts.skillsScope !== undefined ? { scope: opts.skillsScope } : {}),
+      ...(opts.harnesses !== undefined ? { harnesses: opts.harnesses } : {}),
+      ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+    });
+    for (const target of targets) {
+      const surfaceRoot = target.absRoot;
+      const skillPath = join(surfaceRoot, spec.dir, "SKILL.md");
       const outcome = writeSkillArtifact(skillPath, rendered, legacyRendered, {
         ...(opts.dryRun !== undefined ? { dryRun: opts.dryRun } : {}),
         ...(opts.adopt !== undefined ? { adopt: opts.adopt(skillPath) } : {}),
@@ -464,7 +602,7 @@ export function writeSkillFiles(
         const assetTpl = readFileSync(join(templatesRoot, spec.dir, assetName), "utf8");
         const assetRenderedRaw = renderSkillTemplate(assetTpl, project, workspace, envVar);
         const assetRendered = spec.ensureManagedMarker ? ensureManagedMarkerInSkillAsset(assetRenderedRaw) : assetRenderedRaw;
-        const assetPath = join(dir, ...surface, spec.dir, assetName);
+        const assetPath = join(surfaceRoot, spec.dir, assetName);
         writes.push(
           writeSkillAssetFile(assetPath, assetRendered, {
             ...(opts.dryRun !== undefined ? { dryRun: opts.dryRun } : {}),
@@ -483,7 +621,7 @@ export function writeSkillFiles(
         // Explicitly narrowed to { dryRun } — `--adopt` is a WRITE-side lever only. A sweep
         // deletes, and deletion stays marker-gated with no override anywhere in this package.
         cleanups.push(
-          cleanupLegacySkillDir(dir, surface, legacyDir, {
+          cleanupLegacySkillDir(surfaceRoot, legacyDir, {
             ...(opts.dryRun !== undefined ? { dryRun: opts.dryRun } : {}),
           }),
         );
@@ -587,6 +725,11 @@ export function buildSkillReports(
   project: string,
   workspace: string | undefined,
   envVar: string,
+  opts: {
+    readonly skillsScope?: SkillsScope;
+    readonly harnesses?: readonly HarnessId[];
+    readonly homeDir?: string;
+  } = {},
 ): SkillFileReport[] {
   const reports: SkillFileReport[] = [];
   for (const spec of PROJECT_SKILLS) {
@@ -600,8 +743,14 @@ export function buildSkillReports(
         rendered = undefined;
       }
     }
-    for (const surface of SKILL_SURFACES) {
-      const absPath = join(root, ...surface, spec.dir, "SKILL.md");
+    const targets = skillTargetsFor(spec, root, {
+      templatesRoot,
+      ...(opts.skillsScope !== undefined ? { scope: opts.skillsScope } : {}),
+      ...(opts.harnesses !== undefined ? { harnesses: opts.harnesses } : {}),
+      ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+    });
+    for (const target of targets) {
+      const absPath = join(target.absRoot, spec.dir, "SKILL.md");
       reports.push(checkSkillFile(absPath, rendered));
 
       // Sibling assets (spec.extraFiles) get the SAME drift comparison as SKILL.md, just through
@@ -619,12 +768,29 @@ export function buildSkillReports(
             assetRendered = undefined;
           }
         }
-        const assetPath = join(root, ...surface, spec.dir, assetName);
+        const assetPath = join(target.absRoot, spec.dir, assetName);
         reports.push(checkSkillAssetFile(assetPath, assetRendered));
       }
     }
   }
   return reports;
+}
+
+/**
+ * Leftover project copies of GENERIC kit skills (card D): a pre-scope-change apply wrote every
+ * skill into <project>/.claude/skills; under the user default those copies are stale project
+ * litter. Doctor reports them as INFO (never a hard fail) and apply never sweeps them
+ * silently — the operator removes them deliberately. Marker-gated ("ours" only): a foreign
+ * or declared-manual file at that path is the project's own, not a leftover of ours.
+ */
+export function projectGenericSkillLeftovers(root: string, templatesRoot: string = defaultKitTemplatesRoot()): string[] {
+  const out: string[] = [];
+  for (const spec of PROJECT_SKILLS) {
+    if (skillIsProjectScoped(spec, templatesRoot)) continue;
+    const p = join(root, ".claude", "skills", spec.dir, "SKILL.md");
+    if (readArtifactState(p) === "ours") out.push(p);
+  }
+  return out;
 }
 
 // ---- workspace probe (dedup: status.ts and wire.ts each carried their own ~12-line copy of the
@@ -833,30 +999,44 @@ export type PetboxSkillTrigger = { readonly name: string; readonly trigger: stri
  * skills directory is absent (wire apply not run yet) or empty — never throws (best-effort, same
  * contract as every other opencode-plugin.ts injector).
  */
-function scanMaterializedSkillTriggers(root: string, include: (raw: string) => boolean): PetboxSkillTrigger[] {
-  const dir = join(root, ".claude", "skills");
-  let dirNames: string[];
-  try {
-    dirNames = readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => e.name)
-      .sort();
-  } catch {
-    return [];
-  }
-  const out: PetboxSkillTrigger[] = [];
-  for (const name of dirNames) {
+function scanMaterializedSkillTriggers(
+  root: string,
+  include: (raw: string) => boolean,
+  homeDir: string = homedir(),
+): PetboxSkillTrigger[] {
+  // Project surface first (project-scoped skills + any project copies), then the HOME
+  // surfaces generic skills moved to (card D): first hit per name wins, so a project's
+  // own copy stays authoritative over the machine-wide one.
+  const dirs = [
+    join(root, ".claude", "skills"),
+    userSkillSurfaceRoot("claude-code", homeDir),
+    userSkillSurfaceRoot("opencode", homeDir),
+  ];
+  const byName = new Map<string, PetboxSkillTrigger>();
+  for (const dir of dirs) {
+    let dirNames: string[];
     try {
-      const raw = readFileSync(join(dir, name, "SKILL.md"), "utf8");
-      if (!include(raw)) continue;
-      const description = extractSkillDescription(raw);
-      if (!description) continue;
-      out.push({ name, trigger: extractSkillTrigger(description) });
+      dirNames = readdirSync(dir, { withFileTypes: true })
+        .filter((e) => e.isDirectory())
+        .map((e) => e.name)
+        .sort();
     } catch {
-      // missing/unreadable SKILL.md under a skill dir — skip it, best-effort
+      continue;
+    }
+    for (const name of dirNames) {
+      if (byName.has(name)) continue;
+      try {
+        const raw = readFileSync(join(dir, name, "SKILL.md"), "utf8");
+        if (!include(raw)) continue;
+        const description = extractSkillDescription(raw);
+        if (!description) continue;
+        byName.set(name, { name, trigger: extractSkillTrigger(description) });
+      } catch {
+        // missing/unreadable SKILL.md under a skill dir — skip it, best-effort
+      }
     }
   }
-  return out;
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /**
@@ -866,8 +1046,11 @@ function scanMaterializedSkillTriggers(root: string, include: (raw: string) => b
  * whatever it is named) — is out. A skill whose description can't be parsed is skipped too
  * (never injects a blank line).
  */
-export function readAutoDigestSkillTriggers(root: string): PetboxSkillTrigger[] {
-  return scanMaterializedSkillTriggers(root, (raw) => readDigestMode(raw) === "auto"); // declaration, never the directory name
+export function readAutoDigestSkillTriggers(
+  root: string,
+  opts: { readonly homeDir?: string } = {},
+): PetboxSkillTrigger[] {
+  return scanMaterializedSkillTriggers(root, (raw) => readDigestMode(raw) === "auto", opts.homeDir);
 }
 
 /**
@@ -877,8 +1060,11 @@ export function readAutoDigestSkillTriggers(root: string): PetboxSkillTrigger[] 
  * the exact skill name to call — the body itself is never inlined; `skill(name)` still fetches
  * it, lazily, same as always.
  */
-export function buildAutoSkillsIndex(root: string): string | null {
-  const triggers = readAutoDigestSkillTriggers(root);
+export function buildAutoSkillsIndex(
+  root: string,
+  opts: { readonly homeDir?: string } = {},
+): string | null {
+  const triggers = readAutoDigestSkillTriggers(root, opts);
   if (triggers.length === 0) return null;
   const lines = triggers.map((t) => `- ${t.trigger} → \`${t.name}\``);
   return ["## PetBox skills — call `skill(name)` on match, don't browse first", "", ...lines].join("\n");

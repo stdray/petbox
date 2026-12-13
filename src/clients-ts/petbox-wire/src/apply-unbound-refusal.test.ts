@@ -143,7 +143,7 @@ test("HAPPY PATH: apply on a clean HOME exits 0 — claude-code roles get model:
       WIRE_EXIT.ok,
       `expected exit 0 (opencode warns but still writes; claude-code is fully bound). Output:\n${out}`,
     );
-    assert.match(out, /ok=\[claude-code,opencode\]/);
+    assert.match(out, /ok=\[claude-code,opencode,pi\]/);
     assert.match(out, /blocked=\[\]/, "nothing blocked");
     assert.match(out, /partial=\[\]/, "nothing partial");
   } finally {

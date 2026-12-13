@@ -48,6 +48,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderAgentMarkdown } from "./apply-artifacts.ts";
+import type { SkillsScope } from "./skill-files.ts";
 import type { AgentDefinition } from "./agent-definition.ts";
 import { HARNESS_IDS, type HarnessId } from "./harness-capabilities.ts";
 import { managedGitignoreEntries } from "./managed-paths.ts";
@@ -66,7 +67,7 @@ export type DeliveryComponent = {
   readonly id: DeliveryComponentId;
   /** Human-readable: what this component is and where it lands. */
   readonly description: string;
-  /** Harnesses this component applies to (canon: claude-code, opencode — pi is not wired here). */
+  /** Harnesses this component applies to (canon: claude-code, opencode, pi — pi WITH caveats, see PI_TARGET_WARNINGS). */
   readonly harnesses: readonly HarnessId[];
   /**
    * Whether a plain `apply` (no --only/--except) delivers it. roles/skills/gitignore:
@@ -83,8 +84,8 @@ export const DELIVERY_COMPONENTS: readonly DeliveryComponent[] = [
   {
     id: "roles",
     description:
-      "per-harness agent artifacts (petbox-<role>.md in .claude/agents / .opencode/agent, " +
-      "or the harness user profiles under --roles=user)",
+      "per-harness agent artifacts (petbox-<role>.md in .claude/agents / .opencode/agent / .pi/agents, " +
+      "or the harness user profiles under --roles=user; pi renders in the author's tintinweb format)",
     harnesses: HARNESS_IDS,
     applyDefault: true,
     deliveredBy: "apply (performApply / applyUserRoles)",
@@ -92,8 +93,8 @@ export const DELIVERY_COMPONENTS: readonly DeliveryComponent[] = [
   {
     id: "skills",
     description:
-      "rendered skill files per surface (.claude/skills/<skill>/SKILL.md + sibling assets; " +
-      "opencode discovers them through the same Claude-compatible surface)",
+      "rendered skill files per surface (generic skills to HOME surfaces under skillsScope=user — " +
+      "~/.claude/skills, ~/.config/opencode/skills, ~/.pi/agent/skills — project-scoped {{PROJECT}} skills always project-side)",
     harnesses: HARNESS_IDS,
     applyDefault: true,
     deliveredBy: "apply (performApply skills step; also wire step 7)",
@@ -112,7 +113,7 @@ export const DELIVERY_COMPONENTS: readonly DeliveryComponent[] = [
     id: "mcp",
     description:
       "petbox MCP server registration in the project (.mcp.json for claude-code, " +
-      ".opencode/opencode.json for opencode; merged, foreign servers preserved)",
+      ".opencode/opencode.json for opencode, .pi/mcp.json for pi; merged, foreign servers preserved)",
     harnesses: HARNESS_IDS,
     applyDefault: false,
     deliveredBy: "wire step 7 (writeProjectMcpFiles); opt-in in apply --only mcp",
@@ -240,8 +241,7 @@ export function rolesPrice(
   if (!anyPreload) {
     let chars = 0;
     for (const harness of HARNESS_IDS) {
-      void harness;
-      for (const role of definition.roles) chars += renderAgentMarkdown(role).length;
+      for (const role of definition.roles) chars += renderAgentMarkdown(role, undefined, { harness }).length;
     }
     return {
       id: "roles",
@@ -253,9 +253,11 @@ export function rolesPrice(
   }
   let ccChars = 0;
   let ocChars = 0;
+  let piChars = 0;
   const unpriced: string[] = [];
   for (const role of definition.roles) {
     ccChars += renderAgentMarkdown(role).length;
+    piChars += renderAgentMarkdown(role, undefined, { harness: "pi", preloadCtx }).length;
     if (preloadSkillIds(role).length === 0) {
       ocChars += renderAgentMarkdown(role, undefined, { harness: "opencode", preloadCtx }).length;
       continue;
@@ -267,14 +269,15 @@ export function rolesPrice(
       unpriced.push(`${role.slug} (${err instanceof Error ? err.message : String(err)})`);
     }
   }
-  const chars = ccChars + ocChars;
+  const chars = ccChars + ocChars + piChars;
   return {
     id: "roles",
     tokens: estimateTokens(chars),
     basis:
       `${chars} chars of rendered agent files (${definition.roles.length} role(s) × ${HARNESS_IDS.length} harness copies): ` +
       `claude-code ${ccChars} chars (preload = skills: frontmatter only; harness injects bodies at spawn, not in the file) + ` +
-      `opencode ${ocChars} chars (preloaded skill bodies inlined at apply)` +
+      `opencode ${ocChars} chars (preloaded skill bodies inlined at apply) + ` +
+      `pi ${piChars} chars (tintinweb author format; preload = skills: id list only)` +
       (unpriced.length > 0
         ? ` — WARNING ${unpriced.length} role(s)' preloaded bodies NOT counted (unrenderable in this pricing context): ${unpriced.join("; ")}`
         : ""),
@@ -340,6 +343,12 @@ export function protocolPrice(definition: AgentDefinition, project: string): Com
       perHarnessTokens[harness] = estimateTokens(SESSION_BANNER_BUDGET_BYTES);
       continue;
     }
+    if (harness === "pi") {
+      // pi has no wire-installed protocol injection (extensions, not hooks; petbox-pi
+      // is the author's own) — honestly zero, never priced as if buildProtocol shipped.
+      perHarnessTokens[harness] = 0;
+      continue;
+    }
     const text = buildProtocol(project, opencodePetboxTool, { harness, definition });
     opencodeProtocolChars = text.length;
     perHarnessTokens[harness] = estimateTokens(text.length);
@@ -351,15 +360,22 @@ export function protocolPrice(definition: AgentDefinition, project: string): Com
     basis:
       `claude-code: session-start banner budget ceiling ${SESSION_BANNER_BUDGET_BYTES}B ` +
       `(protocol+canon assembled against it — budget already contains the protocol); ` +
-      `opencode: ~${opencodeProtocolChars} chars of protocol per plugin request, no banner budget`,
+      `opencode: ~${opencodeProtocolChars} chars of protocol per plugin request, no banner budget; pi: 0 — wire installs no pi protocol injection (author's petbox-pi extension, not wire)`,
     perHarnessTokens,
   };
 }
 
-/** mcp: chars of the two generated server entries (env-var NAME only — never a key). */
+/** mcp: chars of the generated server entries (env-var NAME only — never a key). */
 export function mcpPrice(envVar: string): ComponentPrice {
   const chars =
     JSON.stringify({ type: "http", url: "https://petbox.3po.su/mcp", headers: { "X-Api-Key": `\${${envVar}}` } }).length +
+    JSON.stringify({
+      type: "remote",
+      url: "https://petbox.3po.su/mcp",
+      enabled: true,
+      headers: { "X-Api-Key": `{env:${envVar}}` },
+    }).length +
+    // pi: .pi/mcp.json entry — same {env:VAR} placeholder spelling as opencode.
     JSON.stringify({
       type: "remote",
       url: "https://petbox.3po.su/mcp",
@@ -378,8 +394,8 @@ export function mcpPrice(envVar: string): ComponentPrice {
  * price is zero — git never injects this into a prompt — so the dry-run one-time total
  * excludes this component (reviewer P3a); the number here is a config-size footprint.
  */
-export function gitignorePrice(): ComponentPrice {
-  const entries = managedGitignoreEntries();
+export function gitignorePrice(skillsScope?: SkillsScope): ComponentPrice {
+  const entries = managedGitignoreEntries(skillsScope !== undefined ? { skillsScope } : {});
   const chars = entries.join("\n").length;
   return {
     id: "gitignore",
@@ -397,6 +413,7 @@ export function componentPrices(ctx: {
   readonly workspace?: string | undefined;
   readonly preloadLayers?: PreloadRenderContext["layers"];
   readonly preloadBodies?: ReadonlyMap<string, string> | undefined;
+  readonly skillsScope?: SkillsScope | undefined;
 }): readonly ComponentPrice[] {
   return [
     rolesPrice(ctx.definition, {
@@ -410,7 +427,7 @@ export function componentPrices(ctx: {
     skillsPrice(ctx.templatesRoot),
     protocolPrice(ctx.definition, ctx.project),
     mcpPrice(ctx.envVar),
-    gitignorePrice(),
+    gitignorePrice(ctx.skillsScope),
   ];
 }
 

@@ -121,7 +121,11 @@ async function wireAgainst(
   const run = await new Promise<Run>((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      [WIRE_TS, projectDir, PROJECT, "--key", "fake-key-value"],
+      // CONSCIOUS REWRITE (wire-minimal-default-pi-target): a bare `wire` is now MINIMAL
+      // (registration + MCP + hooks, no step-11 delivery), so these step-11 exit-code tests
+      // opt into full delivery explicitly. cc+opencode only — the historical pair these
+      // assertions were written against (pi delivery has its own suite).
+      [WIRE_TS, projectDir, PROJECT, "--key", "fake-key-value", "--harness", "claude-code,opencode"],
       {
         cwd: projectDir,
         env: {

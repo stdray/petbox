@@ -74,7 +74,10 @@ import { HARNESS_IDS } from "./harness-capabilities.ts";
 import { petboxDir } from "./petbox-dir.ts";
 import { resolveAgentRoles, type RolesFile } from "./roles.ts";
 import { parseChainRef } from "./chains.ts";
-import { PROJECT_SKILLS } from "./skill-files.ts";
+import { PROJECT_SKILLS, isSkillsScope, DEFAULT_SKILLS_SCOPE, type SkillsScope } from "./skill-files.ts";
+
+export type { SkillsScope } from "./skill-files.ts";
+export { SKILLS_SCOPES } from "./skill-files.ts";
 
 const KIT_SKILL_IDS = new Set(PROJECT_SKILLS.map((s) => s.dir));
 
@@ -89,6 +92,11 @@ export type AtomManifestAtoms = {
   readonly protocol: ProtocolMode;
   readonly delivery?: readonly string[];
   readonly mcp?: readonly string[];
+  /** WHERE generic skills land: "user" (HOME surfaces) | "project" | "both". Absent =
+   * the kit default "user" for generic skills. Project-scoped ({{PROJECT}}-bearing)
+   * skills ignore this and always stay project-side — reported, never silent. Per-run
+   * override: `apply --skills-scope`. */
+  readonly skillsScope?: SkillsScope;
 };
 
 export type AtomProfile = {
@@ -221,6 +229,13 @@ export function validateAtomProfile(raw: unknown, path: string): AtomProfile {
   const skills = stringListField(atomsRaw, "skills", path);
   const chains = stringListField(atomsRaw, "chains", path);
   const mcp = stringListField(atomsRaw, "mcp", path);
+  const skillsScopeRaw = atomsRaw["skillsScope"];
+  if (skillsScopeRaw !== undefined && (typeof skillsScopeRaw !== "string" || !isSkillsScope(skillsScopeRaw))) {
+    throw new AtomProfileError(
+      path,
+      `${path}: atoms.skillsScope must be one of user, project, both (got ${JSON.stringify(skillsScopeRaw)})`,
+    );
+  }
   return {
     name: name.trim(),
     version: version.trim(),
@@ -231,6 +246,7 @@ export function validateAtomProfile(raw: unknown, path: string): AtomProfile {
       ...(chains !== undefined ? { chains } : {}),
       ...(delivery !== undefined ? { delivery } : {}),
       ...(mcp !== undefined ? { mcp } : {}),
+      ...(skillsScopeRaw !== undefined ? { skillsScope: skillsScopeRaw as SkillsScope } : {}),
     },
     overrides: overridesRaw,
     bindings,
@@ -398,6 +414,7 @@ export function defaultAtomProfile(
     readonly protocol?: ProtocolMode | undefined;
     readonly delivery?: readonly string[] | undefined;
     readonly mcp?: readonly string[] | undefined;
+    readonly skillsScope?: SkillsScope | undefined;
   },
 ): AtomProfile {
   return {
@@ -410,6 +427,7 @@ export function defaultAtomProfile(
       protocol: opts.protocol ?? "full",
       delivery: opts.delivery ? [...opts.delivery] : [...APPLY_DEFAULT_COMPONENTS],
       mcp: opts.mcp ? [...opts.mcp] : ["mcp"],
+      skillsScope: opts.skillsScope ?? DEFAULT_SKILLS_SCOPE,
     },
     overrides: {},
     bindings:
@@ -535,6 +553,9 @@ export function formatAtomProfileReport(profile: AtomProfile, resolution: AtomPr
     `atom profile "${profile.name}" v${profile.version} — resolution report:`,
     ...resolution.resolutions.map((r) => `  ${formatAtomResolution(r)}`),
   ];
+  lines.push(
+    `  skillsScope: ${profile.atoms.skillsScope ?? DEFAULT_SKILLS_SCOPE} (generic skills; project-scoped {{PROJECT}} skills always stay project-side — see doctor skill surfaces)`,
+  );
   if (profile.atoms.protocol === "pointer-only") {
     lines.push(
       `  protocol mode pointer-only is RESERVED in phase 4 — recorded as intent, delivered as ` +

@@ -288,7 +288,7 @@ test("apply --all --roles=user twice: the second run changes nothing, every role
     // Nothing written, nothing removed, anywhere — the roles pass and both project passes.
     const writeLines = second.out.split("\n").filter((l) => / would write | would remove |: wrote |: removed /.test(l));
     assert.deepEqual(writeLines, [], `second run was not a no-op:\n${writeLines.join("\n")}`);
-    assert.match(second.out, /\[roles:user\]: summary \(applied\) — writes=0 \(roles=0 skills=0\) unchanged=10/);
+    assert.match(second.out, /\[roles:user\]: summary \(applied\) — writes=0 \(roles=0 skills=0\) unchanged=15/);
     assert.equal(userRoleFileCount(homeDir), 10);
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
@@ -467,7 +467,13 @@ test("gitignore entries: SKILL paths only — no role globs are ever written int
   // Runs with no git binary and no temp project, so the decision stays pinned even on a machine
   // where the end-to-end .gitignore test below bails out.
   assert.ok(entries.length > 0);
-  assert.ok(entries.every((e) => e.startsWith(".claude/skills/")), entries.join(","));
+  // User-scope default: only PROJECT-SCOPED skills earn project .gitignore lines
+  // (.claude/skills for cc/opencode + .pi/skills analogue); generic skills live in HOME.
+  assert.ok(
+    entries.every((e) => e.startsWith(".claude/skills/") || e.startsWith(".pi/skills/")),
+    entries.join(","),
+  );
+  assert.ok(!entries.some((e) => e.includes("petbox-agent-factory")), `generic skills earn no project line under the user default: ${entries.join(",")}`);
   assert.equal(
     entries.some((e) => e.includes("/agents") || e.includes("/agent/") || e.includes("/droids")),
     false,

@@ -47,9 +47,12 @@ import { normalizePreloadSkillIds, type AgentRole } from "./agent-definition.ts"
 import { catalogSkillMaterializations } from "./catalog-skills.ts";
 import {
   ensureManagedMarkerInSkillBody,
+  projectSkillSurfaceSegments,
   PROJECT_SKILLS,
   renderSkillTemplate,
+  userSkillSurfaceRoot,
 } from "./skill-files.ts";
+import { HARNESS_IDS } from "./harness-capabilities.ts";
 
 export type PreloadRenderContext = {
   /** Kit templates root (holds <skill-id>/SKILL.md). Defaults to this package's templates/. */
@@ -98,10 +101,18 @@ export function preloadSkillsStepDetail(reason: string): string {
 export function diskMaterializedSkillIds(
   root: string,
   universe: ReadonlySet<string>,
+  opts: { readonly homeDir?: string } = {},
 ): ReadonlySet<string> {
+  // Any surface counts: project (.claude/skills, .pi/skills) or a HOME skills surface —
+  // doctor diagnoses what is on disk NOW, wherever a previous apply put it (card D).
   const out = new Set<string>();
+  const roots = [
+    join(root, ...projectSkillSurfaceSegments("claude-code")),
+    join(root, ...projectSkillSurfaceSegments("pi")),
+    ...HARNESS_IDS.map((h) => userSkillSurfaceRoot(h, opts.homeDir)),
+  ];
   for (const id of universe) {
-    if (existsSync(join(root, ".claude", "skills", id, "SKILL.md"))) out.add(id);
+    if (roots.some((r) => existsSync(join(r, id, "SKILL.md")))) out.add(id);
   }
   return out;
 }

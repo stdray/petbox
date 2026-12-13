@@ -27,7 +27,7 @@ import {
   readAutoDigestSkillTriggers,
   SKILL_SURFACES,
   renderSkillTemplate,
-  writeSkillFiles,
+  writeSkillFiles as writeSkillFilesImpl,
   type SkillTemplateSpec,
   type SkillWriteOutcome,
   type WorkspaceProbeResult,
@@ -47,6 +47,27 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TEMPLATES_ROOT = join(HERE, "templates");
+
+// Test-local default: these fixtures assert the PROJECT-tree pipeline (markers, migration,
+// legacy sweeps) exactly as before the skillsScope card — scope=project pins that surface;
+// routing itself is covered by the scope-matrix tests in wire-minimal-pi.test.ts. homeDir=dir
+// keeps any stray HOME-surface write inside the fixture tree too.
+function writeSkillFiles(
+  dir: string,
+  templatesRoot: string,
+  project: string,
+  workspace: string,
+  envVar: string,
+  specs?: readonly SkillTemplateSpec[],
+  opts: Parameters<typeof writeSkillFilesImpl>[6] = {},
+) {
+  return writeSkillFilesImpl(dir, templatesRoot, project, workspace, envVar, specs, {
+    skillsScope: "project",
+    harnesses: ["claude-code"],
+    homeDir: dir,
+    ...opts,
+  });
+}
 
 // Generic per-project env-var name for fixtures that don't care about the exact value — same
 // role in these tests as "hellopet"/"newpet" play for project/workspace. Deliberately NOT
@@ -990,7 +1011,7 @@ test("digest: the automatic index carries exactly the four auto skills — agent
   const dir = freshDir();
   try {
     writeSkillFiles(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR);
-    const index = buildAutoSkillsIndex(dir)!;
+    const index = buildAutoSkillsIndex(dir, { homeDir: dir })!;
     const auto = PROJECT_SKILLS.filter((s) => s.digestMode === "auto").map((s) => s.dir);
     assert.deepEqual(auto.sort(), ["petbox", "petbox-methodology", "petbox-node-authoring", "petbox-write-economy"]);
     for (const name of auto) assert.match(index, new RegExp(`\`${name}\``), `${name} must be in the digest`);
@@ -1159,7 +1180,7 @@ test("buildSkillReports: a hand-edited extraFiles asset (marker kept) reports DR
     const original = readFileSync(assetPath, "utf8");
     writeFileSync(assetPath, `${original}\n// hand-edited by someone, marker still says managed\n`, "utf8");
 
-    const reports = buildSkillReports(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR);
+    const reports = buildSkillReports(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR, { skillsScope: "project", harnesses: ["claude-code"], homeDir: dir });
     const report = reports.find((r) => r.path === assetPath);
     assert.ok(report, `expected a report for ${assetPath}`);
     assert.equal(report!.state, "ours");
@@ -1184,7 +1205,7 @@ test("buildSkillReports: a foreign (marker-stripped) extraFiles asset reports BL
     const assetPath = join(dir, ...SKILL_SURFACES[0]!, "petbox-node-authoring", "validate-body.mjs");
     writeFileSync(assetPath, "// someone else's file entirely, no petbox marker\nconsole.log(1);\n", "utf8");
 
-    const reports = buildSkillReports(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR);
+    const reports = buildSkillReports(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR, { skillsScope: "project", harnesses: ["claude-code"], homeDir: dir });
     const report = reports.find((r) => r.path === assetPath);
     assert.ok(report, `expected a report for ${assetPath}`);
     assert.equal(report!.state, "foreign");
@@ -1201,7 +1222,7 @@ test("buildSkillReports: a declared-manual extraFiles asset reports 'manual', ne
     const assetPath = join(dir, ...SKILL_SURFACES[0]!, "petbox-node-authoring", "validate-body.mjs");
     writeFileSync(assetPath, `${PETBOX_MANUAL_COMMENT_LINE}\nconsole.log('project owns this now');\n`, "utf8");
 
-    const reports = buildSkillReports(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR);
+    const reports = buildSkillReports(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR, { skillsScope: "project", harnesses: ["claude-code"], homeDir: dir });
     const report = reports.find((r) => r.path === assetPath);
     assert.ok(report, `expected a report for ${assetPath}`);
     assert.equal(report!.state, "manual");
@@ -1215,7 +1236,7 @@ test("buildSkillReports: one report per (PROJECT_SKILLS x SKILL_SURFACES), PLUS 
   const dir = freshDir();
   try {
     writeSkillFiles(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR);
-    const reports = buildSkillReports(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR);
+    const reports = buildSkillReports(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR, { skillsScope: "project", harnesses: ["claude-code"], homeDir: dir });
     // expectedWriteCount is the SAME (spec x surface x [1 SKILL.md + extraFiles]) formula
     // writeSkillFiles' own outcome count uses — buildSkillReports must report on every path
     // writeSkillFiles can write, extraFiles siblings included (bug: skill-extra-files-drift-not-checked).
@@ -1243,7 +1264,7 @@ test("buildSkillReports: workspace undefined -> 'unknown' match only for the spe
   const dir = freshDir();
   try {
     writeSkillFiles(dir, TEMPLATES_ROOT, "hellopet", "newpet", ENV_VAR);
-    const reports = buildSkillReports(dir, TEMPLATES_ROOT, "hellopet", undefined, ENV_VAR);
+    const reports = buildSkillReports(dir, TEMPLATES_ROOT, "hellopet", undefined, ENV_VAR, { skillsScope: "project", harnesses: ["claude-code"], homeDir: dir });
     for (const spec of PROJECT_SKILLS) {
       for (const surface of SKILL_SURFACES) {
         const report = reports.find((r) => r.path === pathFor(dir, surface, spec.dir))!;
@@ -1432,7 +1453,7 @@ test("extractSkillTrigger: no 'Use' sentence — falls back to the first sentenc
 test("readAutoDigestSkillTriggers: no .claude/skills directory at all — [] (wire apply never ran)", () => {
   const root = freshDir();
   try {
-    assert.deepEqual(readAutoDigestSkillTriggers(root), []);
+    assert.deepEqual(readAutoDigestSkillTriggers(root, { homeDir: root }), []);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1477,7 +1498,7 @@ test("readAutoDigestSkillTriggers: selects by the `petbox-digest: auto` DECLARAT
     // the whole read.
     mkdirSync(join(skillsDir, "petbox-empty"), { recursive: true });
 
-    const triggers = readAutoDigestSkillTriggers(root);
+    const triggers = readAutoDigestSkillTriggers(root, { homeDir: root });
     assert.deepEqual(
       triggers.map((t) => t.name),
       ["petbox-agent-factory", "write-economy"], // sorted; every other fixture excluded
@@ -1508,7 +1529,7 @@ test("readAutoDigestSkillTriggers: provenance and invocation mode are independen
       `---\nname: kit-but-manual\ndescription: Use only when explicitly called.\n${PETBOX_MARKER_HASH_LINE}\n${PETBOX_DIGEST_KEY}: manual\n---\n\n# Kit's\n`,
     );
     assert.deepEqual(
-      readAutoDigestSkillTriggers(root).map((t) => t.name),
+      readAutoDigestSkillTriggers(root, { homeDir: root }).map((t) => t.name),
       ["mine-but-auto"],
     );
   } finally {
@@ -1538,11 +1559,11 @@ test("readAutoDigestSkillTriggers: a description with no 'Use' sentence is still
       `---\nname: petbox-blank-description\ndescription:\n${PETBOX_DIGEST_KEY}: auto\n---\n\n# Blank description\n`,
     );
 
-    const triggers = readAutoDigestSkillTriggers(root);
+    const triggers = readAutoDigestSkillTriggers(root, { homeDir: root });
     assert.deepEqual(triggers.map((t) => t.name), ["petbox-no-use-sentence"]); // blank one excluded
     assert.equal(triggers[0]!.trigger, "Does a thing.", "falls back to the first sentence, not dropped");
 
-    const index = buildAutoSkillsIndex(root)!;
+    const index = buildAutoSkillsIndex(root, { homeDir: root })!;
     assert.match(index, /Does a thing\. → `petbox-no-use-sentence`/, "the fallback trigger must actually reach the injected index, not just the pure function");
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -1552,7 +1573,7 @@ test("readAutoDigestSkillTriggers: a description with no 'Use' sentence is still
 test("buildAutoSkillsIndex: null when no skill declares auto invocation", () => {
   const root = freshDir();
   try {
-    assert.equal(buildAutoSkillsIndex(root), null);
+    assert.equal(buildAutoSkillsIndex(root, { homeDir: root }), null);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -1581,7 +1602,7 @@ test("buildAutoSkillsIndex: one line per discovered skill, trigger + exact name,
       `---\nname: petbox-write-economy\ndescription: >-\n  Pay for the change. Use before any tasks_upsert call whose body is more than a few lines.\n${PETBOX_DIGEST_KEY}: auto\n---\n\n# Write economy\n\nFull instructions the index must NOT contain.\n`,
     );
 
-    const index = buildAutoSkillsIndex(root)!;
+    const index = buildAutoSkillsIndex(root, { homeDir: root })!;
     assert.match(index, /^## PetBox skills — call `skill\(name\)` on match, don't browse first$/m);
     assert.match(
       index,
@@ -1644,7 +1665,7 @@ test("digest selection ignores a leftover disable-model-invocation line — petb
       `---\nname: petbox-write-economy\ndescription: Use before any long write.\n${PETBOX_DIGEST_KEY}: auto\n---\n\n# Write economy\n`,
     );
     assert.deepEqual(
-      readAutoDigestSkillTriggers(root).map((t) => t.name),
+      readAutoDigestSkillTriggers(root, { homeDir: root }).map((t) => t.name),
       ["petbox-write-economy"],
     );
   } finally {

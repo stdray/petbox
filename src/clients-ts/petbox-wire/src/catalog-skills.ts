@@ -42,10 +42,12 @@ import {
   ensureManagedMarkerInSkillBody,
   PROJECT_SKILLS,
   renderSkillTemplate,
-  SKILL_SURFACES,
+  skillTargetsFor,
   type SkillFileReport,
   type SkillTemplateSpec,
+  type SkillsScope,
 } from "./skill-files.ts";
+import type { HarnessId } from "./harness-capabilities.ts";
 import type { SkillDigestMode } from "./origin-marker.ts";
 
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -150,6 +152,11 @@ export function buildCatalogSkillReports(
   project: string,
   workspace: string | undefined,
   envVar: string,
+  opts: {
+    readonly skillsScope?: SkillsScope;
+    readonly harnesses?: readonly HarnessId[];
+    readonly homeDir?: string;
+  } = {},
 ): SkillFileReport[] {
   const reports: SkillFileReport[] = [];
   for (const mat of catalogSkillMaterializations(layers)) {
@@ -163,8 +170,14 @@ export function buildCatalogSkillReports(
         rendered = undefined; // unreadable catalog payload — reported as "unknown", never as a match
       }
     }
-    for (const surface of SKILL_SURFACES) {
-      reports.push(checkSkillFile(join(root, ...surface, mat.spec.dir, "SKILL.md"), rendered));
+    const targets = skillTargetsFor(mat.spec, root, {
+      templatesRoot: mat.templatesRoot,
+      ...(opts.skillsScope !== undefined ? { scope: opts.skillsScope } : {}),
+      ...(opts.harnesses !== undefined ? { harnesses: opts.harnesses } : {}),
+      ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+    });
+    for (const target of targets) {
+      reports.push(checkSkillFile(join(target.absRoot, mat.spec.dir, "SKILL.md"), rendered));
       for (const assetName of mat.spec.extraFiles ?? []) {
         let assetRendered: string | undefined;
         if (canRender) {
@@ -175,7 +188,7 @@ export function buildCatalogSkillReports(
             assetRendered = undefined;
           }
         }
-        reports.push(checkSkillAssetFile(join(root, ...surface, mat.spec.dir, assetName), assetRendered));
+        reports.push(checkSkillAssetFile(join(target.absRoot, mat.spec.dir, assetName), assetRendered));
       }
     }
   }

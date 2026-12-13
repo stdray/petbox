@@ -177,7 +177,8 @@ import {
   type RoleScope,
 } from "./role-scope.ts";
 import { findDanglingTargets, formatDanglingTargets } from "./definition-integrity.ts";
-import { HARNESS_IDS } from "./harness-capabilities.ts";
+import { HARNESS_IDS, isKnownHarness, type HarnessId } from "./harness-capabilities.ts";
+import { PI_TARGET_WARNINGS } from "./apply-artifacts.ts";
 import { pruneDeadPromptRagHooks } from "./hook-prune.ts";
 import {
   cascadeErrors,
@@ -195,13 +196,18 @@ import { petboxDir, petboxKeysJsonPath, petboxWireMirrorDir } from "./petbox-dir
 import { classifySelfSmokeResponse, finishWireRun } from "./self-smoke.ts";
 import {
   buildSkillReports,
+  describeSkillSurfaces,
   describeWorkspaceProbeFailure,
   formatSkillFile,
+  isSkillsScope,
   PROJECT_SKILLS,
   probeWorkspace,
+  projectGenericSkillLeftovers,
   SKILL_SURFACES,
+  SKILLS_SCOPES,
   writeSkillFiles,
   type SkillWriteResult,
+  type SkillsScope,
   type WorkspaceProbeResult,
 } from "./skill-files.ts";
 import {
@@ -340,7 +346,54 @@ type Args = {
   cleanupLegacy: boolean;
   telemetry: boolean;
   telemetryLog: string;
+  /** `--harness <list>` (card wire-minimal-default-pi-target A/B): absent = the bare-wire
+   * MINIMAL default (no roles/skills/gitignore delivery at all); present = full delivery
+   * filtered to these harnesses. */
+  harness?: readonly HarnessId[];
+  /** `--profile <name>` (bare wire): full delivery of this atom profile. */
+  profile?: string;
+  /** `--skills-scope` (bare wire symmetry with apply; profile field otherwise decides). */
+  skillsScope?: SkillsScope;
 };
+
+/**
+ * Parse one `--harness` value (comma list, repeatable flags accumulate at the caller).
+ * Unknown id → usage exit 2 naming the valid harnesses — the brief's contract. Returns
+ * the parsed ids or exits; never returns an empty list as success.
+ */
+function parseHarnessList(value: string | undefined, flagLabel: string): HarnessId[] {
+  if (value === undefined || value.trim() === "") {
+    console.error(`${flagLabel}: --harness requires a harness list (valid harnesses: ${HARNESS_IDS.join(", ")})`);
+    usage(WIRE_EXIT.usage);
+  }
+  const tokens = value.split(",").map((t) => t.trim()).filter(Boolean);
+  const unknown = tokens.filter((t) => !isKnownHarness(t));
+  if (tokens.length === 0 || unknown.length > 0) {
+    console.error(
+      `${flagLabel}: unknown harness(es): ${unknown.map((t) => `'${t}'`).join(", ") || "(empty list)"} ` +
+        `(valid harnesses: ${HARNESS_IDS.join(", ")})`,
+    );
+    usage(WIRE_EXIT.usage);
+  }
+  return tokens as HarnessId[];
+}
+
+/** Parse a `--skills-scope` value; invalid/empty → usage exit 2 naming the valid scopes. */
+function parseSkillsScope(value: string | undefined, flagLabel: string): SkillsScope {
+  const v = (value ?? "").trim();
+  if (!isSkillsScope(v)) {
+    console.error(`${flagLabel}: --skills-scope must be one of ${SKILLS_SCOPES.join(", ")} (got '${v || "(missing)"}')`);
+    usage(WIRE_EXIT.usage);
+  }
+  return v;
+}
+
+/** The pi caveats as log/error lines (doctor + apply report share this one wording). */
+function logPiTargetWarnings(label: string): void {
+  for (const w of PI_TARGET_WARNINGS) {
+    console.error(`${label}: pi target warning — ${w}.`);
+  }
+}
 
 const DEFAULT_TELEMETRY_LOG = "cc-telemetry";
 
@@ -349,14 +402,16 @@ const DEFAULT_TELEMETRY_LOG = "cc-telemetry";
 function usage(exitCode: number = WIRE_EXIT.usage): never {
   const text =
     "usage: npx petbox-wire <dir> <projectKey> [--env VAR] [--key KEY] [--workspace WS] [--cleanup-legacy]\n" +
-    "                       [--telemetry] [--telemetry-log <name>]\n" +
+    "                       [--telemetry] [--telemetry-log <name>] [--harness <list>] [--profile <name>]\n" +
+    "                       [--skills-scope user|project|both]\n" +
     "       npx petbox-wire update\n" +
     "       npx petbox-wire apply [--offline] [--all [--dry-run]]\n" +
     "                             [--roles=project|user] [--adopt <abs path>]...\n" +
     "                             [--only <comp[,comp]>] [--except <comp[,comp]>]\n" +
-    "                             [--profile <atom-profile-name>]\n" +
+    "                             [--profile <atom-profile-name>] [--harness <list>]\n" +
+    "                             [--skills-scope user|project|both]\n" +
     "       npx petbox-wire status [--offline] [--all]\n" +
-    "       npx petbox-wire doctor [--offline] [--profile <atom-profile-name>]\n" +
+    "       npx petbox-wire doctor [--offline] [--profile <atom-profile-name>] [--skills-scope user|project|both]\n" +
     "       npx petbox-wire layers [dir...]\n" +
     "       npx petbox-wire roles\n" +
     "       npx petbox-wire roles --check-models\n" +
@@ -374,7 +429,11 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "                                   [--profile <name>|--all-profiles]\n" +
     "       npx petbox-wire --help\n" +
     "\n" +
-    "Wire a project to PetBox: global hooks, MCP configs and skills. (prompt-RAG was removed; wire and\n" +
+    "Wire a project to PetBox: global hooks, MCP configs and skills. A BARE wire is MINIMAL by default:\n" +
+    "project registration + MCP registration + global protocol hooks only — no roles/skills/gitignore\n" +
+    "delivery. Full delivery happens only with --harness <list> (claude-code|opencode|pi, comma list)\n" +
+    "and/or --profile <name>; an unknown harness exits 2 naming the valid ones. pi is a wire target\n" +
+    "WITH CAVEATS (author tintinweb config required — doctor prints them). (prompt-RAG was removed; wire and\n" +
     "update now prune any leftover UserPromptSubmit hook that targets the retired prompt-rag.ts.)\n" +
     "\n" +
     "--env VAR    Name of the environment variable holding the project's API key. Default for a fresh\n" +
@@ -618,6 +677,9 @@ function parseArgs(argv: string[]): Args {
   let cleanupLegacy = false;
   let telemetry = false;
   let telemetryLog = DEFAULT_TELEMETRY_LOG;
+  let harnessList: HarnessId[] | undefined;
+  let profileName: string | undefined;
+  let skillsScopeFlag: SkillsScope | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
@@ -630,6 +692,18 @@ function parseArgs(argv: string[]): Args {
     // Missing value falls through to "" so the empty-log check below reports it as usage
     // error, same as every other required-value flag here.
     else if (a === "--telemetry-log") telemetryLog = argv[++i] ?? "";
+    else if (a === "--harness") harnessList = [...(harnessList ?? []), ...parseHarnessList(argv[++i], "wire")];
+    else if (a.startsWith("--harness=")) harnessList = [...(harnessList ?? []), ...parseHarnessList(a.slice("--harness=".length), "wire")];
+    else if (a === "--profile") {
+      const v = argv[++i];
+      if (!v || !v.trim()) { console.error("wire: --profile requires an atom profile name (see: petbox-wire profile list)"); usage(WIRE_EXIT.usage); }
+      profileName = v.trim();
+    } else if (a.startsWith("--profile=")) {
+      const v = a.slice("--profile=".length).trim();
+      if (!v) { console.error("wire: --profile requires an atom profile name (see: petbox-wire profile list)"); usage(WIRE_EXIT.usage); }
+      profileName = v;
+    } else if (a === "--skills-scope") skillsScopeFlag = parseSkillsScope(argv[++i], "wire");
+    else if (a.startsWith("--skills-scope=")) skillsScopeFlag = parseSkillsScope(a.slice("--skills-scope=".length), "wire");
     else if (a.startsWith("--")) {
       console.error(`unknown flag: ${a}`);
       usage();
@@ -654,6 +728,9 @@ function parseArgs(argv: string[]): Args {
     cleanupLegacy,
     telemetry,
     telemetryLog: telemetryLog.trim(),
+    ...(harnessList !== undefined ? { harness: [...new Set(harnessList)] } : {}),
+    ...(profileName !== undefined ? { profile: profileName } : {}),
+    ...(skillsScopeFlag !== undefined ? { skillsScope: skillsScopeFlag } : {}),
   };
 }
 
@@ -715,6 +792,7 @@ function isCatalogCommand(argv: string[]): boolean {
 async function runDoctor(argv: string[]): Promise<void> {
   let offline = false;
   let doctorProfileName: string | undefined;
+  let doctorSkillsScopeFlag: SkillsScope | undefined;
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
@@ -734,6 +812,13 @@ async function runDoctor(argv: string[]): Promise<void> {
         usage(WIRE_EXIT.usage);
       }
       doctorProfileName = v;
+    } else if (a === "--skills-scope") {
+      doctorSkillsScopeFlag = parseSkillsScope(argv[++i], "doctor");
+    } else if (a.startsWith("--skills-scope=")) {
+      doctorSkillsScopeFlag = parseSkillsScope(a.slice("--skills-scope=".length), "doctor");
+    } else if (a === "--harness") {
+      console.error("doctor: --harness is not a doctor flag (doctor gates every known harness; use apply --harness to filter delivery)");
+      usage(WIRE_EXIT.usage);
     } else {
       console.error(`doctor: unexpected argument: ${a}`);
       usage(WIRE_EXIT.usage);
@@ -832,6 +917,7 @@ async function runDoctor(argv: string[]): Promise<void> {
     templatesRoot: join(HERE, "templates"),
     project: resolvedForSkillCheck?.project ?? definition.name,
     envVar: resolvedForSkillCheck?.envVar ?? "PETBOX_API_KEY",
+    ...(doctorSkillsScopeFlag !== undefined ? { skillsScope: doctorSkillsScopeFlag } : {}),
   })) {
     log(`doctor: ${formatComponentLine(price)}`);
   }
@@ -845,6 +931,8 @@ async function runDoctor(argv: string[]): Promise<void> {
   // Phase 6: preload gate set for the truthfulness loop below — set inside the
   // --profile section when a profile is in play, else undefined (= kit set).
   let doctorDeliveredSkillIds: ReadonlySet<string> | undefined;
+  // Effective skillsScope for the surface report below: flag > profile > kit default.
+  let doctorSkillsScope: SkillsScope = doctorSkillsScopeFlag ?? "user";
   // Active profile's overrides for the chain gate below (a derived profile's extended
   // chain candidates live there — see profile-derive.ts).
   let doctorChainOverrides: Readonly<Record<string, unknown>> | undefined;
@@ -856,6 +944,9 @@ async function runDoctor(argv: string[]): Promise<void> {
         publicDir: doctorPublicDir,
       });
       doctorChainOverrides = atomProfile.overrides;
+      if (doctorSkillsScopeFlag === undefined && atomProfile.atoms.skillsScope !== undefined) {
+        doctorSkillsScope = atomProfile.atoms.skillsScope;
+      }
       const layers = buildAtomLayers({
         definition,
         templatesRoot: join(HERE, "templates"),
@@ -897,6 +988,22 @@ async function runDoctor(argv: string[]): Promise<void> {
       return;
     }
   }
+  // Final skill surfaces per skill (addon point 3): where each kit skill lands under the
+  // effective scope — project-scoped skills named as staying project-side even under
+  // skillsScope=user.
+  log(`doctor: skill surfaces (skillsScope=${doctorSkillsScope}):`);
+  for (const spec of PROJECT_SKILLS) {
+    log(
+      `doctor:   ${describeSkillSurfaces(spec, skillCheckRoot, { scope: doctorSkillsScope, homeDir: homedir(), templatesRoot: join(HERE, "templates") })}`,
+    );
+  }
+  const doctorLeftovers = projectGenericSkillLeftovers(skillCheckRoot);
+  if (doctorLeftovers.length > 0) {
+    log(
+      `doctor: skill leftovers (info, not a failure) — ${doctorLeftovers.length} generic skill cop(y/ies) still in the project tree ` +
+        `under skillsScope=${doctorSkillsScope}; apply does not sweep them, remove deliberately: ${doctorLeftovers.join(", ")}`,
+    );
+  }
   if (offline) {
     log("doctor: skill check skipped (--offline).");
   } else if (unresolvedEnvRefIncomplete) {
@@ -918,6 +1025,7 @@ async function runDoctor(argv: string[]): Promise<void> {
         resolvedForSkillCheck.project,
         probe.workspace,
         resolvedForSkillCheck.envVar,
+        { skillsScope: doctorSkillsScope, homeDir: homedir() },
       );
       // Catalog skills (phase 5, reviewer P2-2): buildSkillReports iterates PROJECT_SKILLS, so a
       // materialized CATALOG skill was invisible to this check — doctor said "every materialized
@@ -940,6 +1048,7 @@ async function runDoctor(argv: string[]): Promise<void> {
             resolvedForSkillCheck.project,
             probe.workspace,
             resolvedForSkillCheck.envVar,
+            { skillsScope: doctorSkillsScope, homeDir: homedir() },
           ),
         );
       } catch (e) {
@@ -1056,6 +1165,10 @@ async function runDoctor(argv: string[]): Promise<void> {
     syncKeysStoreFromEnv();
   }
 
+  // pi target caveats (card C): printed BEFORE the truthfulness loop so "pi — OK" can
+  // never be read as "pi works out of the box" — without the author config it does not.
+  logPiTargetWarnings("doctor");
+
   let hadTruthfulnessBlock = false;
   for (const harness of HARNESS_IDS) {
     // Same gate apply uses: capabilities + the LOCAL model binding for this harness, so a
@@ -1069,7 +1182,7 @@ async function runDoctor(argv: string[]): Promise<void> {
       definition,
       harness,
       resolveAgentRoles(roles, harness),
-      diskMaterializedSkillIds(skillCheckRoot, doctorDeliveredSkillIds ?? kitDeliveredSkillIds()),
+      diskMaterializedSkillIds(skillCheckRoot, doctorDeliveredSkillIds ?? kitDeliveredSkillIds(), { homeDir: homedir() }),
       {
         preloadMissingDetail:
           "Doctor counts a preload skill as delivered only when its SKILL.md is materialized on " +
@@ -1107,6 +1220,12 @@ async function runDoctor(argv: string[]): Promise<void> {
     });
     const chainAliases = loadModelAliases(homedir());
     for (const harness of HARNESS_IDS) {
+      if (harness === "pi") {
+        // Chain runtime delivery is opencode-only; a pi chain: binding is pi-local
+        // (virtual router models) and assessed by the pi config, not this gate.
+        log("doctor: pi — chain bindings not gated here (chain runtime is opencode-only; pi models are pi-local)");
+        continue;
+      }
       const chainRes = resolveChainBindings(roles, harness, chainLayers, chainAliases, doctorChainOverrides);
       for (const report of chainRes.reports) {
         for (const line of formatChainBindingReport(report)) {
@@ -1389,11 +1508,19 @@ async function performApply(opts: {
    * Absent = today's unfiltered apply, byte-for-byte.
    */
   atomProfile?: AtomProfile;
+  /** `--harness` delivery filter: roles/skills/mcp deliver ONLY these harnesses.
+   * Absent = every known harness (HARNESS_IDS), the historical apply. */
+  harnesses?: readonly HarnessId[];
+  /** `--skills-scope` override; absent = the atom profile's skillsScope, else "user". */
+  skillsScope?: SkillsScope;
 }): Promise<ApplyRunResult> {
   const cwd = opts.cwd ?? process.cwd();
   const dryRun = opts.dryRun ?? false;
   const roleScope = opts.roleScope ?? "project";
   const adopt = opts.adopt ?? NO_ADOPT;
+  const effectiveHarnesses: readonly HarnessId[] = opts.harnesses ?? HARNESS_IDS;
+  const effectiveSkillsScope: SkillsScope =
+    opts.skillsScope ?? opts.atomProfile?.atoms.skillsScope ?? "user";
   const selectedComponents: ReadonlySet<DeliveryComponentId> =
     opts.components ?? new Set(APPLY_DEFAULT_COMPONENTS);
   const ledger = createLedger();
@@ -1428,7 +1555,7 @@ async function performApply(opts: {
     console.error(
       `${opts.label}: REFUSED — ${root} is not a git working tree, so it is not a project; apply ` +
         `fell back to the current directory only because it had nothing better. Rendering ` +
-        `roleScope=project here would scatter ${HARNESS_IDS.length} harness layouts of role files ` +
+        `roleScope=project here would scatter ${effectiveHarnesses.length} harness layouts of role files ` +
         `into a directory nothing maintains. Nothing was written by this step (${opts.label}).\n` +
         `  To install the roles for this MACHINE (they belong in the harness profiles, not in a ` +
         `directory): petbox-wire apply --roles=user\n` +
@@ -1510,14 +1637,18 @@ async function performApply(opts: {
   // ordered set of layers, and the interesting fact is which of them won each field.
   log(
     `${opts.label}: definition="${definition.name}" ${formatDefinitionLayersLine(local)}, ` +
-      `harnesses=${HARNESS_IDS.join(",")}`,
+      `harnesses=${effectiveHarnesses.join(",")}`,
   );
   log(`${opts.label}: per-field provenance — which layer supplied each field of each resolved role:`);
   log(formatDefinitionProvenance(local));
   log(
     `${opts.label}: components=[${DELIVERY_COMPONENT_IDS.filter((id) => selectedComponents.has(id)).join(",")}]` +
-      ` (defaults: ${APPLY_DEFAULT_COMPONENTS.join(",")}; protocol/mcp are opt-in via --only)`,
+      ` (defaults: ${APPLY_DEFAULT_COMPONENTS.join(",")}; protocol/mcp are opt-in via --only)` +
+      ` skillsScope=${effectiveSkillsScope}`,
   );
+  if (effectiveHarnesses.includes("pi") && selectedComponents.has("roles")) {
+    logPiTargetWarnings(opts.label);
+  }
 
   // Orphan sweep (bug: artifact-integrity-dangling-and-orphans) — UNCONDITIONAL, matching the
   // user-scope path (applyUserRoles) that always swept.
@@ -1560,7 +1691,7 @@ async function performApply(opts: {
   if (!selectedComponents.has("roles")) {
     log(`${opts.label}: roles — not selected (--only/--except), skipped.`);
   } else if (roleScope === "user") {
-    for (const harness of HARNESS_IDS) {
+    for (const harness of effectiveHarnesses) {
       // COLLISION GUARD (card: wire-apply-guard-registered-dir). When `root` IS the home
       // directory — which is exactly what resolveApplyRoot hands back for an `apply` run from
       // $HOME, since HOME is not a git working tree and the cwd fallback takes over — then
@@ -1649,7 +1780,7 @@ async function performApply(opts: {
         };
       }
     }
-    for (const harness of HARNESS_IDS) {
+    for (const harness of effectiveHarnesses) {
       const rawRoleModels = resolveAgentRoles(rolesData, harness);
       // Phase 7 render seam: a `chain:<id>` binding renders its FIRST resolved
       // candidate (chains.ts). A chain that resolves to nothing for this harness
@@ -1824,6 +1955,14 @@ async function performApply(opts: {
         wantedSkillsLocal !== undefined
           ? PROJECT_SKILLS.filter((s) => new Set(wantedSkillsLocal).has(s.dir))
           : PROJECT_SKILLS;
+      // Where each selected skill lands (skillsScope × harness filter) — printed so the
+      // project-scoped-stays-project override is explicit in every apply report, and so a
+      // dry-run preview names the final surfaces per skill (addon point 3).
+      for (const spec of skillSpecs) {
+        log(
+          `${opts.label}: skill surface — ${describeSkillSurfaces(spec, root, { scope: effectiveSkillsScope, harnesses: effectiveHarnesses, homeDir: homedir(), templatesRoot: join(HERE, "templates") })}`,
+        );
+      }
       const skillOutcomes = writeSkillFiles(
         root,
         join(HERE, "templates"),
@@ -1831,7 +1970,13 @@ async function performApply(opts: {
         probe.workspace,
         resolvedForSkills.envVar,
         skillSpecs,
-        { dryRun, adopt: (p: string) => (adopt.consider(p), adopt.has(p)) },
+        {
+          dryRun,
+          adopt: (p: string) => (adopt.consider(p), adopt.has(p)),
+          skillsScope: effectiveSkillsScope,
+          harnesses: effectiveHarnesses,
+          homeDir: homedir(),
+        },
       );
       if (reportSkillOutcomes(emit, skillOutcomes)) clobberBlocked = true;
       // Phase 5: profile-selected CATALOG skills (ids absent from the kit) materialize from
@@ -1857,6 +2002,11 @@ async function performApply(opts: {
           byRoot.set(m.templatesRoot, arr);
         }
         for (const [templatesRoot, group] of byRoot) {
+          for (const m of group) {
+            log(
+              `${opts.label}: skill surface — ${describeSkillSurfaces(m.spec, root, { scope: effectiveSkillsScope, harnesses: effectiveHarnesses, homeDir: homedir(), templatesRoot })}`,
+            );
+          }
           const catOutcomes = writeSkillFiles(
             root,
             templatesRoot,
@@ -1864,7 +2014,13 @@ async function performApply(opts: {
             probe.workspace,
             resolvedForSkills.envVar,
             group.map((m) => m.spec),
-            { dryRun, adopt: (p: string) => (adopt.consider(p), adopt.has(p)) },
+            {
+              dryRun,
+              adopt: (p: string) => (adopt.consider(p), adopt.has(p)),
+              skillsScope: effectiveSkillsScope,
+              harnesses: effectiveHarnesses,
+              homeDir: homedir(),
+            },
           );
           if (reportSkillOutcomes(emit, catOutcomes)) clobberBlocked = true;
         }
@@ -1898,6 +2054,20 @@ async function performApply(opts: {
     }
   }
 
+  // Generic-skill project leftovers (card D): copies an older kit wrote into
+  // <project>/.claude/skills that the user-scope default no longer maintains.
+  // INFO only — apply never deletes them silently; doctor reports the same list.
+  if (selectedComponents.has("skills") && effectiveSkillsScope === "user") {
+    const leftovers = projectGenericSkillLeftovers(root);
+    if (leftovers.length > 0) {
+      log(
+        `${opts.label}: ${leftovers.length} generic skill cop(y/ies) in the project tree are LEFTOVERS ` +
+        `under skillsScope=user (the kit now maintains HOME surfaces; these project copies are not ` +
+        `refreshed or deleted by apply — remove them deliberately): ${leftovers.join(", ")}`,
+      );
+    }
+  }
+
   // ---- mcp (opt-in component; wire step 7 as-is) ---------------------------------------------
   // Selected only when named via --only mcp — a plain apply never registers MCP (parity:
   // delivery-components.ts's applyDefault). Delivery reuses step 7's own merge verbatim;
@@ -1913,8 +2083,8 @@ async function performApply(opts: {
         `is unknown; run \`wire\` here first`;
       console.error(`${opts.label}: mcp — skipped (${mcpSkip}).`);
     } else {
-      const mcpPaths = [join(root, ".mcp.json"), join(root, ".opencode", "opencode.json")];
-      if (!dryRun) writeProjectMcpFiles(root, resolvedForSkills.envVar);
+      const mcpPaths = mcpTargetPaths(root, effectiveHarnesses);
+      if (!dryRun) writeProjectMcpFiles(root, resolvedForSkills.envVar, effectiveHarnesses);
       for (const p of mcpPaths) {
         emit({
           kind: "write",
@@ -1936,7 +2106,7 @@ async function performApply(opts: {
     log(`${opts.label}: gitignore — not selected (--only/--except), skipped.`);
   } else if (via === "git") {
     const gitignorePath = join(root, ".gitignore");
-    const outcome = upsertGitignoreBlock(gitignorePath, managedGitignoreEntries(), { dryRun });
+    const outcome = upsertGitignoreBlock(gitignorePath, managedGitignoreEntries({ skillsScope: effectiveSkillsScope }), { dryRun });
     emit(
       outcome === "unchanged"
         ? { kind: "unchanged", subject: "gitignore", path: gitignorePath }
@@ -1966,9 +2136,11 @@ async function performApply(opts: {
         .map((a) => a.path.replace(/\\/g, "/"));
       const cc = paths.filter((p) => p.includes("/.claude/agents/") || p.includes("/.claude/agents")).length;
       const oc = paths.filter((p) => p.includes("/.opencode/agent/")).length;
+      const pi = paths.filter((p) => p.includes("/.pi/agents/")).length;
       const parts: string[] = [];
       if (cc > 0) parts.push(`claude-code=${cc}`);
       if (oc > 0) parts.push(`opencode=${oc}`);
+      if (pi > 0) parts.push(`pi=${pi}`);
       return parts.length > 0 ? ` (${parts.join(", ")})` : "";
     };
     const prices = componentPrices({
@@ -1995,7 +2167,7 @@ async function performApply(opts: {
       );
     if (selectedComponents.has("mcp"))
       log(
-        `  mcp: ${countBySubject("mcp")} config file(s) (claude-code=.mcp.json, opencode=.opencode/opencode.json) ~${priceOf("mcp").tokens} tok (${priceOf("mcp").basis})`,
+        `  mcp: ${countBySubject("mcp")} config file(s) (claude-code=.mcp.json, opencode=.opencode/opencode.json, pi=.pi/mcp.json) ~${priceOf("mcp").tokens} tok (${priceOf("mcp").basis})`,
       );
     if (selectedComponents.has("gitignore"))
       log(
@@ -2134,6 +2306,8 @@ async function runApply(argv: string[]): Promise<void> {
   let onlyComponents: DeliveryComponentId[] | undefined;
   let exceptComponents: DeliveryComponentId[] | undefined;
   let profileName: string | undefined;
+  let harnessList: HarnessId[] | undefined;
+  let skillsScopeFlag: SkillsScope | undefined;
   const readComponentFlag = (flag: string, value: string | undefined): DeliveryComponentId[] => {
     if (value === undefined || value.trim() === "") {
       console.error(`apply: ${flag} requires a component list (one of ${DELIVERY_COMPONENT_IDS.join(", ")})`);
@@ -2189,6 +2363,14 @@ async function runApply(argv: string[]): Promise<void> {
         usage(WIRE_EXIT.usage);
       }
       profileName = v;
+    } else if (a === "--harness") {
+      harnessList = [...(harnessList ?? []), ...parseHarnessList(argv[++i], "apply")];
+    } else if (a.startsWith("--harness=")) {
+      harnessList = [...(harnessList ?? []), ...parseHarnessList(a.slice("--harness=".length), "apply")];
+    } else if (a === "--skills-scope") {
+      skillsScopeFlag = parseSkillsScope(argv[++i], "apply");
+    } else if (a.startsWith("--skills-scope=")) {
+      skillsScopeFlag = parseSkillsScope(a.slice("--skills-scope=".length), "apply");
     } else if (a === "--adopt") {
       // Repeatable, and ABSOLUTE only. A relative path would be resolved against whatever cwd
       // apply happens to run in, which under `--all` is not the directory the file lives in —
@@ -2223,11 +2405,15 @@ async function runApply(argv: string[]): Promise<void> {
     usage(WIRE_EXIT.usage);
   }
   let selectedComponents: ReadonlySet<DeliveryComponentId> = new Set(selection.selected);
+  const harnessFilter: readonly HarnessId[] | undefined =
+    harnessList !== undefined ? [...new Set(harnessList)] : undefined;
   log(
     `apply: components=[${selection.selected.join(",")}]` +
       (onlyComponents === undefined && exceptComponents === undefined
         ? " (no --only/--except — the apply defaults, unchanged behavior)"
-        : ""),
+        : "") +
+      (harnessFilter !== undefined ? ` harnesses=[${harnessFilter.join(",")}]` : "") +
+      (skillsScopeFlag !== undefined ? ` skillsScope=${skillsScopeFlag}` : ""),
   );
 
   // Atom profile (phase 4): load + gate the component selection BEFORE anything is seeded or
@@ -2336,6 +2522,8 @@ async function runApply(argv: string[]): Promise<void> {
       adopt,
       components: selectedComponents,
       ...(atomProfile !== undefined ? { atomProfile } : {}),
+      ...(harnessFilter !== undefined ? { harnesses: harnessFilter } : {}),
+      ...(skillsScopeFlag !== undefined ? { skillsScope: skillsScopeFlag } : {}),
     });
     // With an atom profile, a hard refusal (missing required atom) must not leave the
     // machine-global protocol component delivered behind it — run it only after a pass that
@@ -2364,6 +2552,7 @@ async function runApply(argv: string[]): Promise<void> {
         adopt,
         label: "apply [roles:user]",
         ...(atomProfile !== undefined ? { atomProfile } : {}),
+        ...(harnessFilter !== undefined ? { harnesses: harnessFilter } : {}),
       });
     } else {
       log("apply [roles:user]: roles — not selected (--only/--except), user-profile render skipped.");
@@ -2383,6 +2572,8 @@ async function runApply(argv: string[]): Promise<void> {
       adopt,
       components: selectedComponents,
       ...(atomProfile !== undefined ? { atomProfile } : {}),
+      ...(harnessFilter !== undefined ? { harnesses: harnessFilter } : {}),
+      ...(skillsScopeFlag !== undefined ? { skillsScope: skillsScopeFlag } : {}),
       label: "apply",
     });
     if (atomProfile !== undefined) {
@@ -2406,6 +2597,8 @@ async function runApply(argv: string[]): Promise<void> {
     adopt,
     components: selectedComponents,
     ...(atomProfile !== undefined ? { atomProfile } : {}),
+    ...(harnessFilter !== undefined ? { harnesses: harnessFilter } : {}),
+    ...(skillsScopeFlag !== undefined ? { skillsScope: skillsScopeFlag } : {}),
     label: "apply",
   });
   if (atomProfile !== undefined) {
@@ -2512,6 +2705,8 @@ async function runApplyAll(opts: {
   readonly adopt: AdoptSet;
   readonly components: ReadonlySet<DeliveryComponentId>;
   readonly atomProfile?: AtomProfile;
+  readonly harnesses?: readonly HarnessId[];
+  readonly skillsScope?: SkillsScope;
 }): Promise<number> {
   const entries = readRegistry();
   const label = opts.dryRun ? "apply --all --dry-run" : "apply --all";
@@ -2527,6 +2722,7 @@ async function runApplyAll(opts: {
       adopt: opts.adopt,
       label: `${label} [roles:user]`,
       ...(opts.atomProfile !== undefined ? { atomProfile: opts.atomProfile } : {}),
+      ...(opts.harnesses !== undefined ? { harnesses: opts.harnesses } : {}),
     });
     userRoleCodes.push(userRoles.code);
   }
@@ -2601,7 +2797,11 @@ async function applyUserRoles(opts: {
    * must survive a roles-write refresh that has no active --profile. The active
    * profile's own overrides, when present, win per chain key. */
   readonly chainOverrides?: Readonly<Record<string, unknown>> | undefined;
+  /** `--harness` delivery filter (user-scope render only these harnesses). */
+  readonly harnesses?: readonly HarnessId[];
 }): Promise<ApplyRunResult> {
+  const effectiveHarnesses: readonly HarnessId[] = opts.harnesses ?? HARNESS_IDS;
+  if (effectiveHarnesses.includes("pi")) logPiTargetWarnings(opts.label);
   const mergedChainOverrides: Record<string, unknown> = {
     ...(opts.chainOverrides ?? {}),
     ...(opts.atomProfile?.overrides ?? {}),
@@ -2686,7 +2886,7 @@ async function applyUserRoles(opts: {
     definition,
     roles: rolesData,
   });
-  for (const harness of HARNESS_IDS) {
+  for (const harness of effectiveHarnesses) {
     const dir = userAgentFilesRoot(harness, homedir());
     log(`${opts.label}: [${harness}] user-scope agent dir = ${dir}`);
     const rawRoleModels = resolveAgentRoles(rolesData, harness);
@@ -2786,10 +2986,11 @@ async function applyUserRoles(opts: {
       .map((a) => a.path.replace(/\\/g, "/"));
     const cc = rolePaths.filter((p) => p.includes("/.claude/agents/")).length;
     const oc = rolePaths.filter((p) => p.includes("/.config/opencode/agents/")).length;
+    const pi = rolePaths.filter((p) => p.includes("/.pi/agent/agents/")).length;
     const price = rolesPrice(definition, userPreloadCtx);
     log(
       `${opts.label}: component preview (dry run — nothing written): roles: ${rolePaths.length} file outcome(s) ` +
-      `(claude-code=${cc}, opencode=${oc}) ~${price.tokens} tok (${price.basis})`,
+      `(claude-code=${cc}, opencode=${oc}, pi=${pi}) ~${price.tokens} tok (${price.basis})`,
     );
   }
   const code = classifyApplyExit({
@@ -2816,6 +3017,8 @@ async function applyToRegistryEntry(
     readonly adopt: AdoptSet;
     readonly components: ReadonlySet<DeliveryComponentId>;
     readonly atomProfile?: AtomProfile;
+    readonly harnesses?: readonly HarnessId[];
+    readonly skillsScope?: SkillsScope;
   },
 ): Promise<RegistryApplyRow> {
   const dir = entry.prefix;
@@ -2840,6 +3043,8 @@ async function applyToRegistryEntry(
       adopt: opts.adopt,
       components: opts.components,
       ...(opts.atomProfile !== undefined ? { atomProfile: opts.atomProfile } : {}),
+      ...(opts.harnesses !== undefined ? { harnesses: opts.harnesses } : {}),
+      ...(opts.skillsScope !== undefined ? { skillsScope: opts.skillsScope } : {}),
       cwd: dir,
       label: `apply[${entry.project}]`,
     });
@@ -3260,6 +3465,7 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
   let rolesSubset: string[] | undefined;
   let skillsSubset: string[] | undefined;
   let protocolMode: ProtocolMode | undefined;
+  let saveSkillsScope: SkillsScope | undefined;
   let noBindings = false;
   const parseIdList = (flag: string, value: string | undefined): string[] => {
     if (value === undefined || value.trim() === "") {
@@ -3288,6 +3494,10 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
         usage(WIRE_EXIT.usage);
       }
       protocolMode = v as ProtocolMode;
+    } else if (a === "--skills-scope") {
+      saveSkillsScope = parseSkillsScope(argv[++i], "profile save");
+    } else if (a.startsWith("--skills-scope=")) {
+      saveSkillsScope = parseSkillsScope(a.slice("--skills-scope=".length), "profile save");
     } else if (a === "--no-bindings") noBindings = true;
     else if (a.startsWith("--")) {
       console.error(`profile save: unexpected argument: ${a}`);
@@ -3329,6 +3539,7 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
     ...(rolesSubset !== undefined ? { rolesSubset } : {}),
     ...(skillsSubset !== undefined ? { skillsSubset } : {}),
     ...(protocolMode !== undefined ? { protocol: protocolMode } : {}),
+    ...(saveSkillsScope !== undefined ? { skillsScope: saveSkillsScope } : {}),
   });
   let path: string;
   try {
@@ -3341,7 +3552,7 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
   log(
     `profile: saved atom profile "${name}" -> ${path} ` +
       `(${profile.atoms.roles?.length ?? 0} role(s), ${profile.atoms.skills?.length ?? 0} skill(s), ` +
-      `${Object.keys(profile.bindings).length} binding preference(s)${noBindings ? " — bindings skipped (--no-bindings)" : " snapshotted from roles.json (preferences only; roles.json was not changed)"})`,
+      `${Object.keys(profile.bindings).length} binding preference(s)${noBindings ? " — bindings skipped (--no-bindings)" : " snapshotted from roles.json (preferences only; roles.json was not changed)"}, skillsScope=${profile.atoms.skillsScope ?? "user"})`,
   );
 }
 
@@ -4498,41 +4709,83 @@ function reportSkillOutcomes(emit: (action: ApplyAction) => void, result: SkillW
  * --only mcp` delivers registration through the exact same merge — one implementation,
  * two callers, no drift. Behavior (paths, log lines, merge semantics) is unchanged.
  */
-function writeProjectMcpFiles(dir: string, envVar: string): void {
+/** MCP config paths for a harness set, in canonical order (cc, opencode, pi). */
+function mcpTargetPaths(dir: string, harnesses: readonly HarnessId[]): string[] {
+  const paths: string[] = [];
+  if (harnesses.includes("claude-code")) paths.push(join(dir, ".mcp.json"));
+  if (harnesses.includes("opencode")) paths.push(join(dir, ".opencode", "opencode.json"));
+  if (harnesses.includes("pi")) paths.push(join(dir, ".pi", "mcp.json"));
+  return paths;
+}
+
+function writeProjectMcpFiles(dir: string, envVar: string, harnesses: readonly HarnessId[] = HARNESS_IDS): void {
   // .mcp.json (Claude Code) — a project-level file a person may hand-edit to add their own MCP
   // servers, so merge (never clobber) rather than regenerate whole (bug
   // wire-mcp-wipes-foreign-servers: this used to be a whole-file
   // writeJson that silently destroyed every foreign server and any other top-level key on each
   // full `wire`).
-  const mcpJsonPath = join(dir, ".mcp.json");
-  mergeMcpServer(mcpJsonPath, "petbox", {
-    type: "http",
-    url: `${DEFAULT_BASE_URL}/mcp`,
-    headers: { "X-Api-Key": `\${${envVar}}` },
-  });
-  log(`[7/10] merged petbox MCP server into ${mcpJsonPath}`);
+  if (harnesses.includes("claude-code")) {
+    const mcpJsonPath = join(dir, ".mcp.json");
+    mergeMcpServer(mcpJsonPath, "petbox", {
+      type: "http",
+      url: `${DEFAULT_BASE_URL}/mcp`,
+      headers: { "X-Api-Key": `\${${envVar}}` },
+    });
+    log(`[7/10] merged petbox MCP server into ${mcpJsonPath}`);
+  }
 
   // .opencode/opencode.json (opencode) — same fix, same primitive, but opencode nests its server
   // map under `mcp` (not `mcpServers`) and the file commonly carries unrelated top-level settings
   // (e.g. `theme`) that must survive untouched. `$schema` is seeded only when the project hasn't
   // already set one of its own.
-  const opencodeJsonPath = join(dir, ".opencode", "opencode.json");
-  mergeMcpServer(
-    opencodeJsonPath,
-    "petbox",
-    {
-      type: "remote",
-      url: `${DEFAULT_BASE_URL}/mcp`,
-      enabled: true,
-      headers: { "X-Api-Key": `{env:${envVar}}` },
-    },
-    { serversKey: "mcp", defaults: { $schema: "https://opencode.ai/config.json" } },
-  );
-  log(`[7/10] merged petbox MCP server into ${opencodeJsonPath}`);
+  if (harnesses.includes("opencode")) {
+    const opencodeJsonPath = join(dir, ".opencode", "opencode.json");
+    mergeMcpServer(
+      opencodeJsonPath,
+      "petbox",
+      {
+        type: "remote",
+        url: `${DEFAULT_BASE_URL}/mcp`,
+        enabled: true,
+        headers: { "X-Api-Key": `{env:${envVar}}` },
+      },
+      { serversKey: "mcp", defaults: { $schema: "https://opencode.ai/config.json" } },
+    );
+    log(`[7/10] merged petbox MCP server into ${opencodeJsonPath}`);
+  }
+
+  // .pi/mcp.json (pi) — same remote entry, the `{env:VAR}` placeholder spelling.
+  if (harnesses.includes("pi")) {
+    const piMcpPath = join(dir, ".pi", "mcp.json");
+    mergeMcpServer(
+      piMcpPath,
+      "petbox",
+      {
+        type: "remote",
+        url: `${DEFAULT_BASE_URL}/mcp`,
+        enabled: true,
+        headers: { "X-Api-Key": `{env:${envVar}}` },
+      },
+      { serversKey: "mcpServers" },
+    );
+    log(`[7/10] merged petbox MCP server into ${piMcpPath}`);
+  }
 }
 
-function writeProjectFiles(dir: string, project: string, envVar: string, workspace: string): void {
-  writeProjectMcpFiles(dir, envVar);
+function writeProjectFiles(
+  dir: string,
+  project: string,
+  envVar: string,
+  workspace: string,
+  opts: {
+    readonly harnesses?: readonly HarnessId[];
+    readonly skillsScope?: SkillsScope;
+    readonly homeDir?: string;
+    /** Atom-profile skill selection (bare wire --profile): deliver only these kit skills. */
+    readonly skillIds?: ReadonlySet<string>;
+  } = {},
+): void {
+  writeProjectMcpFiles(dir, envVar, opts.harnesses ?? HARNESS_IDS);
 
   // Skill bodies: `petbox` (project-scoped), `petbox-agent-factory` (on-demand, no
   // placeholders), `petbox-methodology` (thin, project-agnostic pointer at the LIVE
@@ -4541,7 +4794,21 @@ function writeProjectFiles(dir: string, project: string, envVar: string, workspa
   // (node/comment BODY structure). Rendered once per skill (see PROJECT_SKILLS in
   // skill-files.ts — the one place a new skill is registered), then dropped into every native
   // skill surface (writeSkillFiles / skill-files.ts).
-  reportSkillOutcomesStandalone("[7/10]", writeSkillFiles(dir, join(HERE, "templates"), project, workspace, envVar));
+  const specs = opts.skillIds !== undefined ? PROJECT_SKILLS.filter((s) => opts.skillIds!.has(s.dir)) : PROJECT_SKILLS;
+  const templatesRoot = join(HERE, "templates");
+  for (const spec of specs) {
+    log(
+      `[7/10] skill surface — ${describeSkillSurfaces(spec, dir, { templatesRoot, ...(opts.skillsScope !== undefined ? { scope: opts.skillsScope } : {}), ...(opts.harnesses !== undefined ? { harnesses: opts.harnesses } : {}), ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}) })}`,
+    );
+  }
+  reportSkillOutcomesStandalone(
+    "[7/10]",
+    writeSkillFiles(dir, templatesRoot, project, workspace, envVar, specs, {
+      ...(opts.skillsScope !== undefined ? { skillsScope: opts.skillsScope } : {}),
+      ...(opts.harnesses !== undefined ? { harnesses: opts.harnesses } : {}),
+      ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+    }),
+  );
 }
 
 // ---- step 7b: telemetry (opt-in, --telemetry) ------------------------------
@@ -4769,6 +5036,13 @@ function resolveChainsForRender(
    * extended chain candidates (profile-derive.ts) take effect through this. */
   overrides?: Readonly<Record<string, unknown>>,
 ): ChainBindingResolution {
+  if (harness === "pi") {
+    // Chain runtime delivery is opencode-only (virtual router/* models are pi-local):
+    // wire resolves NO chain candidate for pi and blocks nothing — planApply renders
+    // chain-bound pi roles WITHOUT a model and warns per role.
+    log(`${label}: pi — chain bindings are not resolved by wire (opencode-only runtime); pi files render without a model for chain-bound roles`);
+    return { effectiveModels: {}, reports: [], missingRequired: [] };
+  }
   const layers = buildAtomLayers({
     definition,
     templatesRoot: join(HERE, "templates"),
@@ -5293,6 +5567,28 @@ async function main(): Promise<void> {
   const args = parseArgs(argv);
   const dir = resolve(args.dir);
   const project = args.projectKey;
+  // Bare-wire delivery mode (card A): MINIMAL by default — registration + MCP + global
+  // protocol hooks only. Full delivery (roles/skills/gitignore) requires an explicit
+  // --harness <list> and/or --profile <name>. A named profile is loaded BEFORE anything
+  // is persisted, so a missing profile exits 2 on an untouched machine.
+  const fullDelivery = args.harness !== undefined || args.profile !== undefined;
+  let bareAtomProfile: AtomProfile | undefined;
+  if (args.profile !== undefined) {
+    try {
+      const { publicDir, overlayDir } = atomLayerDirs(homedir());
+      bareAtomProfile = loadAtomProfile(args.profile, homedir(), { overlayDir, publicDir });
+    } catch (e) {
+      console.error(`wire: ${e instanceof Error ? e.message : String(e)}`);
+      usage(WIRE_EXIT.usage);
+    }
+  }
+  const bareHarnesses: readonly HarnessId[] = args.harness ?? HARNESS_IDS;
+  const bareSkillsScope: SkillsScope = args.skillsScope ?? bareAtomProfile?.atoms.skillsScope ?? "user";
+  log(
+    fullDelivery
+      ? `[0/10] full delivery (harnesses=[${bareHarnesses.join(",")}]${bareAtomProfile ? ` profile="${bareAtomProfile.name}"` : ""} skillsScope=${bareSkillsScope}).`
+      : `[0/10] minimal wire (bare default): registration + MCP + global protocol hooks only — no roles/skills/gitignore delivery.`,
+  );
   if (SANDBOX_BASE_URL !== undefined) {
     log(`[0/10] loopback sandbox base URL in use: ${SANDBOX_BASE_URL} (petbox-wire's own tests).`);
   }
@@ -5407,8 +5703,22 @@ async function main(): Promise<void> {
   // 6. registry
   upsertRegistry(dir, project, envVar, baseUrl);
 
-  // 7. project files
-  writeProjectFiles(dir, project, envVar, workspace);
+  // 7. project files — MCP registration always; skills only on an explicit full delivery.
+  if (fullDelivery) {
+    writeProjectFiles(dir, project, envVar, workspace, {
+      harnesses: bareHarnesses,
+      skillsScope: bareSkillsScope,
+      homeDir: homedir(),
+      ...(bareAtomProfile?.atoms.skills !== undefined ? { skillIds: new Set(bareAtomProfile.atoms.skills) } : {}),
+    });
+  } else {
+    writeProjectMcpFiles(dir, envVar);
+    log(
+      `[7/10] minimal wire — MCP registration done; skills NOT delivered. Enable full delivery: ` +
+        `re-run with --harness ${HARNESS_IDS.join(",")} (or a subset) and/or --profile <name>, ` +
+        `or run \`petbox-wire apply --harness ${HARNESS_IDS.join(",")}\` (the petbox-profile-adoption skill walks this choice).`,
+    );
+  }
 
   // 7b. telemetry (opt-in): ensure the target log exists, then persist the OTLP export env into
   // the project's .claude/settings.json. Off by default — only when --telemetry is passed.
@@ -5435,7 +5745,11 @@ async function main(): Promise<void> {
   // construction (seedMissingRoleBindings is purely additive — see its own doc comment) — moving
   // this call earlier does not create a second write: step 11 below no longer calls it a second
   // time, it only applies/compiles against whatever this call already settled.
-  seedDefaultRoleBindingsIfMissing("[7c/10]");
+  if (fullDelivery) {
+    seedDefaultRoleBindingsIfMissing("[7c/10]");
+  } else {
+    log(`[7c/10] minimal wire — default role-binding seed skipped (no roles delivery).`);
+  }
 
   // 8. global install — installs the live Stop/SessionStart hooks and, unconditionally, prunes the
   // dead prompt-rag UserPromptSubmit hook left behind by a kit that still had the feature.
@@ -5466,27 +5780,47 @@ async function main(): Promise<void> {
   // The machine's remembered role-scope policy (~/.petbox/wire.json) applies here too — a full
   // `wire` re-run on a machine that moved its roles into the harness profiles must not silently
   // re-create the project copies it just deleted (card: normalize-all-environments-to-default).
-  const step11Scope = loadWireConfig(homedir()).roleScope;
-  log(`[11/10] roles → ${step11Scope} scope (machine policy: ${wireConfigPath(homedir())})`);
-  const userRoleResult =
-    step11Scope === "user"
-      ? await applyUserRoles({
-          dryRun: false,
-          adopt: NO_ADOPT,
-          label: "[11/10 roles:user]",
-          chainOverrides: chainOverridesFromLocalProfiles("[11/10]"),
-        })
-      : undefined;
-  const applyResult = await performApply({
-    offline: false,
-    roleScope: step11Scope,
-    label: "[11/10]",
-  });
-  // Same two-pass reconciliation `apply --roles=user` needs (see reportSplitRunOutcome): under the
-  // user policy this step has already written the harness profiles before the project pass ran.
-  if (userRoleResult) reportSplitRunOutcome("[11/10]", userRoleResult, applyResult, false);
-  if (applyResult.code !== WIRE_EXIT.ok) {
-    console.error(`[11/10] next: petbox-wire apply`);
+  let userRoleResult: ApplyRunResult | undefined;
+  let applyResult: ApplyRunResult | undefined;
+  if (!fullDelivery) {
+    // Bare-wire minimal default (card A): step 11 does not run — no roles, no skills
+    // refresh, no gitignore. Registration + MCP + hooks above ARE the whole delivery;
+    // this note is the contract, printed every minimal run so it can never be mistaken
+    // for a silent skip.
+    log(
+      `[11/10] minimal wire — roles/skills/gitignore NOT delivered (bare default). ` +
+        `Enable full delivery: re-run with --harness ${HARNESS_IDS.join(",")} and/or --profile <name>, ` +
+        `or \`petbox-wire apply --harness ${HARNESS_IDS.join(",")}\` now; ` +
+        `the petbox-profile-adoption skill walks the harness/profile/skills-scope choice.`,
+    );
+  } else {
+    const step11Scope = loadWireConfig(homedir()).roleScope;
+    log(`[11/10] roles → ${step11Scope} scope (machine policy: ${wireConfigPath(homedir())})`);
+    userRoleResult =
+      step11Scope === "user"
+        ? await applyUserRoles({
+            dryRun: false,
+            adopt: NO_ADOPT,
+            label: "[11/10 roles:user]",
+            chainOverrides: chainOverridesFromLocalProfiles("[11/10]"),
+            harnesses: bareHarnesses,
+            ...(bareAtomProfile !== undefined ? { atomProfile: bareAtomProfile } : {}),
+          })
+        : undefined;
+    applyResult = await performApply({
+      offline: false,
+      roleScope: step11Scope,
+      label: "[11/10]",
+      harnesses: bareHarnesses,
+      skillsScope: bareSkillsScope,
+      ...(bareAtomProfile !== undefined ? { atomProfile: bareAtomProfile } : {}),
+    });
+    // Same two-pass reconciliation `apply --roles=user` needs (see reportSplitRunOutcome): under the
+    // user policy this step has already written the harness profiles before the project pass ran.
+    if (userRoleResult) reportSplitRunOutcome("[11/10]", userRoleResult, applyResult, false);
+    if (applyResult.code !== WIRE_EXIT.ok) {
+      console.error(`[11/10] next: petbox-wire apply`);
+    }
   }
 
   // Fold step 11's outcome into the run's own code, the same way step 10 does it: set
@@ -5504,7 +5838,7 @@ async function main(): Promise<void> {
   process.exitCode = strongestExitCode(
     runCodeSoFar,
     smokeOk ? WIRE_EXIT.ok : WIRE_EXIT.hard,
-    applyResult.code,
+    applyResult?.code ?? WIRE_EXIT.ok,
     // The user-scope role pass is part of step 11 when the machine policy says so; its failure
     // must not be weaker than the project pass's for the sole reason of being a separate call.
     userRoleResult?.code ?? WIRE_EXIT.ok,
@@ -5516,7 +5850,7 @@ async function main(): Promise<void> {
   // like a full success either.
   const finish = finishWireRun({
     smokeOk,
-    applyCode: applyResult.code,
+    applyCode: applyResult?.code ?? WIRE_EXIT.ok,
     envVar,
     envVarPresentInProcess: !!process.env[envVar],
     platform: process.platform,

@@ -45,7 +45,9 @@ test("orchestrationPrescriptionsAllowed tracks spawn_subagents for both harnesse
 // spawn_subagents — do not assume subagent fan-out is available; work in the main session",
 // which pi read while holding `subagent`, `subagent_supervisor` and `bg_wait`.
 test("an UNKNOWN harness gets NO capability claim at all — neither a promise nor a denial", () => {
-  const text = buildProtocol(project, mcpPetboxTool, { harness: "pi" });
+  // pi joined the canon in wire-minimal-default-pi-target (spawn_subagents declared), so the
+  // truly-unknown example is now a bogus id; pi got the orchestrator claim instead (below).
+  const text = buildProtocol(project, mcpPetboxTool, { harness: "bogus-harness" });
   const lower = text.toLowerCase();
   // The memory protocol always applies, unknown harness or not.
   assert.ok(lower.includes("petbox memory active"), `unknown harness still gets the banner:\n${text}`);
@@ -57,6 +59,11 @@ test("an UNKNOWN harness gets NO capability claim at all — neither a promise n
   // The self-intro label stays — identity, not a capability claim, and it keeps the banner's
   // shape uniform. Pinned here so a future change has to move this test on purpose.
   assert.ok(text.includes("· main"), `unknown harness keeps the neutral main self-intro:\n${text}`);
+});
+
+test("pi (known harness, spawn declared) DOES get the orchestrator spawn claim", () => {
+  const text = buildProtocol(project, mcpPetboxTool, { harness: "pi" });
+  assert.ok(text.includes("· orchestrator"), `pi declares spawn_subagents, so the orchestrator intro applies:\n${text}`);
 });
 
 // Card usage-delivery-mixes-machine-traffic: the canon-fallback memory_get call is the one

@@ -27,7 +27,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 import { DEFAULT_AGENT_DEFINITION, type AgentDefinition } from "./agent-definition.ts";
-import { writeSkillFiles } from "./skill-files.ts";
+import { PROJECT_SKILLS, writeSkillFiles } from "./skill-files.ts";
+
+const PROJECT_SKILLS_FOR_DOCTOR_TEST = PROJECT_SKILLS;
 
 const WIRE_TS = join(import.meta.dirname, "wire.ts");
 const TEMPLATES_ROOT = join(dirname(fileURLToPath(import.meta.url)), "templates");
@@ -51,9 +53,9 @@ function runDoctor(cwd: string, homeDir: string, extraArgs: string[] = []): { st
   return { stdout: res.stdout ?? "", stderr: res.stderr ?? "", status: res.status };
 }
 
-function runDoctorOnline(cwd: string, homeDir: string): Promise<{ stdout: string; stderr: string; status: number | null }> {
+function runDoctorOnline(cwd: string, homeDir: string, extraArgs: string[] = []): Promise<{ stdout: string; stderr: string; status: number | null }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [WIRE_TS, "doctor"], {
+    const child = spawn(process.execPath, [WIRE_TS, "doctor", ...extraArgs], {
       cwd,
       env: {
         ...process.env,
@@ -149,7 +151,7 @@ test("doctor (online, server never reports a workspace) skips the skill check by
   const fake = await startFakeServer(DEFAULT_AGENT_DEFINITION, undefined);
   try {
     writeOnlineRegistry(homeDir, projectDir, "doctor-skill-noworkspace-proj", fake.baseUrl);
-    const { stdout, stderr, status } = await runDoctorOnline(projectDir, homeDir);
+    const { stdout, stderr, status } = await runDoctorOnline(projectDir, homeDir, ["--skills-scope", "project"]);
     const out = stdout + stderr;
     assert.match(out, /skill check skipped \(the server responded but did not report a workspace/, `Full output:\n${out}`);
     assert.equal(status, 0);
@@ -168,9 +170,15 @@ test("doctor (online, workspace resolved) reports NO drift when every materializ
   const fake = await startFakeServer(DEFAULT_AGENT_DEFINITION, workspace);
   try {
     writeOnlineRegistry(homeDir, projectDir, project, fake.baseUrl);
-    writeSkillFiles(projectDir, TEMPLATES_ROOT, project, workspace, DOCTOR_SKILL_TEST_ENV_VAR);
+    // skillsScope=project: this test's foreign/drifted fixtures live in the PROJECT tree, so both
+    // the materialization and the doctor comparison use the project scope explicitly.
+    writeSkillFiles(projectDir, TEMPLATES_ROOT, project, workspace, DOCTOR_SKILL_TEST_ENV_VAR, PROJECT_SKILLS_FOR_DOCTOR_TEST, {
+      skillsScope: "project",
+      harnesses: ["claude-code"],
+      homeDir,
+    });
 
-    const { stdout, stderr, status } = await runDoctorOnline(projectDir, homeDir);
+    const { stdout, stderr, status } = await runDoctorOnline(projectDir, homeDir, ["--skills-scope", "project"]);
     const out = stdout + stderr;
     assert.match(
       out,
@@ -195,7 +203,11 @@ test("doctor (online) names a foreign (BLOCKED) skill file distinctly from one t
   const fake = await startFakeServer(DEFAULT_AGENT_DEFINITION, workspace);
   try {
     writeOnlineRegistry(homeDir, projectDir, project, fake.baseUrl);
-    writeSkillFiles(projectDir, TEMPLATES_ROOT, project, workspace, DOCTOR_SKILL_TEST_ENV_VAR);
+    writeSkillFiles(projectDir, TEMPLATES_ROOT, project, workspace, DOCTOR_SKILL_TEST_ENV_VAR, PROJECT_SKILLS_FOR_DOCTOR_TEST, {
+      skillsScope: "project",
+      harnesses: ["claude-code"],
+      homeDir,
+    });
 
     // A real user file: no origin marker, unrelated content.
     const foreignPath = join(projectDir, ".claude", "skills", "petbox-agent-factory", "SKILL.md");
@@ -207,7 +219,7 @@ test("doctor (online) names a foreign (BLOCKED) skill file distinctly from one t
     const driftedOriginal = readFileSync(driftedPath, "utf8");
     writeFileSync(driftedPath, `${driftedOriginal}\n<!-- stale local copy -->\n`, "utf8");
 
-    const { stdout, stderr, status } = await runDoctorOnline(projectDir, homeDir);
+    const { stdout, stderr, status } = await runDoctorOnline(projectDir, homeDir, ["--skills-scope", "project"]);
     const out = stdout + stderr;
 
     assert.match(
@@ -243,7 +255,11 @@ test("doctor (online) catches drift in an extraFiles sibling asset (validate-bod
   const fake = await startFakeServer(DEFAULT_AGENT_DEFINITION, workspace);
   try {
     writeOnlineRegistry(homeDir, projectDir, project, fake.baseUrl);
-    writeSkillFiles(projectDir, TEMPLATES_ROOT, project, workspace, DOCTOR_SKILL_TEST_ENV_VAR);
+    writeSkillFiles(projectDir, TEMPLATES_ROOT, project, workspace, DOCTOR_SKILL_TEST_ENV_VAR, PROJECT_SKILLS_FOR_DOCTOR_TEST, {
+      skillsScope: "project",
+      harnesses: ["claude-code"],
+      homeDir,
+    });
 
     // Before the fix, checkSkillFile/buildSkillReports only ever looked at SKILL.md — a
     // hand-edited validate-body.mjs sitting right next to a clean SKILL.md was invisible to
@@ -252,7 +268,7 @@ test("doctor (online) catches drift in an extraFiles sibling asset (validate-bod
     const original = readFileSync(assetPath, "utf8");
     writeFileSync(assetPath, `${original}\n// hand-edited in place, marker still says managed\n`, "utf8");
 
-    const { stdout, stderr, status } = await runDoctorOnline(projectDir, homeDir);
+    const { stdout, stderr, status } = await runDoctorOnline(projectDir, homeDir, ["--skills-scope", "project"]);
     const out = stdout + stderr;
 
     assert.match(

@@ -44,8 +44,8 @@ test("registry: the five components, canon harnesses only, apply defaults = toda
   for (const component of DELIVERY_COMPONENTS) {
     assert.deepEqual(
       [...component.harnesses].sort(),
-      ["claude-code", "opencode"],
-      `${component.id} must apply to exactly the canon harnesses (pi is not wired here)`,
+      ["claude-code", "opencode", "pi"],
+      `${component.id} must apply to exactly the canon harnesses (pi added by wire-minimal-default-pi-target, with caveats)`,
     );
     assert.ok(component.description.length > 0, `${component.id} needs a human description`);
     assert.ok(component.deliveredBy.length > 0, `${component.id} needs a delivery home`);
@@ -91,10 +91,19 @@ test("resolveComponentSelection: defaults, --only opt-in, --except subtraction, 
 });
 
 test("roles price: chars of the rendered files over every role × harness copy, chars/4", () => {
-  const perCopy = FIXTURE.roles.reduce((sum, role) => sum + renderAgentMarkdown(role).length, 0);
+  // Three harness copies now (cc + opencode + pi tintinweb render); the pi copy differs
+  // in format, so the expected sum renders each harness explicitly instead of doubling.
+  const perCopy = FIXTURE.roles.reduce(
+    (sum, role) =>
+      sum +
+      renderAgentMarkdown(role).length +
+      renderAgentMarkdown(role, undefined, { harness: "opencode" }).length +
+      renderAgentMarkdown(role, undefined, { harness: "pi" }).length,
+    0,
+  );
   const price = rolesPrice(FIXTURE);
-  assert.equal(price.tokens, estimateTokens(perCopy * 2));
-  assert.match(price.basis, /2 role\(s\) × 2 harness copies/);
+  assert.equal(price.tokens, estimateTokens(perCopy));
+  assert.match(price.basis, /2 role\(s\) × 3 harness copies/);
 });
 
 test("skills price: the auto-skill salience index from template descriptions, bodies excluded", () => {
@@ -111,7 +120,9 @@ test("skills price: the auto-skill salience index from template descriptions, bo
 test("protocol price: cc = banner-budget ceiling per session-start; oc = protocol chars per request (reviewer P2)", () => {
   const price = protocolPrice(FIXTURE, "some-project");
   assert.ok(price.perHarnessTokens !== undefined);
-  assert.deepEqual(Object.keys(price.perHarnessTokens).sort(), ["claude-code", "opencode"]);
+  assert.deepEqual(Object.keys(price.perHarnessTokens).sort(), ["claude-code", "opencode", "pi"]);
+  // pi: wire installs no protocol injection (extensions, not hooks) — honestly 0.
+  assert.equal(price.perHarnessTokens["pi"], 0);
   // cc: the budget ceiling ITSELF — assembleSessionBanner holds protocol+canon inside it, so
   // protocol chars must NOT be added on top (that was the double-count P2 removed).
   assert.equal(price.perHarnessTokens["claude-code"], estimateTokens(SESSION_BANNER_BUDGET_BYTES));

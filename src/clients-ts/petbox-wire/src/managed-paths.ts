@@ -17,7 +17,13 @@ import { join } from "node:path";
 import { agentFilesDir } from "./apply-artifacts.ts";
 import { HARNESS_IDS } from "./harness-capabilities.ts";
 import { readArtifactState } from "./origin-marker.ts";
-import { PROJECT_SKILLS, SKILL_SURFACES } from "./skill-files.ts";
+import {
+  defaultKitTemplatesRoot,
+  projectSkillSurfaceSegments,
+  skillIsProjectScoped,
+  PROJECT_SKILLS,
+  type SkillsScope,
+} from "./skill-files.ts";
 
 /** A generated role artifact's basename, in either harness spelling. Same shape apply-orphans.ts
  * trusts for deletion — kept identical on purpose, so "what we ignore" and "what we may delete"
@@ -26,11 +32,21 @@ import { PROJECT_SKILLS, SKILL_SURFACES } from "./skill-files.ts";
 // harness still emits `.md`.
 const ROLE_FILE_RE = /^petbox-[a-z0-9_-]+\.(?:md|toml)$/;
 
-/** Skill directories, project-relative, POSIX-spelled: one per (skill x surface). */
-export function managedSkillDirs(): string[] {
+/**
+ * Project skill directories the kit manages, project-relative POSIX-spelled
+ * (card D + skillsScope addon): PROJECT-SCOPED skills always (their only home), GENERIC
+ * skills only when the effective scope is project/both — under the user default a generic
+ * skill lives in HOME surfaces and earns no line in a project's .gitignore.
+ */
+export function managedSkillDirs(opts: { readonly skillsScope?: SkillsScope; readonly templatesRoot?: string } = {}): string[] {
+  const templatesRoot = opts.templatesRoot ?? defaultKitTemplatesRoot();
+  const includeGeneric = opts.skillsScope === "project" || opts.skillsScope === "both";
+  const surfaces = [projectSkillSurfaceSegments("claude-code"), projectSkillSurfaceSegments("pi")];
   const out: string[] = [];
-  for (const surface of SKILL_SURFACES) {
-    for (const spec of PROJECT_SKILLS) out.push([...surface, spec.dir].join("/"));
+  for (const spec of PROJECT_SKILLS) {
+    const scoped = skillIsProjectScoped(spec, templatesRoot);
+    if (!scoped && !includeGeneric) continue;
+    for (const surface of surfaces) out.push([...surface, spec.dir].join("/"));
   }
   return out;
 }
@@ -59,8 +75,8 @@ export function managedAgentDirs(): string[] {
  * Stable, sorted, and independent of what happens to exist on disk — the block must not churn from
  * one apply to the next, or the idempotency check would fail for a cosmetic reason.
  */
-export function managedGitignoreEntries(): string[] {
-  return managedSkillDirs()
+export function managedGitignoreEntries(opts: { readonly skillsScope?: SkillsScope; readonly templatesRoot?: string } = {}): string[] {
+  return managedSkillDirs(opts)
     .map((d) => `${d}/`)
     .sort();
 }
@@ -103,6 +119,6 @@ export function projectRoleFiles(root: string): string[] {
  * every generated role file that actually exists under `root` right now. A project on the target
  * default has zero of the latter — which is exactly the fact the report needs to be able to state.
  */
-export function managedPathsForGitState(root: string): string[] {
-  return [...managedSkillDirs(), ...projectRoleFiles(root)];
+export function managedPathsForGitState(root: string, opts: { readonly skillsScope?: SkillsScope } = {}): string[] {
+  return [...managedSkillDirs(opts), ...projectRoleFiles(root)];
 }
