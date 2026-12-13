@@ -25,6 +25,7 @@ import {
   skillsIndexText,
   skillsPrice,
 } from "./delivery-components.ts";
+import { buildProtocol, opencodePetboxTool } from "./protocol.ts";
 import { SESSION_BANNER_BUDGET_BYTES } from "./session-budget.ts";
 
 const TEMPLATES = join(import.meta.dirname, "templates");
@@ -107,15 +108,19 @@ test("skills price: the auto-skill salience index from template descriptions, bo
   assert.ok(!text.includes("petbox-factory-run"), `manual skills stay out of the index:\n${text}`);
 });
 
-test("protocol price: per-request ceiling = protocol chars + canon budget allowance, both harnesses", () => {
+test("protocol price: cc = banner-budget ceiling per session-start; oc = protocol chars per request (reviewer P2)", () => {
   const price = protocolPrice(FIXTURE, "some-project");
   assert.ok(price.perHarnessTokens !== undefined);
   assert.deepEqual(Object.keys(price.perHarnessTokens).sort(), ["claude-code", "opencode"]);
-  for (const tokens of Object.values(price.perHarnessTokens)) {
-    // The canon budget alone, at the chars/4 ruler — protocol text only adds on top.
-    assert.ok(tokens > estimateTokens(SESSION_BANNER_BUDGET_BYTES), `per-request price must exceed the canon allowance: ${tokens}`);
-  }
+  // cc: the budget ceiling ITSELF — assembleSessionBanner holds protocol+canon inside it, so
+  // protocol chars must NOT be added on top (that was the double-count P2 removed).
+  assert.equal(price.perHarnessTokens["claude-code"], estimateTokens(SESSION_BANNER_BUDGET_BYTES));
+  // oc: opencode-plugin has no banner budget — exactly its buildProtocol chars, nothing added.
+  const ocChars = buildProtocol("some-project", opencodePetboxTool, { harness: "opencode", definition: FIXTURE }).length;
+  assert.equal(price.perHarnessTokens["opencode"], estimateTokens(ocChars));
   assert.equal(price.tokens, Math.max(...Object.values(price.perHarnessTokens)));
+  assert.match(price.basis, /session-start banner budget ceiling/);
+  assert.match(price.basis, /no banner budget/);
 });
 
 test("mcp and gitignore prices: generated-config chars, positive and key-free", () => {
@@ -125,4 +130,5 @@ test("mcp and gitignore prices: generated-config chars, positive and key-free", 
   const gitignore = gitignorePrice();
   assert.ok(gitignore.tokens > 0);
   assert.match(gitignore.basis, /managed \.gitignore entries/);
+  assert.match(gitignore.basis, /runtime token price 0/, "gitignore config chars are a footprint, not a runtime price");
 });

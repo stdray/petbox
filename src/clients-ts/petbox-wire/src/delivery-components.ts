@@ -28,9 +28,16 @@
 //              descriptions — the same derivation skill-files.ts's buildAutoSkillsIndex
 //              performs on materialized files). Skill BODIES are not in this price:
 //              they load lazily on an explicit skill call, per harness design.
-//   protocol — per-request ceiling: chars of buildProtocol(...) for the harness, plus
-//              the canon allowance SESSION_BANNER_BUDGET_BYTES, over 4. The banner is
-//              re-sent every request, so this is a per-request price, not one-time.
+//   protocol — RECURRING injection price, and the two harnesses pay it differently:
+//              claude-code's SessionStart hook assembles protocol+canon against the ONE
+//              SESSION_BANNER_BUDGET_BYTES budget (pull-memory.ts → assembleSessionBanner),
+//              so cc's price is that whole budget ceiling (the budget already CONTAINS the
+//              protocol — adding protocol chars on top would double-count it), charged once
+//              per session start. opencode's plugin has no banner budget at all: it rebuilds
+//              the system prompt per request and pushes buildProtocol's chars each time
+//              (opencode-plugin.ts), so oc's price is exactly those chars, per request.
+//              Adding the cc budget to oc's chars (the first version of this estimator)
+//              priced a budget oc never spends — reviewer P2, fixed.
 //   mcp      — chars of the two generated server config entries. The MCP tool SCHEMAS
 //              themselves are server-defined and not kit-measurable, so they are not
 //              counted; the row says so rather than inventing a number.
@@ -44,7 +51,7 @@ import { renderAgentMarkdown } from "./apply-artifacts.ts";
 import type { AgentDefinition } from "./agent-definition.ts";
 import { HARNESS_IDS, type HarnessId } from "./harness-capabilities.ts";
 import { managedGitignoreEntries } from "./managed-paths.ts";
-import { buildProtocol, mcpPetboxTool, opencodePetboxTool } from "./protocol.ts";
+import { buildProtocol, opencodePetboxTool } from "./protocol.ts";
 import { SESSION_BANNER_BUDGET_BYTES } from "./session-budget.ts";
 import {
   extractSkillDescription,
@@ -202,11 +209,15 @@ export function estimateTokens(chars: number): number {
 
 export type ComponentPrice = {
   readonly id: DeliveryComponentId;
-  /** Estimated tokens. protocol's is PER REQUEST (see header); all others are one-time. */
+  /**
+   * Estimated tokens. protocol's is RECURRING (cc: per session-start, oc: per request — see
+   * the header); roles/skills/mcp are one-time delivery; gitignore's number is config chars
+   * on disk with a runtime price of zero.
+   */
   readonly tokens: number;
   /** What the number was measured from — printed next to it so the estimate stays honest. */
   readonly basis: string;
-  /** protocol only: the per-request ceiling is the headline, so say which harness set it. */
+  /** protocol only: per-harness recurring prices, so no reader has to guess which set the headline. */
   readonly perHarnessTokens?: Readonly<Partial<Record<HarnessId, number>>>;
 };
 
@@ -267,28 +278,36 @@ export function skillsPrice(templatesRoot: string): ComponentPrice {
 }
 
 /**
- * protocol: per-request ceiling per harness — buildProtocol chars for that harness plus
- * the canon allowance (SESSION_BANNER_BUDGET_BYTES), over the chars/4 ruler. The banner
- * total is what a session-start injection may cost each request; canon beyond the
- * budget is shed by session-budget.ts, which is exactly why the budget is the right
- * allowance to add rather than however large canon currently is.
+ * protocol: recurring injection price per harness, honestly split (reviewer P2):
+ *   claude-code — the SessionStart banner budget ceiling. pull-memory.ts assembles
+ *     protocol + canon against SESSION_BANNER_BUDGET_BYTES and sheds canon legs to fit, so
+ *     the budget is the ceiling on what one session start injects — and it already contains
+ *     the protocol. Price = estimateTokens(SESSION_BANNER_BUDGET_BYTES), per session start.
+ *   opencode — opencode-plugin.ts has no banner budget; it rebuilds the system prompt per
+ *     request and pushes buildProtocol's block each time. Price = estimateTokens(chars of
+ *     buildProtocol for opencode), per request.
+ * The headline `tokens` is the max of the two (the dearer harness sets the number).
  */
 export function protocolPrice(definition: AgentDefinition, project: string): ComponentPrice {
   const perHarnessTokens: Partial<Record<HarnessId, number>> = {};
-  let protocolChars = 0;
+  let opencodeProtocolChars = 0;
   for (const harness of HARNESS_IDS) {
-    const tool = harness === "opencode" ? opencodePetboxTool : mcpPetboxTool;
-    const text = buildProtocol(project, tool, { harness, definition });
-    perHarnessTokens[harness] = estimateTokens(text.length + SESSION_BANNER_BUDGET_BYTES);
-    protocolChars = Math.max(protocolChars, text.length);
+    if (harness === "claude-code") {
+      perHarnessTokens[harness] = estimateTokens(SESSION_BANNER_BUDGET_BYTES);
+      continue;
+    }
+    const text = buildProtocol(project, opencodePetboxTool, { harness, definition });
+    opencodeProtocolChars = text.length;
+    perHarnessTokens[harness] = estimateTokens(text.length);
   }
   const headline = Math.max(...Object.values(perHarnessTokens));
   return {
     id: "protocol",
     tokens: headline,
     basis:
-      `per request: ~${protocolChars} chars of protocol (${HARNESS_IDS.join("/")}, max) + ` +
-      `${SESSION_BANNER_BUDGET_BYTES}B canon budget allowance`,
+      `claude-code: session-start banner budget ceiling ${SESSION_BANNER_BUDGET_BYTES}B ` +
+      `(protocol+canon assembled against it — budget already contains the protocol); ` +
+      `opencode: ~${opencodeProtocolChars} chars of protocol per plugin request, no banner budget`,
     perHarnessTokens,
   };
 }
@@ -310,14 +329,18 @@ export function mcpPrice(envVar: string): ComponentPrice {
   };
 }
 
-/** gitignore: chars of the managed entries the block carries. */
+/**
+ * gitignore: chars of the managed entries the block carries on disk. The RUNTIME token
+ * price is zero — git never injects this into a prompt — so the dry-run one-time total
+ * excludes this component (reviewer P3a); the number here is a config-size footprint.
+ */
 export function gitignorePrice(): ComponentPrice {
   const entries = managedGitignoreEntries();
   const chars = entries.join("\n").length;
   return {
     id: "gitignore",
     tokens: estimateTokens(chars),
-    basis: `${chars} chars of managed .gitignore entries (${entries.length} path(s))`,
+    basis: `${chars} chars of managed .gitignore entries (${entries.length} path(s)); runtime token price 0`,
   };
 }
 
@@ -339,10 +362,12 @@ export function componentPrices(ctx: {
 /** One registry line: `doctor: component <id> — <desc> [..] ~N tok (<basis>)`. */
 export function formatComponentLine(price: ComponentPrice): string {
   const component = deliveryComponent(price.id);
+  // protocol's per-harness prices are recurring at DIFFERENT frequencies (cc per session
+  // start, oc per request) — label each with its own, never a blanket "/req".
   const perHarness =
     price.perHarnessTokens !== undefined
       ? ` [${Object.entries(price.perHarnessTokens)
-          .map(([h, t]) => `${h} ~${t}/req`)
+          .map(([h, t]) => `${h} ~${t}${h === "claude-code" ? " tok/session-start" : " tok/request"}`)
           .join(", ")}]`
       : "";
   return (

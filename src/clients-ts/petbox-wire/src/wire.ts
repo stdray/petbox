@@ -1425,13 +1425,17 @@ async function performApply(opts: {
       );
     if (selectedComponents.has("protocol"))
       log(
-        `  protocol: machine-global (claude-code hooks + opencode plugin shim; see the apply [protocol] line) ~${priceOf("protocol").tokens} tok/request (${priceOf("protocol").basis})`,
+        `  protocol: machine-global (claude-code hooks + opencode plugin shim; see the apply [protocol] line) ~${priceOf("protocol").tokens} tok recurring (${priceOf("protocol").basis})`,
       );
+    // The total is ONE-TIME DELIVERY tokens only, and says what it excludes (reviewer P3a):
+    // roles+skills+mcp are written once; gitignore is excluded (runtime price 0 — its chars
+    // are a config footprint, not prompt tokens); protocol is excluded (recurring, above).
     const oneTimeTotal = DELIVERY_COMPONENT_IDS.filter(
-      (id) => id !== "protocol" && selectedComponents.has(id),
+      (id) => id !== "protocol" && id !== "gitignore" && selectedComponents.has(id),
     ).reduce((sum, id) => sum + priceOf(id).tokens, 0);
     log(
-      `  total one-time ~${oneTimeTotal} tok (protocol excluded: it is a per-request price, counted above)`,
+      `  total one-time delivery ~${oneTimeTotal} tok (roles+skills+mcp written once, if selected; ` +
+        `gitignore excluded — runtime price 0; protocol excluded — recurring, counted above)`,
     );
   }
 

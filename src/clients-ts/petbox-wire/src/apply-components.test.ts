@@ -260,7 +260,9 @@ test("DRY-RUN: --only roles,skills,mcp,protocol --dry-run writes nothing and pri
     assert.match(out, /skills: \d+ file outcome\(s\)/);
     assert.match(out, /mcp: \d+ config file\(s\)/);
     assert.match(out, /protocol: machine-global/);
-    assert.match(out, /total one-time ~\d+ tok/);
+    assert.match(out, /total one-time delivery ~\d+ tok \(roles\+skills\+mcp written once/);
+    assert.match(out, /gitignore excluded — runtime price 0/);
+    assert.match(out, /protocol excluded — recurring/);
   } finally {
     await fake.close();
     rmSync(homeDir, { recursive: true, force: true });
@@ -285,6 +287,69 @@ test("REFUSAL: unknown component and empty selection exit 2 naming the valid com
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+// Reviewer P3b (1): --only mcp on an UNREGISTERED project cannot deliver (the env-var
+// name comes from the registry) — that must be a loud INCOMPLETE (exit 4), never a silent
+// skip that exits 0 looking like success.
+test("SELECTION: --only mcp on an unregistered project exits INCOMPLETE (4), writes no MCP config", async () => {
+  const { homeDir, projectDir } = berth("only-mcp-unregistered");
+  try {
+    // Deliberately NO registry entry for this project (no writeRegistry call).
+    const { out, status } = await runWire(
+      ["apply", "--offline", "--roles=project", "--only", "mcp"],
+      homeDir,
+      projectDir,
+    );
+    assert.equal(status, WIRE_EXIT.incomplete, `explicitly-requested mcp that cannot run must be exit 4:\n${out}`);
+    assert.match(out, /INCOMPLETE/);
+    assert.match(out, /mcp registration did not run/);
+    assert.match(out, /"mcpSkipped":\{"reason":|"mcpSkipped":"/);
+    const tree = projectTree(projectDir);
+    assert.ok(!tree.has(".mcp.json") && !tree.has(".opencode/opencode.json"), "no MCP config written");
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+// Reviewer P3b (2): protocol is machine-global — under `apply --all` over several
+// registered projects it must run ONCE, not once per project. Observable: the step-8
+// shim-write log line appears exactly once in the whole run's output.
+test("SELECTION: --only protocol under apply --all runs exactly once across projects", async () => {
+  const homeDir = freshDir("petbox-comp-home-all-protocol-");
+  const projA = makeGitWorkingTree(freshDir("petbox-comp-proj-allproto-a-"));
+  const projB = makeGitWorkingTree(freshDir("petbox-comp-proj-allproto-b-"));
+  try {
+    mkdirSync(join(homeDir, ".petbox"), { recursive: true });
+    writeFileSync(
+      join(homeDir, ".petbox", "projects.json"),
+      JSON.stringify({
+        entries: [
+          { prefix: projA, project: "allproto-a", envVar: ENV_VAR, baseUrl: "http://127.0.0.1:1" },
+          { prefix: projB, project: "allproto-b", envVar: ENV_VAR, baseUrl: "http://127.0.0.1:1" },
+        ],
+      }, null, 2),
+      "utf8",
+    );
+    const { out, status } = await runWire(
+      ["apply", "--all", "--offline", "--roles=project", "--only", "protocol"],
+      homeDir,
+      projA,
+    );
+    assert.equal(status, WIRE_EXIT.ok, out);
+    const shimWrites = out.split("wrote global opencode plugin shim").length - 1;
+    assert.equal(shimWrites, 1, `protocol step must run exactly once for the whole sweep:\n${out}`);
+    const protocolRuns = out.split("apply [protocol]: global hooks").length - 1;
+    assert.equal(protocolRuns, 1, `the [protocol] pass must log exactly once:\n${out}`);
+    assert.ok(existsSync(join(homeDir, ".config", "opencode", "plugins", "petbox.ts")), "shim installed");
+    assert.equal(projectTree(projA).size, 0, "no per-project files from a protocol-only sweep");
+    assert.equal(projectTree(projB).size, 0, "no per-project files from a protocol-only sweep");
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(projA, { recursive: true, force: true });
+    rmSync(projB, { recursive: true, force: true });
   }
 });
 
