@@ -1,12 +1,12 @@
 // petbox: managed
-// page-render.mjs — thin Profile P page renderer: a markdown draft with YAML
+// page-render.mjs — thin standalone-page renderer: a markdown draft with YAML
 // frontmatter in, one self-contained HTML page out. Zero dependencies, deterministic
 // (no timestamps, no nondeterministic ids), no external assets.
 //
 // Usage: node page-render.mjs <draft.md> [-o out.html]
 //   Without -o the HTML goes to stdout. Missing argument/file is usage + exit 2.
 //
-// Input (Profile P draft):
+// Input (standalone-page draft):
 //   ---
 //   doc: algo | sysdesign | generic      (required; missing/unknown -> exit 1)
 //   title: ...                            (optional; else first `# ` heading, else filename)
@@ -37,7 +37,7 @@ import { fileURLToPath } from "node:url";
 
 const USAGE =
   "Usage: node page-render.mjs <draft.md> [-o out.html]\n" +
-  "Renders a Profile P markdown draft (YAML frontmatter with doc:) to a self-contained HTML page.\n";
+  "Renders a standalone-page markdown draft (YAML frontmatter with doc:) to a self-contained HTML page.\n";
 
 export class PageError extends Error {
   constructor(message) {
@@ -589,7 +589,7 @@ th, td { border: 1px solid var(--border); padding: 0.4rem 0.7rem; text-align: le
 hr { border: none; border-top: 1px solid var(--border); margin: 2rem 0; }
 svg { max-width: 100%; height: auto; }`;
 
-/** Render a Profile P draft to a full HTML page. Throws PageError on any gate/frontmatter failure. */
+/** Render a standalone-page draft to a full HTML page. Throws PageError on any gate/frontmatter failure. */
 export function renderPage(text, filename = "draft.md") {
   const { fm, body } = parseFrontmatter(text);
   assertNoPlaceholders(body);

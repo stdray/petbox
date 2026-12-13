@@ -6,9 +6,9 @@ description: >-
   a diagram. The formatting conventions, the callout syntax, and the actual test for whether a
   diagram earns its place all live in the skill body — open it before writing, don't answer from
   this description alone. Ships a zero-dependency validator to self-check a draft body before you
-  write it. The same authoring rules also cover a standalone explainer/cheatsheet PAGE (Profile P,
-  section (f)) rendered to one HTML file — use it when the ask is "make a page/explainer" rather
-  than a board artifact.
+  write it. The same authoring rules also cover a standalone explainer/cheatsheet PAGE rendered to
+  one HTML file (see the standalone-page subsection in (f)) — use it when the ask is "make a
+  page/explainer/preview" rather than a board artifact.
 # petbox: managed
 petbox-digest: auto
 ---
@@ -174,7 +174,7 @@ or state per item why it does not apply. Fix by restructuring before nudging coo
 > real line break as a false violation. Run the file the kit already placed on disk; never
 > reconstruct it by hand.
 
-### Profile P: a standalone page, not a node body
+### A standalone page, not a node body
 
 A one-off explainer or cheatsheet-style page — disposable, read once, not filed as a board
 artifact — may be authored as a standalone page instead of a node body. Declare its kind in
@@ -195,7 +195,11 @@ non-compliance, not a shortcut; the user must never have to restate these steps.
 
 Choose by destination, not by length: content the board must keep, link to, and comment on is
 a node body (sections (a)–(e) above); a page is for a self-contained explainer nobody will
-file or revisit as an artifact. When in doubt, write the node body.
+file or revisit as an artifact. When in doubt, write the node body. Infer the destination from the
+ask's context — never ask the user to name a mode: "update/rewrite the card", "write it into the
+task/comment", anything the board must keep → node body; "покажи/превью/схема/страничка/дизайн-док",
+a visual explainer, a design doc for analysis or discussion → standalone page via the pipeline above.
+Truly ambiguous → node body, and say so in one line; the user can redirect in one word.
 
 **Tool naming:** base verbs are underscore-delimited (`tasks_upsert`); opencode prefixes
 `petbox_`, Claude Code prefixes `mcp__petbox__`.
