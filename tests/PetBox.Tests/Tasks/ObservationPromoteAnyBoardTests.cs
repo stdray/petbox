@@ -263,4 +263,251 @@ public sealed class ObservationPromoteAnyBoardTests : IClassFixture<ObservationP
 		doc.RootElement.GetProperty("nodes").EnumerateArray().Should().ContainSingle()
 			.Subject.GetProperty("node").GetProperty("status").GetString().Should().Be("seen");
 	}
+
+	// ── attach mode (work observation-promote-to-existing-obligation): promote onto an
+	// EXISTING node via existingObligation instead of creating a new one. ────────────────
+
+	async Task<(string NodeId, string Key)> CreateExistingNodeAsync(string board, string key)
+	{
+		var created = await Call("tasks_upsert", new
+		{
+			projectKey = ProjectKey,
+			board,
+			nodes = Nodes(new { key, title = "Existing obligation" }),
+		});
+		IsErr(created).Should().BeFalse(Text(created));
+		using var doc = JsonDocument.Parse(Text(created));
+		var added = doc.RootElement.GetProperty("added").EnumerateArray().Should().ContainSingle().Subject;
+		return (added.GetProperty("nodeId").GetString()!, added.GetProperty("key").GetString()!);
+	}
+
+	async Task<string> ObservationNodeIdAsync(string key)
+	{
+		var read = await Call("tasks_node_get",
+			new { projectKey = ProjectKey, board = SystemBoards.Observations, nodes = new[] { key } });
+		IsErr(read).Should().BeFalse(Text(read));
+		using var doc = JsonDocument.Parse(Text(read));
+		return doc.RootElement.GetProperty("nodes").EnumerateArray().Should().ContainSingle()
+			.Subject.GetProperty("node").GetProperty("nodeId").GetString()!;
+	}
+
+	async Task<string?> ObservationStatusAsync(string key)
+	{
+		var read = await Call("tasks_node_get",
+			new { projectKey = ProjectKey, board = SystemBoards.Observations, nodes = new[] { key } });
+		IsErr(read).Should().BeFalse(Text(read));
+		using var doc = JsonDocument.Parse(Text(read));
+		return doc.RootElement.GetProperty("nodes").EnumerateArray().Should().ContainSingle()
+			.Subject.GetProperty("node").GetProperty("status").GetString();
+	}
+
+	async Task WalkExistingToDoneAsync(string board, string key)
+	{
+		var version = await VersionOf(board, key);
+		version = await MoveStatus(board, key, version, "InProgress");
+		version = await MoveStatus(board, key, version, "Review");
+		await MoveStatus(board, key, version, "Done");
+	}
+
+	async Task NoObligationEdgeAsync(string observationNodeId)
+	{
+		var relations = await Call("relations_list",
+			new { projectKey = ProjectKey, node = observationNodeId, direction = "from" });
+		IsErr(relations).Should().BeFalse(Text(relations));
+		using var doc = JsonDocument.Parse(Text(relations));
+		var edges = doc.RootElement.GetProperty("relations").EnumerateArray()
+			.Where(e => e.GetProperty("kind").GetString() == "observation_obligation")
+			.ToList();
+		edges.Should().BeEmpty("a refused attach must not leave a dangling observation_obligation edge");
+	}
+
+	[Fact]
+	public async Task AttachExistingObligation_BySlug_PromotesObservation_LinksEdge_AndLaterTerminalOkFixes()
+	{
+		await SeedSeenObservation("obs-attach-mcp");
+		await CreateBoard("loose", "classic");
+		var (obligationNodeId, _) = await CreateExistingNodeAsync("loose", "existing-fix");
+
+		var promoted = await Call("tasks_observation_promote", new
+		{
+			projectKey = ProjectKey,
+			observation = "obs-attach-mcp",
+			existingObligation = "existing-fix",
+		});
+		IsErr(promoted).Should().BeFalse(Text(promoted));
+		using (var promotedDoc = JsonDocument.Parse(Text(promoted)))
+		{
+			var result = promotedDoc.RootElement;
+			result.GetProperty("targetBoard").GetString().Should().Be("loose");
+			result.GetProperty("observationStatus").GetString().Should().Be("promoted");
+			result.GetProperty("obligationKey").GetString().Should().Be("existing-fix");
+			result.GetProperty("obligationNodeId").GetString().Should().Be(obligationNodeId);
+		}
+
+		var observationNodeId = await ObservationNodeIdAsync("obs-attach-mcp");
+		var relations = await Call("relations_list",
+			new { projectKey = ProjectKey, node = observationNodeId, direction = "from" });
+		using (var relDoc = JsonDocument.Parse(Text(relations)))
+		{
+			var edge = relDoc.RootElement.GetProperty("relations").EnumerateArray()
+				.Should().ContainSingle(e => e.GetProperty("kind").GetString() == "observation_obligation").Subject;
+			edge.GetProperty("fromNodeId").GetString().Should().Be(observationNodeId);
+			edge.GetProperty("toNodeId").GetString().Should().Be(obligationNodeId);
+		}
+
+		// The later terminal-ok transition still auto-fixes through the existing hook.
+		await WalkExistingToDoneAsync("loose", "existing-fix");
+		(await ObservationStatusAsync("obs-attach-mcp")).Should().Be("fixed");
+	}
+
+	[Fact]
+	public async Task AttachExistingObligation_ByNodeId_PromotesObservation()
+	{
+		await SeedSeenObservation("obs-attach-nodeid");
+		await CreateBoard("loose", "classic");
+		var (obligationNodeId, _) = await CreateExistingNodeAsync("loose", "existing-by-id");
+
+		var promoted = await Call("tasks_observation_promote", new
+		{
+			projectKey = ProjectKey,
+			observation = "obs-attach-nodeid",
+			existingObligation = obligationNodeId,
+		});
+		IsErr(promoted).Should().BeFalse(Text(promoted));
+		using var promotedDoc = JsonDocument.Parse(Text(promoted));
+		promotedDoc.RootElement.GetProperty("obligationNodeId").GetString().Should().Be(obligationNodeId);
+		promotedDoc.RootElement.GetProperty("observationStatus").GetString().Should().Be("promoted");
+		promotedDoc.RootElement.GetProperty("targetBoard").GetString().Should().Be("loose");
+	}
+
+	[Fact]
+	public async Task AttachAlreadyDoneObligation_FixesObservationImmediately()
+	{
+		await SeedSeenObservation("obs-attach-done-mcp");
+		await CreateBoard("loose", "classic");
+		var (obligationNodeId, _) = await CreateExistingNodeAsync("loose", "already-done");
+		await WalkExistingToDoneAsync("loose", "already-done");
+
+		var promoted = await Call("tasks_observation_promote", new
+		{
+			projectKey = ProjectKey,
+			observation = "obs-attach-done-mcp",
+			existingObligation = "already-done",
+		});
+		IsErr(promoted).Should().BeFalse(Text(promoted));
+		using (var promotedDoc = JsonDocument.Parse(Text(promoted)))
+		{
+			promotedDoc.RootElement.GetProperty("observationStatus").GetString().Should().Be("fixed",
+				"an already terminal-ok obligation fixes the observation in this call, never parked at promoted");
+		}
+
+		var read = await Call("tasks_node_get",
+			new { projectKey = ProjectKey, board = SystemBoards.Observations, nodes = new[] { "obs-attach-done-mcp" } });
+		using var doc = JsonDocument.Parse(Text(read));
+		var observationNode = doc.RootElement.GetProperty("nodes").EnumerateArray().Should().ContainSingle()
+			.Subject.GetProperty("node");
+		observationNode.GetProperty("status").GetString().Should().Be("fixed");
+		observationNode.GetProperty("observation").GetProperty("fixedByNodeId").GetString().Should().Be(obligationNodeId);
+	}
+
+	[Fact]
+	public async Task AttachAlreadyCancelledObligation_IsRefused_NoEdge_ObservationStaysSeen()
+	{
+		await SeedSeenObservation("obs-attach-cancelled-mcp");
+		await CreateBoard("loose", "classic");
+		await CreateExistingNodeAsync("loose", "already-cancelled");
+		await MoveStatus("loose", "already-cancelled", await VersionOf("loose", "already-cancelled"), "Cancelled");
+
+		var refused = await Call("tasks_observation_promote", new
+		{
+			projectKey = ProjectKey,
+			observation = "obs-attach-cancelled-mcp",
+			existingObligation = "already-cancelled",
+		});
+		IsErr(refused).Should().BeTrue(Text(refused));
+		Text(refused).Should().Contain("terminal-cancel");
+		Text(refused).Should().Contain("Cancelled");
+
+		var observationNodeId = await ObservationNodeIdAsync("obs-attach-cancelled-mcp");
+		await NoObligationEdgeAsync(observationNodeId);
+		(await ObservationStatusAsync("obs-attach-cancelled-mcp")).Should().Be("seen");
+	}
+
+	[Fact]
+	public async Task AttachSelf_AndAnotherObservation_AreRefused()
+	{
+		await SeedSeenObservation("obs-attach-self-mcp");
+		var seeded = await Call("tasks_upsert", new
+		{
+			projectKey = ProjectKey,
+			board = SystemBoards.Observations,
+			nodes = Nodes(new { key = "obs-attach-other-mcp", title = "Another observation" }),
+		});
+		IsErr(seeded).Should().BeFalse(Text(seeded));
+
+		var selfRefused = await Call("tasks_observation_promote", new
+		{
+			projectKey = ProjectKey,
+			observation = "obs-attach-self-mcp",
+			existingObligation = "obs-attach-self-mcp",
+		});
+		IsErr(selfRefused).Should().BeTrue(Text(selfRefused));
+		Text(selfRefused).Should().Contain("itself");
+
+		var otherRefused = await Call("tasks_observation_promote", new
+		{
+			projectKey = ProjectKey,
+			observation = "obs-attach-self-mcp",
+			existingObligation = "obs-attach-other-mcp",
+		});
+		IsErr(otherRefused).Should().BeTrue(Text(otherRefused));
+		Text(otherRefused).Should().ContainEquivalentOf("system board");
+
+		(await ObservationStatusAsync("obs-attach-self-mcp")).Should().Be("seen");
+	}
+
+	[Fact]
+	public async Task Promote_ModeValidation_BothNeitherAndCreateOnlyWithExisting_AreRefusedBeforeAnyWrite()
+	{
+		await SeedSeenObservation("obs-mode-validation");
+		await CreateBoard("loose", "classic");
+		await CreateExistingNodeAsync("loose", "existing-for-modes");
+
+		var both = await Call("tasks_observation_promote", new
+		{
+			projectKey = ProjectKey,
+			observation = "obs-mode-validation",
+			targetBoard = "loose",
+			existingObligation = "existing-for-modes",
+		});
+		IsErr(both).Should().BeTrue(Text(both));
+		Text(both).Should().Contain("exactly one");
+		Text(both).Should().Contain("existingObligation");
+		Text(both).Should().Contain("targetBoard");
+
+		var neither = await Call("tasks_observation_promote", new
+		{
+			projectKey = ProjectKey,
+			observation = "obs-mode-validation",
+		});
+		IsErr(neither).Should().BeTrue(Text(neither));
+		Text(neither).Should().Contain("existingObligation", "the refusal must name both options");
+		Text(neither).Should().Contain("targetBoard");
+
+		var createOnly = await Call("tasks_observation_promote", new
+		{
+			projectKey = ProjectKey,
+			observation = "obs-mode-validation",
+			existingObligation = "existing-for-modes",
+			title = "Should not be supplied in attach mode",
+		});
+		IsErr(createOnly).Should().BeTrue(Text(createOnly));
+		Text(createOnly).Should().Contain("create-mode-only");
+		Text(createOnly).Should().Contain("existingObligation");
+
+		// Every refusal fired BEFORE any write: still seen, no edge, nothing created.
+		(await ObservationStatusAsync("obs-mode-validation")).Should().Be("seen");
+		var observationNodeId = await ObservationNodeIdAsync("obs-mode-validation");
+		await NoObligationEdgeAsync(observationNodeId);
+	}
 }

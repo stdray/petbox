@@ -88,8 +88,11 @@ landed on, threshold, judge verdict and its wall clock (`judgeMs`).
 The one new MCP tool, `tasks_observation_promote`, turns a `seen` observation into a node on
 any EXISTING board the caller names explicitly — no `work`/`ideas` allowlist, system boards
 refused — via an `observation_obligation` relation, without deleting the
-observation. When the promoted obligation reaches a terminal-ok status the observation
-auto-flips to `fixed`; a later recurrence of the same problem reopens it to `seen` and flags
+observation. It also ATTACHES to an existing obligation (`existingObligation`, slug or NodeId,
+exactly one mode per call): an already terminal-ok node fixes the observation in the same call,
+an already terminal-cancel node is refused before any write. When the promoted obligation
+reaches a terminal-ok status the observation auto-flips to `fixed`; a later recurrence of the
+same problem reopens it to `seen` and flags
 the task that had fixed it. The session-facts extractor's judge has a fourth verdict,
 `observe`, that routes defect-like findings here instead of into memory. Procedure and tool
 details: the `petbox-methodology` skill (kit-delivered, wired into this project too); role-facing

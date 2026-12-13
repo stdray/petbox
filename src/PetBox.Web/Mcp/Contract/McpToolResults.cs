@@ -597,7 +597,9 @@ public sealed record RelationsDeletedResult(IReadOnlyList<RelationDeletedResult>
 // ---- tasks_observation_promote (work observation-edges-promote-and-nail) --------------
 
 // tasks_observation_promote's answer: the observation stays addressable (moved to
-// `promoted`, never deleted) and the new obligation it was promoted into. The
+// `promoted` — or straight to `fixed` in attach mode against an already terminal-ok
+// node — never deleted) and the obligation it was promoted into (new in create mode,
+// existing in attach mode, with TargetBoard that node's board either way). The
 // observation_obligation edge itself is addressable via relations_list on either NodeId
 // (this tool creates it through the same generic `links` door tasks_upsert uses, so it
 // carries no separate id here — RelationTools is the sanctioned door onto the relation store).

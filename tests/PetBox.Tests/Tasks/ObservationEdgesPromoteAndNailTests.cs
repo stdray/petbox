@@ -159,4 +159,163 @@ public sealed class ObservationEdgesPromoteAndNailTests : IDisposable
 		if (signal is not null)
 			signal.FixedByNodeId.Should().BeNull();
 	}
+
+	// ── attach mode (work observation-promote-to-existing-obligation): promote onto an
+	// EXISTING obligation instead of creating a new one, via
+	// ITasksService.AttachObservationObligationAsync (the service logic the MCP tool's
+	// existing-mode branch delegates to). ─────────────────────────────────────────────
+
+	async Task<(string NodeId, string Key)> CreateWorkChoreAsync(string key)
+	{
+		await EnsureWorkBoardAsync();
+		var created = await _tasks.UpsertAsync(Proj, "work",
+			[new NodePatch { Key = key, Version = 0, Type = "chore", Title = "Fix the flaky retry" }]);
+		created.Result.Applied.Should().BeTrue();
+		var node = created.Result.Added.Should().ContainSingle().Subject;
+		return (node.NodeId, node.Key);
+	}
+
+	async Task MoveWorkChoreAsync(string key, long version, string status)
+	{
+		var moved = await _tasks.UpsertAsync(Proj, "work", [new NodePatch { Key = key, Version = version, Status = status }]);
+		moved.Result.Applied.Should().BeTrue($"moving '{key}' to '{status}': {string.Join("; ", moved.Result.Conflicts.Select(c => c.Reason))}");
+	}
+
+	async Task WalkWorkChoreToDoneAsync(string key)
+	{
+		await MoveWorkChoreAsync(key, 1, "InProgress");
+		await MoveWorkChoreAsync(key, 2, "Review");
+		await MoveWorkChoreAsync(key, 3, "Done");
+	}
+
+	async Task<IReadOnlyList<Relation>> ObligationEdgesFromAsync(string observationNodeId) =>
+		(await _relations.ListAsync(Proj, observationNodeId, "from"))
+			.Where(e => e.Kind == MethodologyPresets.ObservationObligationLinkKind).ToList();
+
+	[Fact]
+	public async Task Attach_OpenExistingTask_BySlug_PromotesObservation_AndLaterTerminalOkAutoFixes()
+	{
+		var obsId = await CreateObservationSeenAsync("obs-attach-open");
+		var (obligationId, obligationKey) = await CreateWorkChoreAsync("chore-attach-open");
+
+		var attached = await _tasks.AttachObservationObligationAsync(Proj, "obs-attach-open", obligationKey);
+
+		attached.Observation.Node.Status.Should().Be("promoted");
+		attached.Obligation.Node.NodeId.Should().Be(obligationId);
+		attached.Obligation.Board.Should().Be("work");
+		var edges = await ObligationEdgesFromAsync(obsId);
+		EdgeShouldBeSingleTo(edges, obsId, obligationId);
+		// Not fixed yet — the open obligation has fixed nothing.
+		var signalBefore = await _signals.GetAsync(Proj, obsId);
+		if (signalBefore is not null)
+			signalBefore.FixedByNodeId.Should().BeNull();
+
+		// The ordinary later transition still auto-fixes via the existing terminal hook.
+		await WalkWorkChoreToDoneAsync(obligationKey);
+		var view = await _tasks.GetNodeAsync(Proj, obsId);
+		view!.Node.Status.Should().Be("fixed");
+		var signal = await _signals.GetAsync(Proj, obsId);
+		signal.Should().NotBeNull();
+		signal!.FixedByNodeId.Should().Be(obligationId);
+		signal.FixedAt.Should().NotBeNull();
+	}
+
+	[Fact]
+	public async Task Attach_AlreadyDoneTask_ByNodeId_FixesObservationImmediately_AndStampsFixer()
+	{
+		var obsId = await CreateObservationSeenAsync("obs-attach-done");
+		var (obligationId, obligationKey) = await CreateWorkChoreAsync("chore-attach-done");
+		await WalkWorkChoreToDoneAsync(obligationKey);
+
+		var attached = await _tasks.AttachObservationObligationAsync(Proj, "obs-attach-done", obligationId);
+
+		// MUST end `fixed`, never parked at `promoted` — even though the FSM has no
+		// seen -> fixed edge, attach performs the promoted step and then the system fix.
+		attached.Observation.Node.Status.Should().Be("fixed");
+		var edges = await ObligationEdgesFromAsync(obsId);
+		EdgeShouldBeSingleTo(edges, obsId, obligationId);
+		var view = await _tasks.GetNodeAsync(Proj, obsId);
+		view!.Node.Status.Should().Be("fixed");
+		var signal = await _signals.GetAsync(Proj, obsId);
+		signal.Should().NotBeNull();
+		signal!.FixedByNodeId.Should().Be(obligationId);
+		signal.FixedAt.Should().NotBeNull();
+	}
+
+	[Fact]
+	public async Task Attach_AlreadyCancelledTask_IsRefused_NoEdgeWritten_ObservationStaysSeen()
+	{
+		var obsId = await CreateObservationSeenAsync("obs-attach-cancelled");
+		var (_, obligationKey) = await CreateWorkChoreAsync("chore-attach-cancelled");
+		await MoveWorkChoreAsync(obligationKey, 1, "Cancelled");
+
+		Func<Task> act = async () => await _tasks.AttachObservationObligationAsync(Proj, "obs-attach-cancelled", obligationKey);
+		var ex = await act.Should().ThrowAsync<ArgumentException>();
+		ex.Which.Message.Should().Contain("terminal-cancel");
+		ex.Which.Message.Should().Contain(obligationKey);
+		ex.Which.Message.Should().Contain("Cancelled");
+
+		(await ObligationEdgesFromAsync(obsId)).Should().BeEmpty("a refused attach must not leave a dangling edge");
+		var view = await _tasks.GetNodeAsync(Proj, obsId);
+		view!.Node.Status.Should().Be("seen");
+	}
+
+	[Fact]
+	public async Task Attach_WithPreExistingEdgeToDoneNode_CompletesMoveToFixed()
+	{
+		// The incident shape: the edge was created earlier (relations_create) to a node that
+		// has since gone Done, and the observation is still `seen` — attach must still
+		// complete the move to fixed instead of treating the existing edge as done.
+		var obsId = await CreateObservationSeenAsync("obs-attach-incident");
+		var (obligationId, obligationKey) = await CreateWorkChoreAsync("chore-attach-incident");
+		await WalkWorkChoreToDoneAsync(obligationKey);
+		await _relations.CreateAsync(Proj, MethodologyPresets.ObservationObligationLinkKind, obsId, obligationId);
+		var before = await _tasks.GetNodeAsync(Proj, obsId);
+		before!.Node.Status.Should().Be("seen");
+
+		var attached = await _tasks.AttachObservationObligationAsync(Proj, "obs-attach-incident", obligationKey);
+
+		attached.Observation.Node.Status.Should().Be("fixed");
+		var edges = await ObligationEdgesFromAsync(obsId);
+		EdgeShouldBeSingleTo(edges, obsId, obligationId);
+		var signal = await _signals.GetAsync(Proj, obsId);
+		signal.Should().NotBeNull();
+		signal!.FixedByNodeId.Should().Be(obligationId);
+	}
+
+	[Fact]
+	public async Task Attach_TheObservationItself_IsRefused()
+	{
+		var obsId = await CreateObservationSeenAsync("obs-attach-self");
+
+		Func<Task> bySlug = async () => await _tasks.AttachObservationObligationAsync(Proj, "obs-attach-self", "obs-attach-self");
+		(await bySlug.Should().ThrowAsync<ArgumentException>()).Which.Message.Should().Contain("itself");
+		Func<Task> byNodeId = async () => await _tasks.AttachObservationObligationAsync(Proj, "obs-attach-self", obsId);
+		(await byNodeId.Should().ThrowAsync<ArgumentException>()).Which.Message.Should().Contain("itself");
+
+		(await ObligationEdgesFromAsync(obsId)).Should().BeEmpty();
+		var view = await _tasks.GetNodeAsync(Proj, obsId);
+		view!.Node.Status.Should().Be("seen");
+	}
+
+	[Fact]
+	public async Task Attach_AnotherObservation_IsRefusedAsSystemBoard()
+	{
+		var obsId = await CreateObservationSeenAsync("obs-attach-other");
+		await CreateObservationSeenAsync("obs-attach-other-target");
+
+		Func<Task> act = async () => await _tasks.AttachObservationObligationAsync(Proj, "obs-attach-other", "obs-attach-other-target");
+		(await act.Should().ThrowAsync<ArgumentException>()).Which.Message.Should().ContainEquivalentOf("system board");
+
+		(await ObligationEdgesFromAsync(obsId)).Should().BeEmpty();
+		var view = await _tasks.GetNodeAsync(Proj, obsId);
+		view!.Node.Status.Should().Be("seen");
+	}
+
+	static void EdgeShouldBeSingleTo(IReadOnlyList<Relation> edges, string fromId, string toId)
+	{
+		var edge = edges.Should().ContainSingle().Subject;
+		edge.FromNodeId.Should().Be(fromId);
+		edge.ToNodeId.Should().Be(toId);
+	}
 }

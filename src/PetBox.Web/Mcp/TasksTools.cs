@@ -1812,54 +1812,112 @@ public static class TasksTools
 	[RequiresScope(ApiKeyScopes.TasksWrite)]
 	[McpServerTool(Name = "tasks_observation_promote", Title = "Promote an observation to an obligation", UseStructuredContent = true, OutputSchemaType = typeof(ObservationPromotedResult))]
 	[Description("""
-		Promote a `seen` observation (the system `observations` board) into an obligation — a NEW
-		node on an EXPLICIT, EXISTING target board you name (no heuristic, no guessing). There is NO
-		name allowlist: any user board the project has is a legal target, including the single
-		`classic`/`simple` board of a loose project (which has no `work` and no `ideas` board at all).
-		Refused: a board that does not exist (know it with tasks_board_list; never inferred), and a
-		SYSTEM board — promoting onto `observations` itself would make an observation its own
-		obligation. The observation stays ADDRESSABLE, it is never deleted: it moves seen ->
-		promoted, and a typed `observation_obligation` edge (observation -> obligation) records the
-		link — readable from either side via relations_list on its NodeId.
+		Promote a `seen` observation (the system `observations` board) into an obligation, in
+		EXACTLY ONE of two modes (never inferred, no guessing):
 
-		The TARGET BOARD'S OWN WORKFLOW gates the write: promoting follows the SAME creation gates a
-		plain tasks_upsert on that board would (e.g. a `work` feature/bug needs `links.task_spec`; a
-		chore doesn't) — this tool writes the obligation through the ordinary path, it does not bypass
-		link constraints or quick-add rules. `title`/`body` default to the observation's own when
-		omitted. `type` follows that same workflow: omit it and the board's kind materializes its
-		default type (classic/simple -> `task`, ideas -> `idea`); a kind that genuinely requires an
-		explicit type (a `work` board) still refuses without one, and an explicit wrong type is
-		rejected the same as any other write. tasks_workflow lists the board's valid types when in doubt.
+		CREATE mode — pass `targetBoard`: a NEW node on an EXPLICIT, EXISTING board you name.
+		There is NO name allowlist: any user board the project has is a legal target, including
+		the single `classic`/`simple` board of a loose project (which has no `work` and no
+		`ideas` board at all). Refused: a board that does not exist (know it with
+		tasks_board_list; never inferred), and a SYSTEM board — promoting onto `observations`
+		itself would make an observation its own obligation.
 
-		Two SEPARATE writes land — the obligation's board, then the observations board — not one
-		cross-board transaction (relations/nodes live in one project file, but ITasksService.
-		upsertAsync is scoped to one board per call). A failure on the SECOND write leaves the
-		already-created obligation in place, named in the error, for a manual relations_create
-		(kind observation_obligation) + tasks_upsert follow-up.
+		ATTACH mode — pass `existingObligation` (a slug OR a 32-hex NodeId, resolved
+		project-wide) instead of `targetBoard`: the observation is linked to that EXISTING
+		node, and no new node is created. The create-mode-only parameters (`type`, `key`,
+		`title`, `body`, `links`, `tags`) are REFUSED alongside `existingObligation`, and
+		passing both modes — or neither — is refused before anything is written. Refused
+		before any write, too: attaching the observation to ITSELF, to any node on a SYSTEM
+		board (including another observation), or to a node already in a terminal-CANCEL
+		status under its own board's workflow (Cancelled/rejected — it can never fix the
+		observation, so the observation stays `seen` and no edge is written). An OPEN
+		existing node moves the observation seen -> promoted exactly like create mode, and
+		its later terminal transition fires the automatic fix below as usual. An ALREADY
+		terminal-OK existing node (Done, accepted, …) moves the observation all the way to
+		`fixed` in THIS call, stamped with that node as its fixer — never parked at
+		`promoted`. (An observation_obligation edge made earlier by hand to that same node
+		is completed, not duplicated.)
 
-		Once the obligation later reaches a terminal-OK status (e.g. Done, accepted) through the
-		NORMAL tasks_upsert path — no separate call — the observation is AUTOMATICALLY moved
-		promoted -> fixed, and its recurrence signal is stamped with which node fixed it. A
-		terminal-CANCEL status (Cancelled, rejected) instead returns the observation to `seen` — the
-		problem wasn't fixed, it was abandoned. Requires tasks:write.
+		Either way the observation stays ADDRESSABLE, it is never deleted, and a typed
+		`observation_obligation` edge (observation -> obligation) records the link —
+		readable from either side via relations_list on its NodeId.
+
+		In CREATE mode the TARGET BOARD'S OWN WORKFLOW gates the write: promoting follows
+		the SAME creation gates a plain tasks_upsert on that board would (e.g. a `work`
+		feature/bug needs `links.task_spec`; a chore doesn't) — this tool writes the
+		obligation through the ordinary path, it does not bypass link constraints or
+		quick-add rules. `title`/`body` default to the observation's own when omitted.
+		`type` follows that same workflow: omit it and the board's kind materializes its
+		default type (classic/simple -> `task`, ideas -> `idea`); a kind that genuinely
+		requires an explicit type (a `work` board) still refuses without one, and an explicit
+		wrong type is rejected the same as any other write. tasks_workflow lists the board's
+		valid types when in doubt.
+
+		In CREATE mode two SEPARATE writes land — the obligation's board, then the
+		observations board — not one cross-board transaction (relations/nodes live in one
+		project file, but ITasksService.upsertAsync is scoped to one board per call). A
+		failure on the SECOND write leaves the already-created obligation in place, named in
+		the error, for a manual relations_create (kind observation_obligation) + tasks_upsert
+		follow-up.
+
+		Once the obligation later reaches a terminal-OK status (e.g. Done, accepted) through
+		the NORMAL tasks_upsert path — no separate call — the observation is AUTOMATICALLY
+		moved promoted -> fixed, and its recurrence signal is stamped with which node fixed
+		it. A terminal-CANCEL status (Cancelled, rejected) reached later instead returns the
+		observation to `seen` — the problem wasn't fixed, it was abandoned. Requires
+		tasks:write.
 		""")]
 	public static async Task<ObservationPromotedResult> ObservationPromoteAsync(
 		IHttpContextAccessor http, FeatureFlags features, ITasksService tasks,
 		string projectKey,
 		[Description("The observation to promote: its slug key or 32-hex NodeId on the system `observations` board. Must currently be in status `seen` — an already promoted/fixed/declined observation is rejected.")] string observation,
-		[Description("Target board — an EXPLICIT existing board name on this project, never inferred. Any user board is legal (a loose `classic`/`simple` board included); a nonexistent board and a system board (`observations`) are refused.")] string targetBoard,
+		[Description("CREATE mode only — target board: an EXPLICIT existing board name on this project, never inferred, where the NEW obligation is created. Omit it in attach mode (`existingObligation` given instead). Any user board is legal (a loose `classic`/`simple` board included); a nonexistent board and a system board (`observations`) are refused.")] string? targetBoard = null,
+		[Description("ATTACH mode only — an EXISTING obligation node: its slug key OR 32-hex NodeId, resolved project-wide (no board needed). Mutually exclusive with `targetBoard` and with every create-mode parameter (`type`/`key`/`title`/`body`/`links`/`tags`); exactly one mode per call. Refused before any write: the observation itself, a node on a system board, and a node already in a terminal-cancel status. An already terminal-ok node fixes the observation in this same call.")] string? existingObligation = null,
 		[Description("New obligation's type, passed straight through to that board's workflow. Omit it and the board's kind materializes its default type (classic/simple -> `task`, ideas -> `idea`); a kind that requires an explicit type (a `work` board: feature|bug|chore — call tasks_workflow to confirm) still refuses without one.")] string? type = null,
 		[Description("New obligation's slug key. Defaults to the observation's own key.")] string? key = null,
 		[Description("New obligation's title. Defaults to the observation's title.")] string? title = null,
 		[Description("New obligation's body. Defaults to the observation's body.")] string? body = null,
 		[Description("Links to set on the NEW obligation at creation — the same {relationKind: ref|ref[]} shape as tasks_upsert's `links` (e.g. {\"task_spec\":\"spec-leaf\"} for a work feature/bug).")] Dictionary<string, LinkRefs>? links = null,
 		[Description("Enforced tags to set on the NEW obligation (\"namespace:value\", namespaces area|concern).")] IReadOnlyList<string>? tags = null,
-		[Description("YOUR session id — passed through to BOTH writes, same contract as tasks_upsert's sessionId.")] string? sessionId = null,
+		[Description("YOUR session id — passed through to the write(s), same contract as tasks_upsert's sessionId.")] string? sessionId = null,
 		CancellationToken ct = default)
 	{
 		ModuleMcp.AssertFeature(features, Feature.Tasks);
 
+		// EXACTLY ONE mode (work observation-promote-to-existing-obligation): CREATE
+		// (`targetBoard` names the board the new obligation lands on) XOR ATTACH
+		// (`existingObligation` names the already-existing node to link). Every refusal here
+		// fires BEFORE any write — a mixed or empty mode call must not create a node, write
+		// an edge, or move the observation as a side effect of being rejected.
 		var board = (targetBoard ?? "").Trim().ToLowerInvariant();
+		var hasExisting = !string.IsNullOrWhiteSpace(existingObligation);
+		var hasCreateBoard = board.Length > 0;
+		var createOnlySupplied = !string.IsNullOrWhiteSpace(type) || !string.IsNullOrWhiteSpace(key)
+			|| title is not null || body is not null || links is not null || tags is not null;
+		if (hasExisting && hasCreateBoard)
+			throw new ArgumentException(
+				"pass exactly one promote mode — `existingObligation` (attach to an existing node) XOR `targetBoard` (create a new obligation on that board); both were given");
+		if (hasExisting && createOnlySupplied)
+			throw new ArgumentException(
+				"create-mode-only parameters (`type`/`key`/`title`/`body`/`links`/`tags`) cannot be combined with `existingObligation` — attach mode links the EXISTING node as-is and creates nothing; pass `targetBoard` instead for create mode, or drop the create-mode parameters");
+		if (!hasExisting && !hasCreateBoard)
+			throw new ArgumentException(
+				"pass exactly one promote mode — `existingObligation` (attach to an existing node by slug or NodeId) or `targetBoard` (create a new obligation on that board); neither was given");
+		if (hasExisting)
+		{
+			// Attach mode: classification (open / already terminal-ok / terminal-cancel, under
+			// the existing node's OWN board runtime), the self/system-board refusals and the
+			// FixedBy stamp all live in the service — ITasksService.AttachObservationObligationAsync
+			// — so this adapter does not re-derive a second copy of the two-runtime rule.
+			var attached = await tasks.AttachObservationObligationAsync(projectKey, observation, existingObligation!.Trim(), sessionId: sessionId, ct: ct);
+			var obsNode = attached.Observation.Node;
+			var obligationNode = attached.Obligation.Node;
+			return new ObservationPromotedResult(
+				ObservationNodeId: obsNode.NodeId, ObservationKey: obsNode.Key, ObservationStatus: obsNode.Status,
+				TargetBoard: attached.Obligation.Board, ObligationNodeId: obligationNode.NodeId, ObligationKey: obligationNode.Key,
+				ObligationStatus: obligationNode.Status, ObligationType: obligationNode.Type);
+		}
+
 		// NO name allowlist: ANY board the caller names EXPLICITLY is a legal target — a loose
 		// project (kind classic|simple|custom) has ONE board of that kind and no `work` and no
 		// `ideas` at all, so the old work|ideas list made the two-act promotion impossible there

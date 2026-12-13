@@ -109,6 +109,12 @@ public sealed record NodeDetailView(
 	string Board, string Kind, TaskNodeView Node, IReadOnlyList<NodeCrumb> Ancestors,
 	IReadOnlyList<NodeRelationGroup> Relations);
 
+// The result of attaching a `seen` observation to an EXISTING obligation node
+// (AttachObservationObligationAsync, work observation-promote-to-existing-obligation): the
+// observation's detail AFTER the move (status `promoted`, or `fixed` when the obligation was
+// already terminal-ok) and the obligation's detail as classified under ITS OWN board.
+public sealed record ObservationObligationAttachView(NodeDetailView Observation, NodeDetailView Obligation);
+
 // A lightweight node pointer (no body/links) — used for breadcrumb ancestors.
 public sealed record NodeCrumb(string NodeId, string Slug, string Title);
 

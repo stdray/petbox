@@ -3806,6 +3806,103 @@ public sealed partial class TasksService : ITasksService
 	Task RecordObservationFixedAsync(string projectKey, string observationNodeId, string fixedByNodeId, CancellationToken ct) =>
 		_observationSignals?.MarkFixedAsync(projectKey, observationNodeId, fixedByNodeId, ct) ?? Task.CompletedTask;
 
+	// Attach a `seen` observation to an EXISTING obligation (work
+	// observation-promote-to-existing-obligation) — the attach half of
+	// tasks_observation_promote; creating a NEW obligation stays the caller's ordinary
+	// upsert + this same observation patch, exactly as the MCP tool's create mode does.
+	// This lives HERE, not in the MCP layer, because classifying the existing node's status
+	// and stamping the fix are TasksService-private: the classification runs under the
+	// OBLIGATION board's own runtime (RuntimeForBoardAsync + its meta.Kind, the same pair
+	// UpsertAsync hands SyncObservationOnObligationTerminalAsync), while the observation's
+	// own move is classified/applied under the OBSERVATIONS board's runtime — the two-
+	// runtime lesson from the comment above SyncObservationOnObligationTerminalAsync.
+	// Every refusal below fires BEFORE any write, so a refused attach leaves no edge and
+	// the observation untouched in `seen`.
+	public async Task<ObservationObligationAttachView> AttachObservationObligationAsync(
+		string projectKey, string observation, string existingObligation, string? sessionId = null, CancellationToken ct = default)
+	{
+		if (string.IsNullOrWhiteSpace(existingObligation))
+			throw new ArgumentException("existingObligation is required — pass the slug or 32-hex NodeId of an existing node to attach the observation to");
+
+		var obs = await GetNodeOnBoardAsync(projectKey, SystemBoards.Observations, observation, ct: ct);
+		if (!string.Equals(obs.Node.Status, "seen", StringComparison.OrdinalIgnoreCase))
+			throw new ArgumentException(
+				$"observation '{obs.Node.Key}' is in status '{obs.Node.Status}', not 'seen' — only a freshly-seen observation can be promoted");
+
+		var obligationNodeId = await ResolveNodeRefAsync(projectKey, existingObligation.Trim(), ct: ct);
+		var obligation = await GetNodeAsync(projectKey, obligationNodeId, ct)
+			?? throw new ArgumentException($"existingObligation '{existingObligation}' not found in project '{projectKey}' — pass a slug or 32-hex NodeId of an existing node");
+		if (string.Equals(obligation.Node.NodeId, obs.Node.NodeId, StringComparison.Ordinal))
+			throw new ArgumentException(
+				$"existingObligation '{existingObligation}' is the observation itself ('{obs.Node.Key}') — an observation cannot be its own obligation");
+		if (SystemBoards.IsSystem(obligation.Board))
+			throw new ArgumentException(
+				$"existingObligation '{obligation.Node.Key}' is on system board '{obligation.Board}' — an observation cannot be attached to a node on a system board as its obligation");
+
+		var meta = (await _boards.FindAsync(projectKey, obligation.Board, ct))!;
+		var obligationRuntime = await RuntimeForBoardAsync(projectKey, meta, ct);
+		var statusKind = obligationRuntime.StatusKindOf(meta.Kind, obligation.Node.Status) ?? StatusKind.Open;
+		if (statusKind == StatusKind.TerminalCancel)
+			throw new ArgumentException(
+				$"existingObligation '{obligation.Node.Key}' ({obligation.Node.NodeId}) is already in terminal-cancel status '{obligation.Node.Status}' on board '{obligation.Board}' — it can never fix the observation, so nothing was written: the observation stays '{obs.Node.Status}' with no observation_obligation edge. Attach an open or terminal-ok node instead");
+
+		// The same observation patch create-mode writes (status + typed link through the
+		// ordinary upsert path). Idempotent on the incident shape — an observation_obligation
+		// edge made earlier via relations_create to this same node is found, not duplicated,
+		// by LinkRefsAsync's CreateAsync.
+		var promoted = await UpsertAsync(projectKey, SystemBoards.Observations,
+		[
+			new NodePatch
+			{
+				Key = obs.Node.Key,
+				Version = obs.Node.Version,
+				Status = "promoted",
+				Links = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+				{
+					[MethodologyPresets.ObservationObligationLinkKind] = [obligation.Node.NodeId],
+				},
+			},
+		], sessionId: sessionId, ct: ct);
+		if (!promoted.Result.Applied)
+			throw new InvalidOperationException(
+				$"could not attach observation '{obs.Node.Key}' to existing obligation '{obligation.Node.Key}' ({obligation.Node.NodeId}): "
+				+ (promoted.Result.Conflicts.Count > 0
+					? string.Join("; ", promoted.Result.Conflicts.Select(c => $"{c.Key}: {c.Reason}"))
+					: "the write did not apply"));
+
+		if (statusKind == StatusKind.TerminalOk)
+		{
+			// Already fixed by this node — the FSM has no seen -> fixed edge, so the move
+			// lands as promoted (just written above) -> fixed through the same system-write
+			// primitive the terminal hook uses, never parked at `promoted`. The incident
+			// shape (edge pre-created via relations_create, observation still `seen`, node
+			// already Done) completes here too: the Upsert above just performed the
+			// seen -> promoted half of the same two-step move.
+			var observationRuntime = await GetRuntimeForBoardAsync(projectKey, SystemBoards.Observations, ct);
+			var applied = false;
+			await _effects.SetActiveNodeStatusAsync(projectKey, obs.Node.NodeId, observationRuntime,
+				(_, obsNode, isTerminal, _) =>
+				{
+					if (isTerminal || !string.Equals(obsNode.Status, "promoted", StringComparison.OrdinalIgnoreCase))
+						return null;
+					applied = true;
+					return "fixed";
+				}, ct);
+			if (!applied)
+				throw new InvalidOperationException(
+					$"attached observation '{obs.Node.Key}' to already-terminal-ok obligation '{obligation.Node.Key}' ({obligation.Node.NodeId}) and moved it to 'promoted', but could not move it on to 'fixed'. "
+					+ "The observation_obligation edge is already live — move the observation to 'fixed' with tasks_upsert on the observations board.");
+			await RecordObservationFixedAsync(projectKey, obs.Node.NodeId, obligation.Node.NodeId, ct);
+		}
+		// Open obligation: the observation parks at `promoted` and the existing
+		// SyncObservationOnObligationTerminalAsync hook fires when it later goes terminal.
+
+		var observationAfter = await GetNodeAsync(projectKey, obs.Node.NodeId, ct)
+			?? throw new InvalidOperationException($"observation '{obs.Node.Key}' ({obs.Node.NodeId}) vanished after being attached to '{obligation.Node.Key}'");
+		var obligationAfter = await GetNodeAsync(projectKey, obligation.Node.NodeId, ct) ?? obligation;
+		return new ObservationObligationAttachView(observationAfter, obligationAfter);
+	}
+
 	// TaskNode -> NodeState (methodology-engine-extraction, slice 2, condition 4): the IO-side
 	// half of the mapping. TaskNode can't cross into PetBox.Tasks.Engine (linq2db-bound); this
 	// projects onto the five fields the guards actually branch on. This is where UpsertAsync's
