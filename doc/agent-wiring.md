@@ -1,7 +1,10 @@
 # Agent-wiring kit
 
-A single global TypeScript kit that wires any project to PetBox for **Claude Code**, **opencode**
-and **Factory Droid** — instead of copying PowerShell hooks and a per-project opencode plugin into
+A single global TypeScript kit that wires any project to PetBox for **Claude Code** and
+**opencode** — the supported harness canon (owner decision, 2026-12-13: the set is exactly
+`{claude-code, opencode}`; droid, codex and qwen are withdrawn and remain only in git history,
+and pi is supported only under the owner's own author config — a separate local branch, not a
+`wire apply` target) — instead of copying PowerShell hooks and a per-project opencode plugin into
 every repo. The logic is installed once at user scope; each project keeps only thin config files
 (no logic). The active project is resolved per call by **cwd** against a global registry, so the
 global hooks are a clean no-op in unregistered folders.
@@ -73,7 +76,8 @@ Kit modules (all under `src/clients-ts/petbox-wire/src/`):
   asks a server for one; `definition-source.test.ts` carries a structural ratchet against the
   retired `/agent-defs/` path reappearing in non-test source.
 - `harness-capabilities.ts` — kit data: which capabilities each harness declares
-  (`HARNESS_IDS = claude-code, opencode, droid, codex, qwen`). Every cell is a factual claim from that harness's docs.
+  (`HARNESS_IDS = claude-code, opencode` per the 2026-12-13 canon; droid/codex/qwen are withdrawn,
+  pi is not a wire target). Every cell is a factual claim from that harness's docs.
 - `truthfulness.ts` — the gate: list every `(role, capability)` a role requires that the target
   harness does not declare. Non-empty ⇒ the caller must fail loud.
 - `apply-artifacts.ts` — pure `planApply(definition, harness, roleModels)` → the per-harness role
@@ -422,15 +426,17 @@ project key and the header goes stale — re-run the wire with `--telemetry` to 
 
 Not part of the full wire; run it explicitly. It resolves the artifact root from git's own toplevel
 for cwd (falling back to cwd), builds the definition from the **file cascade base < user < project**
-(no network on that leg at all — `--offline` does not affect it), then per harness writes:
+(no network on that leg at all — `--offline` does not affect it), then per harness writes
+(**withdrawn 2026-12-13:** the droid/codex/qwen rows below are history only — wire supports
+`{claude-code, opencode}`; pi is the owner's author-config exception, not an `apply` target):
 
 | Harness | Path |
 | --- | --- |
 | `claude-code` | `.claude/agents/<role>.md` |
 | `opencode` | `.opencode/agent/<role>.md` |
-| `droid` | `.factory/droids/<name>.md` |
-| `codex` | `.codex/agents/<role>.toml` (whole TOML document, not frontmatter — auto-discovered per codex-spec.md §4) |
-| `qwen` | `.qwen/agents/<role>.md` (Claude Code subagent frontmatter schema, byte-identical renderer — qwen-spec.md §5) |
+| `droid` | `.factory/droids/<name>.md` — **withdrawn** 2026-12-13 (not a supported target) |
+| `codex` | `.codex/agents/<role>.toml` (whole TOML document, not frontmatter — auto-discovered per codex-spec.md §4) — **withdrawn** 2026-12-13 (not a supported target) |
+| `qwen` | `.qwen/agents/<role>.md` (Claude Code subagent frontmatter schema, byte-identical renderer — qwen-spec.md §5) — **withdrawn** 2026-12-13 (not a supported target) |
 
 These files are **overwritten** — they are generated. A role is written only when the target harness
 declares every capability the role requires; a dirty role is skipped WHOLE and reported, and clean
@@ -441,7 +447,7 @@ apply-artifacts.ts / harness-models.ts); a concrete model id is never invented. 
 three owners: the definition is **file**-authoritative (kit base + the layers on this disk),
 `roles.json` is **machine**-authoritative, the capability matrix is **kit** data.
 
-codex additionally needs USER-scope config (`model_providers`/`model_provider`/`model`/
+**Withdrawn harness (2026-12-13)** — codex additionally needs USER-scope config (`model_providers`/`model_provider`/`model`/
 `model_catalog_json` are denylisted at PROJECT scope — codex-spec.md §1) and pre-trusted hooks:
 `wire`'s global-install step (`installGlobalHooks` in wire.ts) writes `$CODEX_HOME/hooks.json`,
 merges `model_providers.deepseek` + `model_providers.opencode-go` (regenerated each run,
@@ -468,7 +474,7 @@ limitation: **`apply` does not refresh this file** — only a full `wire` run do
 ... --agent codex` needs a `wire` re-run, not just `apply`, to take full effect. The project layer
 only ever carries `[mcp_servers.petbox]` (not denylisted).
 
-`apply` also writes ONE non-role project file: `<root>/.qwen/settings.json`
+**Withdrawn harness (2026-12-13)** — `apply` also writes ONE non-role project file: `<root>/.qwen/settings.json`
 (qwen-project-settings.ts), carrying `mcpServers.petbox` and `skills.directories` — see the qwen
 section below for what each is for. It is the one MCP config `apply` touches, and it is there
 because it was the one whose ABSENCE was silent: the four others are written by `wire` only, but
@@ -951,10 +957,13 @@ node src/clients-ts/petbox-wire/src/import-sessions.ts
   background; with the budgeted drain expect tens of minutes for a multi-MB archive.
   Search fills in as it warms — nothing blocks.
 
-## 8. Factory Droid specifics
+## 8. Factory Droid specifics — WITHDRAWN (2026-12-13)
 
-Factory Droid (the `droid` CLI) is a **first-class** wiring target: after `wire.ts` it has MCP,
-hooks and skills with zero manual steps, at parity with Claude Code.
+Factory Droid (the `droid` CLI) **was** a first-class wiring target — withdrawn from the harness
+canon by owner decision 2026-12-13 (wire supports `{claude-code, opencode}` only; pi is the
+owner's author-config exception). The text below describes the pre-withdrawal state, kept for
+git-history reference: after `wire.ts` it had MCP, hooks and skills with zero manual steps, at
+parity with Claude Code.
 
 - **MCP registration:** `<dir>/.factory/mcp.json` — Droid's documented project-level MCP config
   (`docs.factory.ai/cli/configuration/mcp`). Shape is the standard `mcpServers` map:
