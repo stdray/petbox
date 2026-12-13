@@ -9,7 +9,8 @@
 // Run: node --test src/profile-derive.test.ts (via the package test script).
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -45,6 +46,17 @@ function chainLayer(candidates: unknown[], extraChains: Array<{ id: string; cand
     source: "public" as const,
   });
   return [{ source: "public", atoms: [mk("fast", candidates), ...extraChains.map((c) => mk(c.id, c.candidates))] }];
+}
+
+const WIRE_TS = join(import.meta.dirname, "wire.ts");
+
+function runWire(homeDir: string, cwd: string, args: string[]): { out: string; status: number | null } {
+  const res = spawnSync(process.execPath, [WIRE_TS, ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, USERPROFILE: homeDir, HOME: homeDir, HOMEDRIVE: undefined, HOMEPATH: undefined },
+  });
+  return { out: (res.stdout ?? "") + (res.stderr ?? ""), status: res.status };
 }
 
 const SOURCE: AtomProfile = validateAtomProfile(
@@ -253,4 +265,81 @@ test("derive rejects an unknown target harness and an invalid new name", () => {
       }),
     /invalid atom profile name/,
   );
+});
+
+test("P2 seam: derive --extend-chains -> model set chain:<id> -> user-scope refresh keeps the extended candidates in the runtime file", () => {
+  // The adoption flow adopts a derived profile's chain binding with `model set`, whose
+  // post-write refresh (roleScope=user) re-renders user roles and rewrites the chain
+  // runtime WITHOUT any --profile. Without the recovery seam that rewrite silently
+  // drops the derived profile's appended candidate; doctor --profile meanwhile shows
+  // the extension as working. This test drives the real CLI both steps.
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "petbox-derive-p2-")));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "petbox-derive-p2-cwd-")));
+  try {
+    const petbox = join(home, ".petbox");
+    mkdirSync(join(petbox, "atoms"), { recursive: true });
+    mkdirSync(join(petbox, "profiles"), { recursive: true });
+    // User scope, so `model set` refreshes derived artifacts (the seam under test).
+    writeFileSync(join(petbox, "wire.json"), JSON.stringify({ roleScope: "user" }) + "\n", "utf8");
+    writeFileSync(
+      join(petbox, "roles.json"),
+      JSON.stringify({ formatVersion: 2, activeProfile: "default", profiles: { default: { agents: { opencode: { roles: {} } } } } }) + "\n",
+      "utf8",
+    );
+    // Local catalog layer carrying the chain atom with ONE candidate.
+    writeFileSync(
+      join(petbox, "atoms", "atoms.json"),
+      JSON.stringify({
+        atoms: [{ id: "fast", kind: "chain", version: "1", payload: { candidates: [{ alias: "go-flash" }] } }],
+      }),
+      "utf8",
+    );
+    // Alias catalog: flash everywhere, pro free + opencode-only (the extension candidate).
+    writeFileSync(
+      join(petbox, "model-aliases.json"),
+      JSON.stringify({
+        "go-flash": { opencode: "opencode-go/flash" },
+        "go-pro": { opencode: "opencode-go/pro", harnesses: ["opencode"], free: true },
+      }),
+      "utf8",
+    );
+    // Source profile whose preference binds worker@opencode to chain:fast.
+    writeFileSync(
+      join(petbox, "profiles", "base.json"),
+      JSON.stringify({
+        name: "base",
+        version: "1",
+        atoms: { roles: ["worker"], skills: [], chains: ["fast"], protocol: "full", delivery: ["roles"], mcp: [] },
+        overrides: {},
+        bindings: { "worker@opencode": "chain:fast" },
+      }),
+      "utf8",
+    );
+
+    const derive = runWire(home, cwd, ["profile", "derive", "base", "base-opencode", "--harness", "opencode", "--extend-chains"]);
+    assert.equal(derive.status, 0, `derive failed:\n${derive.out}`);
+    const derived = JSON.parse(readFileSync(join(petbox, "profiles", "base-opencode.json"), "utf8")) as AtomProfile;
+    const overrideCandidates = (derived.overrides["chain:fast"] as { candidates: Array<{ alias: string }> }).candidates;
+    assert.deepEqual(overrideCandidates.map((c) => c.alias), ["go-flash", "go-pro"]);
+
+    // Adopt the binding exactly as the skill teaches; the user-scope refresh runs.
+    const set = runWire(home, cwd, ["model", "set", "worker", "chain:fast", "--agent", "opencode"]);
+    assert.equal(set.status, 0, `model set failed:\n${set.out}`);
+    assert.match(set.out, /chain override\(s\) recovered from local profile\(s\) "base-opencode"/);
+
+    const runtimePath = join(petbox, "wire-chains", "user.json");
+    assert.equal(existsSync(runtimePath), true, `user chain runtime was not written:\n${set.out}`);
+    const runtime = JSON.parse(readFileSync(runtimePath, "utf8")) as {
+      agents: Record<string, { chainId: string; candidates: Array<{ providerID: string; id: string }> }>;
+    };
+    assert.equal(runtime.agents["worker"]?.chainId, "fast");
+    assert.deepEqual(
+      runtime.agents["worker"]!.candidates.map((c) => c.id),
+      ["flash", "pro"],
+      "the refresh must preserve the derived profile's extended candidate list, not just the catalog atom's",
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });

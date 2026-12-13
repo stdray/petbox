@@ -157,6 +157,7 @@ import {
   chainRuntimePath,
   formatChainBindingReport,
   loadModelAliases,
+  parseChainRef,
   resolveChainBindings,
   USER_CHAIN_RUNTIME_KEY,
   type ChainBindingResolution,
@@ -2595,7 +2596,18 @@ async function applyUserRoles(opts: {
   readonly label: string;
   /** Atom profile (phase 4): same gate as performApply, against the machine-wide definition. */
   readonly atomProfile?: AtomProfile;
+  /** Chain overrides recovered from local profiles (refresh seam — see
+   * chainOverridesFromLocalProfiles): a derived profile's extended chain candidates
+   * must survive a roles-write refresh that has no active --profile. The active
+   * profile's own overrides, when present, win per chain key. */
+  readonly chainOverrides?: Readonly<Record<string, unknown>> | undefined;
 }): Promise<ApplyRunResult> {
+  const mergedChainOverrides: Record<string, unknown> = {
+    ...(opts.chainOverrides ?? {}),
+    ...(opts.atomProfile?.overrides ?? {}),
+  };
+  const effectiveChainOverrides =
+    Object.keys(mergedChainOverrides).length > 0 ? mergedChainOverrides : undefined;
   const ledger: ApplyLedger = createLedger();
   const emit = (action: ApplyAction): void => {
     ledger.record(action);
@@ -2682,7 +2694,7 @@ async function applyUserRoles(opts: {
     // missing-required block as the project apply path above.
     let roleModels: Record<string, string> = { ...rawRoleModels };
     try {
-      const chainRes = resolveChainsForRender(definition, rolesData, harness, opts.label, opts.atomProfile?.overrides);
+      const chainRes = resolveChainsForRender(definition, rolesData, harness, opts.label, effectiveChainOverrides);
       if (chainRes.missingRequired.length > 0) {
         blockedHarnesses.push(harness);
         continue;
@@ -2765,7 +2777,7 @@ async function applyUserRoles(opts: {
 
   // User-scope apply has no registry project: its runtime file is user.json, and this
   // call touches ONLY that file (never a project's).
-  writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun, USER_CHAIN_RUNTIME_KEY, true, opts.atomProfile?.overrides);
+  writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun, USER_CHAIN_RUNTIME_KEY, true, effectiveChainOverrides);
   const summaryCounts = summarize(ledger.actions);
   log(formatSummaryLine(opts.label, summaryCounts, opts.dryRun));
   if (opts.dryRun) {
@@ -4886,6 +4898,64 @@ function writeChainRuntimeFile(
   return false;
 }
 
+/**
+ * Recover chain overrides for a roles-write refresh that runs WITHOUT an active
+ * `--profile` (P2 seam, card wire-adoption-guidance-gaps review): after
+ * `model set worker chain:<id> --agent opencode` — exactly how the adoption skill
+ * teaches adopting a derived profile's binding preference — the refresh must not
+ * silently rewrite the chain runtime from the bare catalog atom and drop the
+ * derived profile's extended candidate list (doctor --profile would still show the
+ * extension as working). Scan LOCAL atom profiles (`listAtomProfiles` with no
+ * fallback dirs): a profile contributes its `chain:<id>` override when one of its
+ * binding preferences names a `<role>@<harness>` cell whose CURRENT roles.json
+ * binding is that same `chain:<id>` preference (post-write truth — for `model set`
+ * that is precisely the cell just written; for unset/reset it simply no longer
+ * matches). First profile (name order) wins per chain key. No matching profile →
+ * undefined, i.e. exactly the pre-fix behaviour. A broken local profile is
+ * reported and skipped here (it still fails loudly under doctor/apply --profile;
+ * a refresh after a roles write must not be held hostage by an unrelated file).
+ */
+function chainOverridesFromLocalProfiles(label: string): Record<string, unknown> | undefined {
+  let roles: RolesFile;
+  try {
+    roles = loadRoles();
+  } catch {
+    return undefined;
+  }
+  const found: Record<string, unknown> = {};
+  const sources: string[] = [];
+  for (const listed of listAtomProfiles(homedir())) {
+    let profile: AtomProfile;
+    try {
+      profile = loadAtomProfile(listed.name, homedir());
+    } catch (e) {
+      console.error(
+        `${label}: skipping local atom profile "${listed.name}" while recovering chain overrides — ${e instanceof Error ? e.message : String(e)}`,
+      );
+      continue;
+    }
+    for (const [key, preference] of Object.entries(profile.bindings)) {
+      const chainId = parseChainRef(preference);
+      if (chainId === null) continue;
+      const at = key.lastIndexOf("@");
+      const role = key.slice(0, at);
+      const harness = key.slice(at + 1);
+      if (resolveAgentRoles(roles, harness)[role] !== preference) continue;
+      const overrideKey = `chain:${chainId}`;
+      if (profile.overrides[overrideKey] !== undefined && !(overrideKey in found)) {
+        found[overrideKey] = profile.overrides[overrideKey];
+        sources.push(`"${profile.name}" (${key})`);
+      }
+    }
+  }
+  if (Object.keys(found).length === 0) return undefined;
+  log(
+    `${label}: chain override(s) recovered from local profile(s) ${sources.join(", ")} — ` +
+      `extended chain candidates preserved in this refresh (same seam as apply --profile)`,
+  );
+  return found;
+}
+
 async function refreshDerivedArtifactsAfterRolesWrite(label: string): Promise<void> {
   const { scope } = resolveRoleScope(undefined, homedir());
   if (scope !== "user") {
@@ -4895,7 +4965,12 @@ async function refreshDerivedArtifactsAfterRolesWrite(label: string): Promise<vo
     );
     return;
   }
-  const result = await applyUserRoles({ dryRun: false, adopt: NO_ADOPT, label: `${label} [roles:user]` });
+  const result = await applyUserRoles({
+    dryRun: false,
+    adopt: NO_ADOPT,
+    label: `${label} [roles:user]`,
+    chainOverrides: chainOverridesFromLocalProfiles(label),
+  });
   if (result.code !== WIRE_EXIT.ok) {
     console.error(
       `${label}: refreshing user-scope role files reported exit ${result.code} — run ` +
@@ -5399,6 +5474,7 @@ async function main(): Promise<void> {
           dryRun: false,
           adopt: NO_ADOPT,
           label: "[11/10 roles:user]",
+          chainOverrides: chainOverridesFromLocalProfiles("[11/10]"),
         })
       : undefined;
   const applyResult = await performApply({
