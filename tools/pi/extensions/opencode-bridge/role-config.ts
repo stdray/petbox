@@ -262,8 +262,23 @@ export function clampLegEfforts(legs: RouteLeg[], catalog: ModelCatalog): RouteL
  *
  * `off` (and any mapping to `null`) emits NO variant and therefore no `#suffix` — a suffix
  * against an undeclared variant is a guaranteed `provider.no-route`.
+ *
+ * The `opencode-go` gateway is excluded entirely (measured 2026-12-13, `opencode_delegate`
+ * role=scout, child exit 1): a declared `{reasoningEffort}` variant is rejected there with
+ * `unknown parameter reasoningEffort` (muse-ember-1.1-free) and `reasoningEffort: requires a
+ * native Responses target; portable routing requires the full conversation in input`
+ * (deepseek-v4.1-flash) — the gateway speaks chat-completions transport (pi catalog
+ * `api: "openai-completions"`), which has no such field. So no variant is declared and no
+ * `#suffix` appended for `opencode-go`; the effort falls back to the provider default. The
+ * settled level is still reported on the plan (`plan.thinking`) — only the variant
+ * declaration is dropped. No other provider is gated: `opencode` has no such evidence (its
+ * deepseek control failed on availability, not on the variant).
  */
-export function variantForEffort(resolution: EffortResolution | undefined): { id: string; effort: string } | undefined {
+export function variantForEffort(
+	resolution: EffortResolution | undefined,
+	providerId?: string,
+): { id: string; effort: string } | undefined {
+	if (providerId === "opencode-go") return undefined;
 	if (!resolution || resolution.raw === null) return undefined;
 	return { id: resolution.raw, effort: resolution.raw };
 }
@@ -665,7 +680,9 @@ export function planRoleRun(role: RoleDefinition, options: RoleRunOptions = {}):
 	// The level pi would SETTLE on is what the caller is told ran; the request may be unsupported.
 	const resolution = resolveEffort(options.thinking ?? role.thinking, modelEntryFor(model, catalog));
 	const thinking = resolution?.level;
-	const variant = variantForEffort(resolution)?.id;
+	// Provider from the resolved model string. `model` is validated `provider/model` by
+	// buildRoleConfig below, which re-derives the variant with the parsed providerId.
+	const variant = variantForEffort(resolution, model.split("/")[0])?.id;
 	const config = buildRoleConfig(role, {
 		model,
 		thinking,
@@ -824,7 +841,7 @@ export function buildRoleConfig(role: RoleDefinition, options: RoleConfigOptions
 				"so no effort can be derived or clamped for it.",
 		);
 	}
-	const variant = variantForEffort(resolveEffort(options.thinking, entry));
+	const variant = variantForEffort(resolveEffort(options.thinking, entry), providerId);
 	const permissions = rulesForRole(role, options);
 	const config: Record<string, unknown> = {
 		$schema: "https://opencode.ai/config.json",

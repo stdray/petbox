@@ -70,6 +70,7 @@ function testCatalog(): ModelCatalog {
 	const entries = [
 		{ provider: "opencode", model: "hy4-flash-free", reasoning: true, thinkingLevelMap: { minimal: "minimal", low: "low", medium: "medium", high: "high" } },
 		{ provider: "opencode-go", model: "hy4-flash-free", reasoning: true, thinkingLevelMap: { minimal: "minimal", low: "low", medium: "medium", high: "high" } },
+		{ provider: "opencode-go", model: "deepseek-v4.1-flash", reasoning: true, thinkingLevelMap: { minimal: "minimal", low: "low", medium: "medium", high: "high" } },
 		{ provider: "p", model: "x", reasoning: true },
 		{ provider: "opencode", model: "deepseek-flash", reasoning: true, thinkingLevelMap: { minimal: null, low: "low", medium: null, high: "high", max: "max" } },
 		{ provider: "opencode", model: "stops-at-high", reasoning: true, thinkingLevelMap: { minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null } },
@@ -258,6 +259,28 @@ test("effort comes from the catalog, not a fixed table", () => {
 
 	// An unknown thinking LEVEL is still a loud error.
 	assert.throws(() => resolveEffort("turbo", deepseek), /unknown thinking level/);
+});
+
+test("no reasoningEffort variant is declared for the opencode-go gateway", () => {
+	// Measured 2026-12-13: the gateway rejects a declared `{reasoningEffort}` variant
+	// (chat-completions transport), so opencode-go gets no variant and no `#suffix` —
+	// while the settled level is still reported, and other providers are untouched.
+	const low = { level: "low", raw: "low", changed: false } as const;
+	assert.equal(variantForEffort(low, "opencode-go"), undefined, "opencode-go declares nothing");
+	assert.deepEqual(variantForEffort(low, "opencode"), { id: "low", effort: "low" }, "other providers keep their variant");
+	assert.deepEqual(variantForEffort(low), { id: "low", effort: "low" }, "providerless callers are unchanged");
+
+	const model = "opencode-go/deepseek-v4.1-flash";
+	const plan = planRoleRun(repoRole("scout"), { model, thinking: "low", catalog: CATALOG });
+	const config = asConfig(plan.config);
+	assert.equal(plan.thinking, "low", "the settled level is still reported — only the declaration is dropped");
+	assert.equal(plan.variant, undefined);
+	assert.equal(config.model, model, "no dangling #suffix");
+	assert.equal(config.providers, undefined, "no variant declaration for the gateway to reject");
+
+	const direct = asConfig(buildRoleConfig(repoRole("scout"), { catalog: CATALOG, model, thinking: "low" }));
+	assert.equal(direct.model, model);
+	assert.equal(direct.providers, undefined);
 });
 
 test("the production MCP server is off unless asked for", () => {
