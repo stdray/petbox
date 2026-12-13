@@ -492,17 +492,19 @@ function logDeliverySummary(
 
 const DEFAULT_TELEMETRY_LOG = "cc-telemetry";
 
-// Print the usage banner and exit. `--help`/`-h` → stdout + exit 0; argument errors →
-// stderr + exit WIRE_EXIT.usage (2). Same text either way.
-function usage(exitCode: number = WIRE_EXIT.usage, shortMessage?: string): never {
-  // Short form (UX fix): an EXPECTED user refusal prints ONE error line — its message plus
-  // the full-help pointer — instead of the three-page banner the operator had to scroll
-  // past to find the actual error. The full text below remains for explicit --help only.
-  const text =
-    shortMessage !== undefined
-      ? `error: ${shortMessage} — full help: petbox-wire --help`
-      : 
-    "usage: npx petbox-wire <dir> <projectKey> [--env VAR] [--key KEY] [--workspace WS] [--cleanup-legacy]\n" +
+// Print help and exit. `--help`/`-h`/bare `help` → SHORT command list on stdout, exit 0;
+// `help <topic>` / `<command> --help` → that topic's detailed section, exit 0; argument
+// errors → the one-line short form on stderr, exit WIRE_EXIT.usage (2) — see usageError.
+/**
+ * Two-level help (owner addition): `--help`/`-h`/bare `help` prints the SHORT command list
+ * (SHORT_HELP_TEXT); `help <command>` and `<command> --help` print the detailed section for
+ * that one command only. The detailed sections are SLICED out of the one full text
+ * (fullUsageText) at render time — a single source of truth, moved not rewritten, and no
+ * section is duplicated across topics. Expected user refusals never print any of this:
+ * they use usageError()'s one line.
+ */
+function fullUsageText(): string {
+  return "usage: npx petbox-wire <dir> <projectKey> [--env VAR] [--key KEY] [--workspace WS] [--cleanup-legacy]\n" +
     "                       [--telemetry] [--telemetry-log <name>] [--harness <list>] [--profile <name>] [--force]\n" +
     "                       [--skills-scope user|project|both]\n" +
     "       npx petbox-wire update\n" +
@@ -781,7 +783,115 @@ function usage(exitCode: number = WIRE_EXIT.usage, shortMessage?: string): never
     "             the passive reseed on `apply`/`wire`, which only ever refreshes a cell already\n" +
     "             labelled `kit`). A cell the kit has never seeded (e.g. opencode) is reported, never\n" +
     "             invented. No live gate (the value is the kit's own known-good default, not\n" +
-    "             user-supplied). Same post-write refresh as `model set`. Offline. Prints `next: petbox-wire apply --harness <list>`.";
+    "             user-supplied). Same post-write refresh as `model set`. Offline. Prints `next: petbox-wire apply --harness <list>`.";;
+}
+
+const SHORT_HELP_TEXT =
+  "usage: petbox-wire <command> [options]\n" +
+  "\n" +
+  "commands:\n" +
+  "  wire     connect a project (requires --harness)\n" +
+  "  apply    deliver roles/skills for the selected harnesses\n" +
+  "  doctor   gate the agent definition against every harness\n" +
+  "  status   print fact: materialized roles/models per harness\n" +
+  "  layers   show the definition-layer cascade\n" +
+  "  roles    show/export local role->model bindings\n" +
+  "  model    set/unset/reset a role->model binding (--agent required)\n" +
+  "  profile  atom profiles: use/list/show/save/export/derive/apply\n" +
+  "  catalog  pull an atom catalog into the local cache\n" +
+  "  update   refresh the stable kit copy only\n" +
+  "\n" +
+  "global flags:\n" +
+  "  --force, -f   confirm the author pi config (pi delivery gate)\n" +
+  "\n" +
+  "details: petbox-wire help <command>";
+
+const HELP_TOPICS = ["wire", "apply", "doctor", "status", "layers", "roles", "model", "profile", "catalog", "update"] as const;
+type HelpTopic = (typeof HELP_TOPICS)[number];
+
+const HELP_USAGE_LINES: Readonly<Record<HelpTopic, string>> = {
+  wire: "usage: petbox-wire <dir> <projectKey> --harness <list> [--profile <name>] [--force] [--key KEY] [--env VAR] [--workspace WS] [--cleanup-legacy] [--telemetry] [--telemetry-log <name>] [--skills-scope user|project|both]",
+  apply: "usage: petbox-wire apply --harness <list> [--profile <name>] [--force] [--offline] [--all [--dry-run]] [--roles=project|user] [--adopt <abs path>]... [--only <comp[,comp]>] [--except <comp[,comp]>] [--skills-scope user|project|both]",
+  doctor: "usage: petbox-wire doctor [--offline] [--profile <atom-profile-name>] [--skills-scope user|project|both]",
+  status: "usage: petbox-wire status [--offline] [--all]",
+  layers: "usage: petbox-wire layers [dir...]",
+  roles: "usage: petbox-wire roles [--check-models|--list-models|export]",
+  model: "usage: petbox-wire model set <role|--all-roles> <model> (--agent <id>|--all-agents) [--profile <name>|--all-profiles] [--allow-unknown-model] [--force]  |  model unset/reset <role|--all-roles> (--agent <id>|--all-agents) [--profile <name>|--all-profiles] [--force]",
+  profile: "usage: petbox-wire profile use <name> [--force]  |  profile list|show <name>|save <name>|export <name>|apply <name>  |  profile derive <source> <new-name> --harness <harness> [--extend-chains]",
+  catalog: "usage: petbox-wire catalog pull <git-url-or-path> [--overlay]",
+  update: "usage: petbox-wire update",
+};
+
+/** [startMarker, endMarker) slices of the full text, per topic — markers are the rendered
+ * section headings, in document order. */
+const HELP_SLICES: Readonly<Record<HelpTopic, readonly (readonly [string, string?])[]>> = {
+  wire: [["Wire a project to PetBox:", "update       Refresh"]],
+  update: [["update       Refresh", "apply        Compile"]],
+  apply: [
+    ["apply        Compile", "status       Print FACT"],
+    ["apply --profile <name>", "doctor --profile <name>"],
+  ],
+  status: [["status       Print FACT", "doctor       Resolve"]],
+  doctor: [
+    ["doctor       Resolve", "layers       Diagnose"],
+    ["doctor --profile <name>", "catalog pull <source>"],
+  ],
+  layers: [["layers       Diagnose", "roles        Print the local"]],
+  roles: [["roles        Print the local", "profile use  Set"]],
+  profile: [["profile use  Set", "apply --profile <name>"]],
+  catalog: [["catalog pull <source>", "model set    Bind"]],
+  model: [["model set    Bind"]],
+};
+
+/**
+ * Paragraph breaks for detailed help (owner addition): the full usage text runs its
+ * paragraphs together on wrapped lines; a detailed section is reflowed so a new paragraph
+ * starts after a blank line. Boundary heuristic, meaning untouched: a line begins a new
+ * paragraph when the previous line ends a sentence (`.`) and this line starts a new
+ * sentence/flag/topic (`Exit codes:`, `--all …`, `model: …`). Occasional mid-paragraph
+ * sentence wraps become their own paragraph — text is preserved verbatim either way.
+ */
+function withParagraphBreaks(text: string): string {
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    const prev = out[out.length - 1];
+    const trimmed = line.trimStart();
+    const first = trimmed[0] ?? "";
+    if (
+      prev !== undefined &&
+      prev.trim().length > 0 &&
+      /\.$/.test(prev.trimEnd()) &&
+      ((first >= "A" && first <= "Z") || (first >= "0" && first <= "9") || first === "`" || trimmed.startsWith("--") || trimmed.startsWith("model:"))
+    ) {
+      out.push("");
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
+function helpTopicText(topic: HelpTopic): string {
+  const full = fullUsageText();
+  const parts = HELP_SLICES[topic].map(([startMarker, endMarker]) => {
+    const start = full.indexOf(startMarker);
+    if (start < 0) throw new Error(`help: internal error — usage section '${startMarker}' not found`);
+    const end = endMarker !== undefined ? full.indexOf(endMarker) : full.length;
+    if (end < start) throw new Error(`help: internal error — usage section '${endMarker ?? ""}' precedes '${startMarker}'`);
+    return withParagraphBreaks(full.slice(start, end).trimEnd());
+  });
+  return `${HELP_USAGE_LINES[topic]}\n\n${parts.join("\n\n")}`;
+}
+
+
+function usage(exitCode: number = WIRE_EXIT.usage, shortMessage?: string, topic?: HelpTopic): never {
+  const text =
+    shortMessage !== undefined
+      ? `error: ${shortMessage} — full help: petbox-wire --help`
+      : topic !== undefined
+        ? helpTopicText(topic)
+        : exitCode === 0
+          ? SHORT_HELP_TEXT
+          : fullUsageText();
   (exitCode === 0 ? console.log : console.error)(text);
   process.exit(exitCode);
 }
@@ -5746,9 +5856,22 @@ function logProviderInconsistencies(label: string, data: RolesFile): void {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  // `help` as a bare word is the same explicit request as --help: full usage on stdout,
-  // exit 0. (Expected refusals no longer print it — they point here instead.)
-  if (argv[0] === "help" || argv[0] === "--help" || argv[0] === "-h") usage(0);
+  // Two-level help entry points, intercepted before any subcommand parser: bare launch
+  // (no args) and bare `help`/`--help`/`-h` print the short command list; `help <topic>`
+  // and any `<command> --help`/`-h` print that topic's detailed section. Expected refusals
+  // never print help at all — they point here via usageError().
+  if (argv.length === 0) usage(0);
+  if (argv[0] === "--help" || argv[0] === "-h") usage(0);
+  if (argv[0] === "help") {
+    const topic = argv[1];
+    if (topic === undefined) usage(0);
+    if ((HELP_TOPICS as readonly string[]).includes(topic)) usage(0, undefined, topic as HelpTopic);
+    usageError(`help: unknown topic '${topic}' (topics: ${HELP_TOPICS.join(", ")})`);
+  }
+  if (argv.some((a) => a === "--help" || a === "-h")) {
+    const first = argv[0] ?? "";
+    usage(0, undefined, (HELP_TOPICS as readonly string[]).includes(first) ? (first as HelpTopic) : "wire");
+  }
   // Subcommands that need no project/key. Must run before parseArgs, which requires
   // <dir> <projectKey> positionals for the full wire path.
   if (isUpdateCommand(argv)) {

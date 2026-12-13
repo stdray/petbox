@@ -383,15 +383,36 @@ test("apply --harness pi --roles=project --offline: only pi role files land", as
 
 // ---- UX: full usage only on explicit request -------------------------------------------------
 
-test("--help and bare `help`: exit 0 with the full usage on stdout (the only path that prints it)", async () => {
-  for (const argv of [["--help"], ["-h"], ["help"]]) {
-    const res = spawnSync(process.execPath, [WIRE_TS, ...argv], { encoding: "utf8", env: sandboxEnv(freshDir("petbox-help-home-")) });
-    const out = (res.stdout ?? "") + (res.stderr ?? "");
-    assert.equal(res.status, 0, `${argv.join(" ")} must exit 0. Output:\n${out}`);
-    assert.match(res.stdout, /usage: npx petbox-wire/, "full usage on stdout");
-    assert.match(res.stdout, /model reset/, "the full command list is present on --help");
-    assert.equal(res.stderr.trim(), "", "--help prints nothing to stderr");
+test("two-level help: --help/-h/bare `help`/no args print the SHORT command list; help <topic> and <command> --help print only that topic, paragraphs separated", async () => {
+  const env = sandboxEnv(freshDir("petbox-help-home-"));
+  for (const argv of [["--help"], ["-h"], ["help"], []]) {
+    const res = spawnSync(process.execPath, [WIRE_TS, ...argv], { encoding: "utf8", env });
+    const label = argv.length === 0 ? "(no args)" : argv.join(" ");
+    assert.equal(res.status, 0, `${label} must exit 0. Output:\n${res.stdout}${res.stderr}`);
+    assert.match(res.stdout, /commands:/, `${label}: short help lists commands`);
+    assert.match(res.stdout, /wire\s+connect a project \(requires --harness\)/, `${label}: one line per command`);
+    assert.match(res.stdout, /details: petbox-wire help <command>/, `${label}: points at per-topic help`);
+    assert.doesNotMatch(res.stdout, /inside a git working tree/, `${label}: NO long paragraphs in the short help`);
+    assert.doesNotMatch(res.stdout, /model reset  Give one role/, `${label}: no detailed sections in the short help`);
+    assert.equal(res.stderr.trim(), "", `${label} prints nothing to stderr`);
   }
+  // Detailed topic: only apply's text, with blank lines between paragraphs.
+  for (const argv of [["help", "apply"], ["apply", "--help"], ["apply", "-h"]]) {
+    const res = spawnSync(process.execPath, [WIRE_TS, ...argv], { encoding: "utf8", env });
+    assert.equal(res.status, 0, `${argv.join(" ")} must exit 0. Output:\n${res.stdout}${res.stderr}`);
+    assert.match(res.stdout, /usage: petbox-wire apply --harness <list>/, `${argv.join(" ")}: apply usage line`);
+    assert.match(res.stdout, /inside a git working tree/, `${argv.join(" ")}: the apply long text is present`);
+    assert.match(res.stdout, /pi warnings included\.\n\n\s+Exit codes:/, `${argv.join(" ")}: paragraphs are separated by a blank line (--harness paragraph -> Exit codes paragraph)`);
+    assert.doesNotMatch(res.stdout, /model reset  Give one role/, `${argv.join(" ")}: other topics' detail must not leak in`);
+    assert.equal(res.stderr.trim(), "", `${argv.join(" ")} prints nothing to stderr`);
+  }
+  // Unknown topic: short error, exit 2, error last.
+  const bad = spawnSync(process.execPath, [WIRE_TS, "help", "bogus"], { encoding: "utf8", env });
+  assert.equal(bad.status, WIRE_EXIT.usage, `help bogus must exit 2. Output:\n${bad.stdout}${bad.stderr}`);
+  const badLines = (bad.stderr ?? "").split("\n").filter((l) => l.trim().length > 0);
+  assert.ok(badLines.length < 15, `unknown-topic refusal stays short: ${badLines.length} lines`);
+  assert.match(badLines[badLines.length - 1] ?? "", /unknown topic 'bogus'/, "error is the last stderr line");
+  assert.match(bad.stdout, /^$/, "nothing on stdout");
 });
 
 // ---- B2: apply --harness is REQUIRED + the pi gate (card wire-harness-required-pi-force) -----
