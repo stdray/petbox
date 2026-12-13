@@ -106,9 +106,11 @@ your machine actually has.
   including the `petbox: managed` / `petbox: manual` provenance marker on every file listed above.
 - **Optional**, per flag: the Claude Code OTLP export env (`--telemetry`).
 
-All MCP configs reference the key as `${VAR}` / `{env:VAR}` — the key itself is never written into a
-project file. (pi registers at `.pi/mcp.json`; with `--harness`, MCP files are written only for the
-listed harnesses — a bare minimal wire writes all three.)
+All three MCP configs reference the key by placeholder — the key itself is never written into a
+project file: claude-code (`.mcp.json`) and pi (`.pi/mcp.json`) use `type: http` with `${VAR}`
+(pi accepts only `stdio|http|streamable-http` and expands only `${VAR}`); opencode
+(`.opencode/opencode.json`) uses `type: remote` with `{env:VAR}`. With `--harness`, MCP files are
+written only for the listed harnesses — a bare minimal wire writes all three.
 
 **Where skills land** follows `--skills-scope` (default `user` for generic skills): generic skills
 write to the HOME surfaces above, project-scoped `{{PROJECT}}`-bearing skills always to the project

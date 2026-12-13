@@ -152,6 +152,22 @@ test("bare wire (no --harness/--profile): registration + MCP + hooks only — no
     assert.ok(existsSync(join(w.projectDir, ".mcp.json")), "claude-code MCP registered");
     assert.ok(existsSync(join(w.projectDir, ".opencode", "opencode.json")), "opencode MCP registered");
     assert.ok(existsSync(join(w.projectDir, ".pi", "mcp.json")), "pi MCP registered");
+    // P1 CONTENT: the generated pi entry must be the format pi ACCEPTS — type http and a
+    // literal ${VAR} placeholder (pi rejects type:"remote" and expands no {env:VAR}).
+    const piMcp = JSON.parse(readFileSync(join(w.projectDir, ".pi", "mcp.json"), "utf8"));
+    assert.equal(piMcp.mcpServers.petbox.type, "http", `pi entry type must be http: ${JSON.stringify(piMcp)}`);
+    assert.equal(piMcp.mcpServers.petbox.url, "https://petbox.3po.su/mcp");
+    assert.equal(
+      piMcp.mcpServers.petbox.headers["X-Api-Key"],
+      "${PETBOX_WIRE_MINIMAL_PROJ_API_KEY}",
+      "pi header is the literal ${VAR} placeholder for this project's env var",
+    );
+    // P2: pi is an MCP target of the minimal wire — its caveats print HERE too, not only in
+    // doctor/apply (pi is never a silent peer).
+    assert.match(w.run.out, /pi target warning/, "minimal wire prints the pi warnings when pi is an MCP target");
+    for (const warning of PI_TARGET_WARNINGS) {
+      assert.ok(w.run.out.includes(warning), `minimal output must carry pi warning: ${warning}`);
+    }
     assert.ok(existsSync(join(w.homeDir, ".claude", "settings.json")), "global protocol hooks installed");
     // NO delivery.
     assert.equal(existsSync(join(w.projectDir, ".claude", "agents")), false, "no project roles");
@@ -167,6 +183,67 @@ test("bare wire (no --harness/--profile): registration + MCP + hooks only — no
     assert.match(w.run.out, /petbox-profile-adoption/, "the note names the adoption skill");
   } finally {
     w.cleanup();
+  }
+});
+
+test("re-wire over pi MCP entries: a correct author entry survives the merge; a wrong-shape entry is corrected to http/${VAR}", async () => {
+  const envVar = "PETBOX_WIRE_MINIMAL_PROJ_API_KEY";
+  // Phase 1: the author's CORRECT entry (live shape, incl. description) must come through a
+  // re-wire byte-equivalent in every field that matters — merge never rewrites type to remote.
+  const good = await scenario([], ({ projectDir }) => {
+    const dir = join(projectDir, ".pi");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          petbox: {
+            type: "http",
+            url: "https://petbox.3po.su/mcp",
+            headers: { "X-Api-Key": `\${${envVar}}` },
+            description: "author entry — must survive",
+          },
+        },
+      }),
+      "utf8",
+    );
+  });
+  try {
+    assert.equal(good.run.status, WIRE_EXIT.ok, `re-wire must exit 0. Full output:\n${good.run.out}`);
+    const after = JSON.parse(readFileSync(join(good.projectDir, ".pi", "mcp.json"), "utf8"));
+    assert.equal(after.mcpServers.petbox.type, "http", "correct author entry keeps type http");
+    assert.equal(after.mcpServers.petbox.headers["X-Api-Key"], `\${${envVar}}`);
+    assert.equal(after.mcpServers.petbox.description, "author entry — must survive", "author description preserved");
+  } finally {
+    good.cleanup();
+  }
+  // Phase 2: the WRONG shape wire used to write itself (remote + {env:VAR}, the P1 bug) is
+  // corrected to http/${VAR} on the next wire instead of being left standing.
+  const bad = await scenario([], ({ projectDir }) => {
+    const dir = join(projectDir, ".pi");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          petbox: {
+            type: "remote",
+            url: "https://petbox.3po.su/mcp",
+            enabled: true,
+            headers: { "X-Api-Key": `{env:${envVar}}` },
+          },
+        },
+      }),
+      "utf8",
+    );
+  });
+  try {
+    assert.equal(bad.run.status, WIRE_EXIT.ok, `re-wire must exit 0. Full output:\n${bad.run.out}`);
+    const after = JSON.parse(readFileSync(join(bad.projectDir, ".pi", "mcp.json"), "utf8"));
+    assert.equal(after.mcpServers.petbox.type, "http", "wrong-shape entry corrected to http");
+    assert.equal(after.mcpServers.petbox.headers["X-Api-Key"], `\${${envVar}}`);
+  } finally {
+    bad.cleanup();
   }
 });
 

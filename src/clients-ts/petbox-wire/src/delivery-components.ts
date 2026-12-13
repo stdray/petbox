@@ -375,13 +375,9 @@ export function mcpPrice(envVar: string): ComponentPrice {
       enabled: true,
       headers: { "X-Api-Key": `{env:${envVar}}` },
     }).length +
-    // pi: .pi/mcp.json entry — same {env:VAR} placeholder spelling as opencode.
-    JSON.stringify({
-      type: "remote",
-      url: "https://petbox.3po.su/mcp",
-      enabled: true,
-      headers: { "X-Api-Key": `{env:${envVar}}` },
-    }).length;
+    // pi: .pi/mcp.json entry — type http + `${VAR}` ONLY (pi rejects remote/{env:VAR};
+    // reviewer P1). Same generated shape as the claude-code entry above.
+    JSON.stringify({ type: "http", url: "https://petbox.3po.su/mcp", headers: { "X-Api-Key": `\${${envVar}}` } }).length;
   return {
     id: "mcp",
     tokens: estimateTokens(chars),

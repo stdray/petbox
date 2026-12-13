@@ -4754,17 +4754,25 @@ function writeProjectMcpFiles(dir: string, envVar: string, harnesses: readonly H
     log(`[7/10] merged petbox MCP server into ${opencodeJsonPath}`);
   }
 
-  // .pi/mcp.json (pi) — same remote entry, the `{env:VAR}` placeholder spelling.
+  // .pi/mcp.json (pi) — pi accepts ONLY stdio|http|streamable-http and expands ONLY
+  // `${VAR}` (the opencode `{env:VAR}`/remote spelling is REJECTED there — reviewer P1,
+  // wire-minimal-default-pi-target). Shape mirrors the author's live entry; an existing
+  // author `description` is preserved across the merge instead of being dropped.
   if (harnesses.includes("pi")) {
     const piMcpPath = join(dir, ".pi", "mcp.json");
+    const existingPi = readJsonForMerge(piMcpPath)?.["mcpServers"]?.["petbox"];
+    const existingDescription =
+      existingPi && typeof existingPi === "object" && typeof existingPi["description"] === "string"
+        ? existingPi["description"]
+        : undefined;
     mergeMcpServer(
       piMcpPath,
       "petbox",
       {
-        type: "remote",
+        type: "http",
         url: `${DEFAULT_BASE_URL}/mcp`,
-        enabled: true,
-        headers: { "X-Api-Key": `{env:${envVar}}` },
+        headers: { "X-Api-Key": `\${${envVar}}` },
+        ...(existingDescription !== undefined ? { description: existingDescription } : {}),
       },
       { serversKey: "mcpServers" },
     );
@@ -5713,6 +5721,9 @@ async function main(): Promise<void> {
     });
   } else {
     writeProjectMcpFiles(dir, envVar);
+    // pi is among the minimal wire's MCP targets (.pi/mcp.json just written): the
+    // never-a-silent-peer invariant applies here too, not only in doctor/apply (P2).
+    logPiTargetWarnings("[7/10]");
     log(
       `[7/10] minimal wire — MCP registration done; skills NOT delivered. Enable full delivery: ` +
         `re-run with --harness ${HARNESS_IDS.join(",")} (or a subset) and/or --profile <name>, ` +
