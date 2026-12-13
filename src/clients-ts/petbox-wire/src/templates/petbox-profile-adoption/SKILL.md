@@ -169,9 +169,14 @@ or missing). Call out the three phase boundaries explicitly when they are releva
 - `protocol: "pointer-only"` is RESERVED: recorded in the manifest as intent, delivered as
   not-delivered (same as `off`) today. `full` delivers the real injection path; there is no
   cheap pointer-only path yet, and nobody should promise one.
-- Catalog atom PAYLOADS are recorded and resolved, but phase-4 delivery still renders from the
-  kit's definition/templates. A profile naming an atom that exists only in a catalog is
-  refused as missing-required ("not renderable") — surface that, don't paper over it.
+- Catalog atom PAYLOADS differ by kind. Catalog SKILLS (phase 5) are materialized: a profile
+  naming a skill that exists only in a catalog (overlay/public/local) is delivered from that
+  catalog payload by `apply --profile`, and the resolution report says so per skill. Catalog
+  ROLES are still data-only: a role that exists only in a catalog resolves as data but phase-4
+  delivery renders only definition roles, so it is downgraded to missing-required
+  ("not renderable") and the apply is refused — surface that, don't paper over it. (A catalog
+  atom for a KIT skill id does not replace the kit template; delivery renders the template
+  and the report grades the catalog copy as substituted-not-rendered.)
 - `chain:` atoms and `chain:` binding preferences resolve through the same machinery apply
   uses: a chain binding renders its first resolved candidate, and on opencode the remaining
   candidates are the runtime fallback list (`~/.petbox/wire-chains/`). Candidates and aliases
