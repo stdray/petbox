@@ -181,8 +181,10 @@ section later — another re-bill, and none at all in headless runs.
 - **Session mirror** — appends the active branch's dialogue (user/assistant text only) to the
   PetBox Sessions module: one incremental push per turn, a final best-effort push on shutdown.
   A cwd that is not in `~/.petbox/projects.json` is a silent no-op.
-- **Memory-protocol banner** — injects the same protocol + canon + owner-only-skills banner the
-  Claude Code / codex / opencode hooks inject, as a pi system-prompt section named `petbox`.
+- **Memory-protocol banner** — injects the same protocol + canon banner the
+  Claude Code / opencode hooks inject, as a pi system-prompt section named `petbox`
+  (codex was withdrawn from the canon 2026-12-13, and the owner-only-skills block was
+  removed with the skill-invocation axis).
   Built once per session (see "Banner stability" below).
 - **Recall nudge** — on a resumed session, one message telling the model to recall recent
   session/decision memories, so the frozen banner does not have to carry it.

@@ -28,9 +28,10 @@ Kit modules (all under `src/clients-ts/petbox-wire/src/`):
   (key from `process.env[VAR]`, else `~/.petbox/keys.json`).
 - `protocol.ts` — the **single source** for the injected memory-protocol text. `buildProtocol(project, tool, opts)`
   renders one canonical text parametrized only by the MCP tool namer (`mcp__petbox__<verb>` for
-  Claude Code, `petbox_<verb>` for opencode, `petbox___<verb>` for droid) plus the opt-in
-  resume/compact suffix. All three SessionStart injectors render from it so the texts can't drift
-  as hand-synced copies.
+  Claude Code, `petbox_<verb>` for opencode) plus the opt-in
+  resume/compact suffix. Both SessionStart injectors render from it so the texts can't drift
+  as hand-synced copies. (The droid namer `petbox___<verb>` was withdrawn 2026-12-13 with the
+  droid harness.)
 - `canon.ts` — memory-canon fetch + LKG cache (`~/.petbox/cache/<project>.canon.md`); see §6.
 - `push-session.ts` — Claude Code **Stop** hook (mirrors the transcript into the Session module).
 - `pull-memory.ts` — Claude Code **SessionStart** hook (injects the memory protocol + canon).
@@ -50,9 +51,9 @@ Kit modules (all under `src/clients-ts/petbox-wire/src/`):
   was measured live to never fire on turn completion) — V2's actual signal is
   `session.execution.succeeded`/`failed`/`interrupted`, all pushed the same way so a failed turn's
   partial transcript is not dropped.
-- `droid-pull-memory.ts` — Factory Droid **SessionStart** hook (injects the memory protocol + canon).
-- `droid-push-session.ts` — Factory Droid **Stop** hook (mirrors the transcript into the Session module).
-- `droid-transcript.ts` — droid JSONL adapter (thin wrapper over `transcript.ts`'s shared extract/exclude rules).
+- **Withdrawn 2026-12-13:** `droid-pull-memory.ts`, `droid-push-session.ts` and
+  `droid-transcript.ts` (the Factory Droid hook/adapter) were removed with the droid harness;
+  they remain only in git history (see §8).
 - `transcript.ts` — Claude Code transcript parsing + the shared `extractText`/`isExcluded` rules.
 - `append.ts` — the shared session-push HTTP call the Stop hooks / plugin use.
 - `import-sessions.ts` — one-shot backfill of the local agent history (§7).
@@ -118,6 +119,10 @@ Kit modules (all under `src/clients-ts/petbox-wire/src/`):
 - `templates/petbox-second-reading/SKILL.md` — the deliberate `petbox-second-reading` skill (no
   placeholders): a blind second reading of an ask, compared against the caller's own sealed
   reading before either becomes work, plus a short acceptance tail scored against the ask itself.
+- `templates/petbox-profile-adoption/SKILL.md` — the deliberate `petbox-profile-adoption` skill
+  (no placeholders, `petbox-digest: manual`): walk the owner through choosing an atom profile
+  (which roles, skills, protocol mode and delivery components to adopt) with a preview, then
+  validate — it only selects, apply stays the owner's explicit confirm.
 
 **Registration and what actually pins it.** `skill-files.ts`'s `PROJECT_SKILLS` is the one place a
 new skill is registered. Three separate ratchets keep the pieces from drifting, and they cover
@@ -202,59 +207,53 @@ version, then imports `wire.ts`) plus the `src/` kit.
 7. (Re)generate per-project files in `<dir>`:
    - `.mcp.json` — Claude Code MCP, `X-Api-Key: ${VAR}` (petbox-only file, regenerated whole).
    - `.opencode/opencode.json` — opencode remote MCP, `X-Api-Key: {env:VAR}` (regenerated whole).
-   - `.factory/mcp.json` — Factory Droid MCP, `X-Api-Key: ${VAR}` — **merged** (never clobbers
-     other team servers or top-level keys; only the `petbox` entry is regenerated). Droid expands
-     `${VAR}` in header values, so the key stays in the env var, never the file.
+   - **Withdrawn 2026-12-13:** `.factory/mcp.json` (Factory Droid MCP) is no longer written;
+     droid/codex/qwen are not wire targets (see §8 for the pre-withdrawal state).
    - `.claude/skills/petbox/SKILL.md` — from the template with `{{PROJECT}}`/`{{WORKSPACE}}`.
      Serves Claude Code natively **and** opencode, which discovers it via its Claude-compatible
      skills path (`.claude/skills/…`); wire.ts deliberately writes no second `.opencode/skills/`
      copy (a same-name duplicate whose resolution opencode does not document).
-   - `.factory/skills/petbox/SKILL.md` — the same rendered skill for Factory Droid (its native
-     skills root is `.factory/skills/`; its Claude-compat root is `.agent/skills/`, not
-     `.claude/skills/`, so it needs a dedicated copy).
-     qwen gets no copy at all and is not a `SKILL_SURFACES` entry: it is wired by POINTER instead,
-     through the `skills.directories` entry in `.qwen/settings.json` (§2d's qwen section) — one
-     absolute path at the `.claude/skills` above, rather than a third set of files to keep in sync.
-   - `.claude/skills/petbox-agent-factory/SKILL.md` + `.factory/skills/petbox-agent-factory/SKILL.md`
+   - **Withdrawn 2026-12-13:** the `.factory/skills/…` copies and qwen's pointer wiring are
+     gone; `.claude/skills/` (`SKILL_SURFACES`) is the only surface, serving both supported
+     harnesses.
+   - `.claude/skills/petbox-agent-factory/SKILL.md`
      — the on-demand **agent-factory** skill (`templates/petbox-agent-factory/SKILL.md`, no
-     placeholders): the `roles` / `profile` / `doctor` / `apply` procedure. Written to both
-     surfaces, same as the petbox skill; it is a skill an agent loads when it needs it, not every
-     session.
-   - `.claude/skills/petbox-methodology/SKILL.md` + `.factory/skills/petbox-methodology/SKILL.md`
+     placeholders): the `roles` / `profile` / `doctor` / `apply` procedure. It is a skill an agent
+     loads when it needs it, not every session.
+   - `.claude/skills/petbox-methodology/SKILL.md`
      — the **methodology** skill (`templates/petbox-methodology/SKILL.md`, `{{PROJECT}}` only): a
      thin, project-agnostic pointer that fetches the wired project's live task-methodology rules
-     (`tasks_methodology_guide`) at runtime instead of assuming this repo's own gates. Written to
-     both surfaces, same as the others.
-   - `.claude/skills/petbox-write-economy/SKILL.md` + `.factory/skills/petbox-write-economy/SKILL.md`
+     (`tasks_methodology_guide`) at runtime instead of assuming this repo's own gates.
+   - `.claude/skills/petbox-write-economy/SKILL.md`
      — the **write-economy** skill (`templates/petbox-write-economy/SKILL.md`, `{{PROJECT}}`
      only):
      `bodyRef` (upload a body once, write by reference), `fragment` (point-patch a body), the raw
-     UTF-8 vs. `\uXXXX` cost, the `bodyLen` read contract, and when none of it pays off. Written to
-     both surfaces, same as the others.
-   - `.claude/skills/petbox-node-authoring/SKILL.md` + `.factory/skills/petbox-node-authoring/SKILL.md`
+     UTF-8 vs. `\uXXXX` cost, the `bodyLen` read contract, and when none of it pays off.
+   - `.claude/skills/petbox-node-authoring/SKILL.md`
      — the **node-authoring** skill (`templates/petbox-node-authoring/SKILL.md`, `{{PROJECT}}`
      only): what GFM formatting already gives an author for free, the GFM-alert callout convention,
      the sanitized inline-SVG diagram convention and its caption-states-the-claim discipline, and
-     when a diagram is not worth drawing. Written to both surfaces, same as the others.
-   - `.claude/skills/petbox-analysis-workspace/SKILL.md` +
-     `.factory/skills/petbox-analysis-workspace/SKILL.md` — the **analysis-workspace** skill
+     when a diagram is not worth drawing.
+   - `.claude/skills/petbox-analysis-workspace/SKILL.md` — the **analysis-workspace** skill
      (`templates/petbox-analysis-workspace/SKILL.md`, no placeholders): staging a large,
      multi-part investigation as files in an external folder. `petbox-digest: manual`, with
      owner-triggered wording in the description — never an automatic routine.
      Sweeps a pre-rename copy at `analysis-workspace/` (`legacyDirs`, see §2f).
-   - `.claude/skills/petbox-factory-run/SKILL.md` + `.factory/skills/petbox-factory-run/SKILL.md`
+   - `.claude/skills/petbox-factory-run/SKILL.md`
      — the **factory-run** skill (`templates/petbox-factory-run/SKILL.md`, no placeholders): a
      batch of prepared task statements driven to completion in one unattended pass. Same
      `petbox-digest: manual` gate + owner-triggered description; sweeps a pre-rename copy at
      `factory-run/`.
-   - `.claude/skills/petbox-second-reading/SKILL.md` +
-     `.factory/skills/petbox-second-reading/SKILL.md` — the **second-reading** skill
+   - `.claude/skills/petbox-second-reading/SKILL.md` — the **second-reading** skill
      (`templates/petbox-second-reading/SKILL.md`, no placeholders): a blind second reading of an
      ask, compared against the caller's own sealed reading, before any plan or diff exists — for
      work that is expensive or hard to reverse. `petbox-digest: manual` — out of the digest,
      still callable by an agent that decides it applies (§2f). Sweeps a pre-rename copy at
      `petbox-card-check/` (`legacyDirs`, see §2f) — the skill it replaces scored a result against
      the executor's own plan instead of the ask itself.
+   - `.claude/skills/petbox-profile-adoption/SKILL.md` — the **profile-adoption** skill
+     (no placeholders): choosing an atom profile with a cost/landing preview before any apply.
+     `petbox-digest: manual` — reached when the owner names profiles/atoms/subsetting.
    - *7b (opt-in, `--telemetry`)*: ensure the named log exists
      (`POST /api/logs/<project>/logs`; 201 or 409 = ready, anything else aborts), then merge the OTLP
      export env into `.claude/settings.json` (non-secret) and the API-key-bearing
@@ -265,11 +264,9 @@ version, then imports `wire.ts`) plus the `src/` kit.
      (env/permissions/statusLine/model/…) is preserved; duplicate commands are not re-added.
      **Stale-hook prune:** any existing kit hook whose command does not point at the current
      stable path (e.g. an old checkout path like `…/agents/wiring/push-session.ts`) is removed.
-   - `~/.factory/settings.json` — **merge** a `Stop` → `node "~/.petbox/wire/droid-push-session.ts"`
-     and `SessionStart` → `node "~/.petbox/wire/droid-pull-memory.ts"` hook under the `hooks` key
-     (same merge + stale-prune semantics). Factory Droid uses the Claude-Code-compatible hook
-     shape and snake_case payloads; the reference documents no `enableHooks` gate, so none is
-     written.
+   - **Withdrawn 2026-12-13:** the merge of droid hooks into `~/.factory/settings.json`
+     (`droid-push-session.ts` / `droid-pull-memory.ts`) is gone with the droid harness; nothing
+     is written there any more.
    - `~/.config/opencode/plugins/petbox.ts` — a thin shim that re-exports the kit plugin from the
      stable copy's `file:///` URL (single source of truth; overwritten each run).
 9. `--cleanup-legacy` (see §3).
@@ -295,10 +292,10 @@ none at all. They are dispatched **before** arg parsing, so they never require a
 | `petbox-wire status [--offline]` | Print FACT, not a verdict, per role × harness: materialized artifact path, bound model, and where that model came from (roster / seed / none). Plus a four-pillar summary: definition layers (which are present, and which supplied each field), roster completeness, memory canon size, and skill-file drift. Reads the same resolvers `apply`/`doctor` use; never gates, never writes. `--offline` skips the canon/skill-template network calls (the definition resolve has none). A broken layer is REPORTED here — named, by absolute path — rather than thrown: `status` always exits **0** unless it itself crashes. |
 | `petbox-wire doctor [--offline]` | Gate (exit code is significant): resolves the agent definition from the file cascade (base < user < project), then runs `checkTruthfulness(resolvedDefinition, harness, resolveAgentRoles(roles, harness))` for every id in `HARNESS_IDS` and prints OK or each violation. It gates the **resolved** definition — the one `apply` would compile — not the bare base layer, and it prints the layers plus their per-field provenance so you can see which is which. A **broken layer is a hard failure here** (exit 1, the file named by absolute path), for the same reason it is in `apply`: doctor exists to gate what apply would build. Also reports skill-file drift (materialized vs. kit templates: in sync / behind / foreign-BLOCKED), the session-banner budget margin, and a tail of `~/.petbox/wire.log`. Network checks are skipped with an explicit reason when the server is unreachable. `--offline` skips them up front instead: the skill-file-drift and banner-budget checks — both of which need a live workspace probe — are not attempted. The definition resolve and the truthfulness gate are unaffected, because neither touches a network. The local binding is not *required* — but where one exists it is fed into the gate, so a binding this harness cannot resolve is caught here. (The built-in-vs-server definition drift check that used to live here is gone: there is no second document to drift from.) |
 | `petbox-wire roles` | Print `activeProfile`, the file's format version, and the resolved role→model tree from `~/.petbox/roles.json` — each row as `<role>: <model>  [<provider>, set by <kit\|owner>]`. Offline. An empty store exits **0** with a message — it never invents a model. |
-| `petbox-wire roles --check-models` | Run the live model-identifier gate (§2h) over **every** binding in `roles.json` and print the three-way tally, listing each non-`valid` row. Strictly read-only: writes nothing, gates nothing, always exits **0** — reporting is its whole job; the gate that can still prevent a mistake lives on the write path. Costs one provider round trip (codex) and one `opencode models` spawn for the WHOLE sweep, not per binding, which is why it is opt-in rather than folded into plain `roles`. |
+| `petbox-wire roles --check-models` | Run the live model-identifier gate (§2h) over **every** binding in `roles.json` and print the three-way tally, listing each non-`valid` row. Strictly read-only: writes nothing, gates nothing, always exits **0** — reporting is its whole job; the gate that can still prevent a mistake lives on the write path. Costs one `opencode models` spawn for the WHOLE sweep, not per binding, which is why it is opt-in rather than folded into plain `roles`. (The codex round trip is gone: codex was withdrawn 2026-12-13.) |
 | `petbox-wire roles export` | Write a bootstrap copy of `roles.json` to **stdout** (no secrets); pipe it to a file on a new machine. Offline. |
 | `petbox-wire profile use <name>` | Set `activeProfile` in `~/.petbox/roles.json`, creating an empty profile shell if the name is new. Offline; compiles nothing — re-run `apply` afterwards. |
-| `petbox-wire model set <role> <model> [--agent <id>] [--profile <name>] [--allow-unknown-model]` | The only sanctioned way to write a role→model binding into `~/.petbox/roles.json`. Validated against `harness-models.ts`'s three-tier policy (known/unknown write, unknown warns; a recognizably foreign harness id is refused unless `--allow-unknown-model`). Stamps `origin: "owner"` and derives `provider` — from then on the kit never rewrites that cell (§2g). A **second, live** gate then asks the harness's own machine-local or network source whether the identifier is known at all, with three outcomes (§2h). **Not offline** for `--agent codex` (a provider round trip) or `--agent opencode` (an `opencode models` spawn); offline for the other three. Compiles nothing — prints `next: petbox-wire apply`. |
+| `petbox-wire model set <role> <model> [--agent <id>] [--profile <name>] [--allow-unknown-model]` | The only sanctioned way to write a role→model binding into `~/.petbox/roles.json`. Validated against `harness-models.ts`'s three-tier policy (known/unknown write, unknown warns; a recognizably foreign harness id is refused unless `--allow-unknown-model`). Stamps `origin: "owner"` and derives `provider` — from then on the kit never rewrites that cell (§2g). A **second, live** gate then asks the harness's own machine-local or network source whether the identifier is known at all, with three outcomes (§2h). **Not offline** for `--agent opencode` (an `opencode models` spawn); offline for claude-code. (`--agent codex`/`qwen`/`droid` are withdrawn ids since 2026-12-13.) Compiles nothing — prints `next: petbox-wire apply`. |
 | `petbox-wire model unset <role> [--agent <id>] [--profile <name>]` | Remove a role→model binding for the given agent/profile from `~/.petbox/roles.json`. Offline; compiles nothing — re-run `apply` afterwards. |
 
 ## 2b. Exit codes
@@ -409,7 +406,7 @@ verdict — a site that would need one has `exitWith`/`abortRun` available inste
 
 ## 2c. Telemetry (`--telemetry`, off by default)
 
-Claude Code only: opencode's and droid's OTLP exporters append `/v1/{signal}` to a base endpoint and
+Claude Code only: opencode's OTLP exporter appends `/v1/{signal}` to a base endpoint and
 cannot carry the project/log path PetBox's path-scoped ingest (`/v1/{metrics,logs}/{project}/{log}`)
 requires. `--telemetry-log <name>` picks the target named log (default `cc-telemetry`); it is created
 if missing (409 = already there = success), because the ingest 404s when the log is absent.
@@ -674,11 +671,11 @@ being asked?* Declaring `auto` puts a single trigger line — derived from the s
 **That index is built for opencode and nothing else.** The whole read path is
 `readAutoDigestSkillTriggers` → `buildAutoSkillsIndex` (`skill-files.ts`), and its sole caller is
 `opencode-plugin.ts`, which pushes the block into opencode's system prompt. Nothing in Claude
-Code's or Droid's path reads the key. Concretely: **`petbox-digest: manual` saves no context on
-Claude Code or Droid.** Both harnesses list every discovered skill's name and description in the
+Code's path reads the key. Concretely: **`petbox-digest: manual` saves no context on
+Claude Code.** It lists every discovered skill's name and description in the
 session regardless — that is the progressive-disclosure shape the index was written *not* to
 duplicate (`skill-files.ts`, the salience-index header comment: only the body is lazy; name and
-description are always listed). What `manual` buys on those two harnesses is exactly nothing; the
+description are always listed). What `manual` buys on Claude Code is exactly nothing; the
 lever there is the next mechanism.
 
 Selection is by **declaration, not by directory name**: a skill enters the digest iff the
@@ -714,6 +711,7 @@ The delivered set as it stands (digest axis only):
 | `petbox-analysis-workspace` | `manual` |
 | `petbox-factory-run` | `manual` |
 | `petbox-second-reading` | `manual` |
+| `petbox-profile-adoption` | `manual` |
 
 That table is prose and drifts like prose. The frontmatter is the source of truth; the parity
 tests in `skill-files.test.ts` are what hold it to `PROJECT_SKILLS`.
@@ -749,7 +747,7 @@ A binding is `{ model, origin, provider }`, and the file carries `formatVersion:
 
 | field | what it is |
 |---|---|
-| `model` | The harness's OWN dialect, byte for byte. There is no name valid in all five harnesses, so nothing is translated at render time — this file IS the correspondence table. |
+| `model` | The harness's OWN dialect, byte for byte. There is no name valid in both supported harnesses, so nothing is translated at render time — this file IS the correspondence table. |
 | `origin` | `kit` (this kit seeded it) or `owner` (a human chose it, via `model set` or a hand edit). |
 | `provider` | Which subscription/registry serves `model`, derived from the harness's grammar; `null` when the value genuinely cannot name one. |
 
@@ -778,10 +776,11 @@ an edit is never silently reverted on the next run.
 | harness | provider | how |
 |---|---|---|
 | opencode | `deepseek`, `opencode-go`, … | the segment before the FIRST `/`; further slashes belong to the id |
-| qwen | `deepseek`, `opencode-go` | the `modelProviders` key, recovered from the id's own `ds-`/`go-` decoration — the `authType:` prefix is an auth TYPE and can never name a provider |
-| codex | `deepseek` | the process-level `model_provider` this kit pins; the value is a bare slug that cannot express one |
-| droid | `custom`, `factory` | which REGISTRY resolves the id — `custom:` is the BYOK registry (`customModels`), a bare slug is Factory's built-in catalog. The vendor behind a `custom:` entry is not expressible here. |
 | claude-code | `anthropic` | tier aliases and `claude-*` ids are one namespace; the grammar has no provider segment at all |
+
+(**Withdrawn 2026-12-13:** the qwen/codex/droid provider rows are gone — `binding-provider.ts`
+now derives a claim only for claude-code and opencode and returns `null` for any other harness.
+The pre-withdrawal rows remain in git history.)
 
 The label is checked against the value it describes on every `wire`/`apply`
 (`findBindingProviderInconsistencies`) — internal consistency only, value vs. label. Checking the
@@ -789,11 +788,13 @@ identifier itself against LIVE machine config is the separate gate in §2h.
 
 ## 2h. The live model-identifier gate — three outcomes, never two
 
-`model-validity.ts`. Four of the five harnesses have an `open` model policy in `harness-models.ts`,
-so before this gate `model set --agent qwen worker ds-deepsek-v4-pro` (one letter short) was
-accepted in silence — and qwen does not fail on an unresolvable id either, it quietly falls back to
-the FIRST registered model of the protocol. A typo therefore moved a role to a different model with
-no error anywhere, which is the acceptance this closes.
+`model-validity.ts`. Of the two supported harnesses, opencode has an `open` model policy in
+`harness-models.ts`. (Historical, pre-withdrawal: before this gate `model set --agent qwen worker
+ds-deepsek-v4-pro` (one letter short) was accepted in silence — and qwen did not fail on an
+unresolvable id either, it quietly fell back to the FIRST registered model of the protocol. A typo
+therefore moved a role to a different model with no error anywhere, which is the acceptance this
+closes.) qwen/droid/codex sources were withdrawn 2026-12-13; the gate now dispatches only
+claude-code and opencode.
 
 **The verdicts, and the line between them:**
 
@@ -806,8 +807,9 @@ no error anywhere, which is the acceptance this closes.
 `unverified` is a first-class third outcome and must never be folded into either neighbour.
 Collapsing it into `invalid` is the defect recorded as
 `apply-reports-missing-key-as-unregistered-project-and-exits-0` (a missing credential reported as a
-fact about the subject), and for codex it is unavoidable at the transport level: a **missing** key
-and a **wrong** key both answer `401` in ~0.4s, so the status code cannot tell them apart.
+fact about the subject). (Historically, for the withdrawn codex source, this was unavoidable at
+the transport level: a **missing** key and a **wrong** key both answered `401` in ~0.4s, so the
+status code could not tell them apart.)
 Collapsing it into a warning nobody reads is the original defect this gate exists to close.
 
 **Sources, cost and who blocks** (each measured on the owner's machine, 2026-09-09):
@@ -815,33 +817,32 @@ Collapsing it into a warning nobody reads is the original defect this gate exist
 | harness | source | cost | on `invalid` |
 |---|---|---|---|
 | claude-code | the kit's own alias list (`harness-models.ts`) | ~0, offline | **REFUSES the write** |
-| qwen | `$QWEN_HOME/settings.json` → `modelProviders[].id` | ~0, local file | warns and writes |
-| droid | droid's compiled-in catalog (a snapshot of CLI 0.170.0) + `~/.factory/settings.json` → `customModels[].id` | ~0, local file | warns and writes |
-| codex | `GET <base_url>/models` of the **active** `model_provider` from `$CODEX_HOME/config.toml` | ~0.6-0.7s, network + provider key | warns and writes |
 | opencode | `opencode models` | ~1.1s, subprocess | warns and writes |
+
+(**Withdrawn 2026-12-13:** the qwen/droid/codex source rows are gone — qwen's
+`$QWEN_HOME/settings.json` read, droid's compiled-in catalog + `~/.factory/settings.json` read
+and codex's `GET …/models` round trip are no longer consulted; they remain in git history.)
 
 claude-code is the only blocking harness because it is the only one where the kit holds positive,
 free, offline knowledge. Its concrete-`claude-*`-id tier stays **non-blocking** — that is the
 deliberate 2026-07-13 decision (a closed catalog of concrete ids false-blocked genuinely new
-models), and in this module's vocabulary that tier is exactly `unverified`. For the other four the
+models), and in this module's vocabulary that tier is exactly `unverified`. For opencode the
 source describes THIS machine, and an absent or empty one is a legitimate "not configured yet": the
 owner's normal order is bind roles first, configure providers second.
 
 > [!IMPORTANT]
 > No source here proves the model **works** — only that some catalog knows the identifier. The
-> live counter-example is a codex role bound to `grok-4.6`: real and served by `opencode-go`, while
-> the active `model_provider` is `deepseek`, which has never heard of it (observation
-> `codex-reserve-bound-to-unreachable-grok`). Existence and reach are different questions, and
-> every message the gate emits says which one it answered.
+> historical counter-example is a (now withdrawn) codex role bound to `grok-4.6`: real and served
+> by `opencode-go`, while the active `model_provider` was `deepseek`, which had never heard of it
+> (observation `codex-reserve-bound-to-unreachable-grok`). Existence and reach are different
+> questions, and every message the gate emits says which one it answered.
 
-Cost is paid once per process, not once per binding: a `ModelSourceCache` memoizes codex's round
-trip and opencode's spawn, so `roles --check-models` over 75 bindings costs one of each (~2s
-measured). It is deliberately **not** persisted to disk — a stale cached catalog reported as a live
+Cost is paid once per process, not once per binding: a `ModelSourceCache` memoizes opencode's
+spawn, so `roles --check-models` over 75 bindings costs one spawn rather than one per binding. It is deliberately **not** persisted to disk — a stale cached catalog reported as a live
 fact is the same confusion in a new place.
 
-Reading `~/.factory/settings.json` is done for `customModels[].id` and nothing else: every entry in
-that array also carries the owner's provider credential in plaintext, and no other field is ever
-copied into a return value, a message or a log line (asserted in `model-validity.test.ts`).
+(**Withdrawn 2026-12-13:** reading `~/.factory/settings.json` for `customModels[].id` — done for
+droid's gate and nothing else — no longer happens; the file is not read by this gate any more.)
 
 ## 3. Migrating a legacy (per-project copy) repo
 
@@ -904,7 +905,8 @@ injection; within a session an agent pulls what it needs through the MCP tools.
 
 - **Endpoint:** `GET {baseUrl}/api/memory/{project}/canon` with header `X-Api-Key` → 200
   `{ "project": {body,updatedAt,version}|null, "workspace": {...}|null }`. Best-effort, a 2 s
-  wall-clock budget (`SESSION_FETCH_BUDGET_MS` in `pull-memory.ts` / `droid-pull-memory.ts`).
+  wall-clock budget (`SESSION_FETCH_BUDGET_MS` in `pull-memory.ts`; the withdrawn
+  `droid-pull-memory.ts` is gone).
   A part is `null` only when that leg was never queryable at all (no workspace, or withheld by
   sandbox containment) — a leg that WAS queried and has nothing curated yet comes back non-null
   at `version: 0` with an empty `body` (`MemoryApi.CanonAsync`), not null.
@@ -1004,14 +1006,10 @@ It also wires the same two hook behaviors as the other agents from the shared mo
 
 ## Headless / exec run modes (gotchas from live experiments, 2026-07-03)
 
-Non-interactive runs behave differently per agent — the wiring works in all three, but the
-launch flags and sandbox rules differ:
+Non-interactive runs behave differently per agent — the wiring works in both supported
+harnesses, but the launch flags and sandbox rules differ:
 
-- **Factory Droid** (`droid exec "…"`): read-only by default — a task that edits files or
-  writes over MCP needs `--auto medium` or `--auto high`, else it halts with "insufficient
-  permission". At runtime droid names MCP tools `petbox___<tool>` (triple underscore) — the
-  docs' `mcp__<server>__<tool>` form did not match the shipped CLI (the protocol renders
-  droid tool names accordingly, see `protocol.ts` / `droidPetboxTool`).
+(**Withdrawn 2026-12-13:** the Factory Droid bullet that stood here is history only — see §8.)
 - **opencode** (`opencode run "…"`): permission prompts auto-reject in run mode, and paths
   OUTSIDE the project folder are `external_directory` — a sibling `git worktree` is
   unreachable. Create worktrees INSIDE the project folder (e.g. `./.wt-<task>`), remove them

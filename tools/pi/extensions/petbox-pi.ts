@@ -7,7 +7,7 @@
 // petbox-wire: the kit ships the shared ladder, this file is only the pi-shaped adapter.
 //
 // What it does: incremental push of the active session branch into the PetBox Sessions module
-// (one push per turn) and the memory-protocol + canon banner every Claude Code / codex /
+// (one push per turn) and the memory-protocol + canon banner every Claude Code /
 // opencode session start injects, delivered as a pi system-prompt SECTION. pi may load
 // extensions without starting a session, so the factory only registers event handlers — no
 // timers, sockets or processes are allowed here.
@@ -15,7 +15,7 @@
 // Everything reusable comes from the stable petbox-wire kit (~/.petbox/wire) — project
 // registry, incremental append protocol, transcript filters, trace sink, and the same
 // definition → protocol → canon → assembleSessionBanner ladder pull-memory.ts renders — exactly
-// as the Claude Code / codex / opencode hooks use them. This file only adapts pi's in-process
+// as the Claude Code / opencode hooks use them. This file only adapts pi's in-process
 // session tree to the kit's Msg[] dialogue shape and pi's per-run prompt sections to the kit's
 // banner text; it never writes into ~/.petbox/wire.
 //
@@ -49,7 +49,7 @@ import { extractText, isExcluded } from "@PETBOX_WIRE_ROOT@/transcript.ts";
 import type { Msg } from "@PETBOX_WIRE_ROOT@/transcript.ts";
 import { wireLog } from "@PETBOX_WIRE_ROOT@/wire-log.ts";
 
-// Same per-request budget as push-session.ts / codex-push-session.ts.
+// Same per-request budget as push-session.ts (the withdrawn codex-push-session.ts shared it).
 const FETCH_TIMEOUT_MS = 12000;
 
 // Same canon wall-clock budget as pull-memory.ts's SESSION_FETCH_BUDGET_MS — deliberately short:
@@ -357,7 +357,7 @@ export default function (pi: ExtensionAPI): void {
       } catch (e) {
         // UnresolvedEnvRefError: the project IS wired but its $VAR key reference cannot
         // resolve. registry.ts already traced it to wire.log; surface it on stderr and
-        // no-op, exactly like codex-push-session.ts — pushing with a broken key would only
+        // no-op, exactly like the (withdrawn) codex-push-session.ts did — pushing with a broken key would only
         // turn a configuration problem into repeated HTTP 401s. The warning still reaches
         // the model as the banner (pull-memory.ts puts the same line on stdout), so the
         // session learns WHY there is no protocol instead of silently seeing none.

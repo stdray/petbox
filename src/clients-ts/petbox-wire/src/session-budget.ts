@@ -64,7 +64,8 @@ export type SessionBannerResult = {
   canonIncludedBytes: number;
   /**
    * Byte length of the `extra` block CONSIDERED (spec: user-invocable-skills-invisible-to-model
-   * — the owner-only-skills block is the current caller), 0 when none was offered.
+   * — no production caller passes an `extra` block any more: the former owner-only-skills
+   * block was removed with the skill-invocation axis), 0 when none was offered.
    */
   extraBytes: number;
   /** True iff `extra` made it into `text`. */
@@ -81,8 +82,9 @@ export type SessionBannerResult = {
 
 // Assemble the final SessionStart banner from the MANDATORY protocol block (gates, self-intro,
 // search-before-rework — must always survive), the OPTIONAL canon block (best-effort; can be
-// large, can grow independently of this kit), and an OPTIONAL fourth `extra` block (currently:
-// skill-files.ts's owner-only-skills block). If everything fits the budget, ship it all. If not,
+// large, can grow independently of this kit), and an OPTIONAL fourth `extra` block (no
+// caller passes one today; it formerly carried skill-files.ts's owner-only-skills block).
+// If everything fits the budget, ship it all. If not,
 // drop content rather than ship a byte-stream the harness itself will guillotine at an arbitrary
 // offset — that arbitrary cut does not respect section boundaries, so oversized content appended
 // after the protocol block risks slicing INTO the protocol block's own tail (this is exactly how
@@ -108,7 +110,7 @@ export type SessionBannerResult = {
 //      small `extra` gets one more chance alone with protocol before it is dropped as well
 //   5. protocol alone
 // This ranks `extra` ABOVE the canon workspace leg and BELOW the canon project leg: `extra`
-// (today: the owner-only-skills block) fixes a demonstrated, reproducible failure to discover a
+// (historically the owner-only-skills block) fixes a demonstrated, reproducible failure to discover a
 // skill the owner just named — a correctness gap — while the workspace leg is cross-project notes
 // already established as the first thing this ladder sheds under pressure. The project leg (this
 // project's own curated rules, read every session) still outranks `extra`. Re-checks the budget

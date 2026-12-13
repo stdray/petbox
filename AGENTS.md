@@ -116,7 +116,7 @@ history now, while the current plan and status are the boards above.
    small for a worktree", and it is how the shared checkout ends up dirty and how a commit
    ends up on `main`. Only untracked/ignored paths (`.tmp/`, local logs, the scratchpad) may
    be written anywhere. Put every agent's worktree under `.claude/worktrees/<branch-slug>` —
-   one dir for CC/opencode/droid alike: it is INSIDE the repo (so opencode, which can only
+   one dir for CC/opencode alike (droid was withdrawn from the canon 2026-12-13): it is INSIDE the repo (so opencode, which can only
    work within the project folder, is happy) yet gitignored (so it never dirties
    `git status`), and it is where Claude Code's own worktree tool already lands. Take a
    fresh base without touching the primary: `git fetch origin` + `git worktree add <abs-dir>

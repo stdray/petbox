@@ -165,7 +165,7 @@ function realScaleCanon(): string {
   return whole;
 }
 
-test("assembleSessionBanner: real $system scale — protocol(compact) + canon(4KB) + owner-only-skills block ALL survive, workspace leg sheds instead", () => {
+test("assembleSessionBanner: real $system scale — protocol(compact) + canon(4KB) + `extra` block (sized as the removed owner-only-skills block) ALL survive, workspace leg sheds instead", () => {
   const protocol = "P".repeat(REAL_PROTOCOL_COMPACT_BYTES);
   const canon = realScaleCanon();
   const extra = "E".repeat(REAL_OWNER_ONLY_SKILLS_BLOCK_BYTES);
