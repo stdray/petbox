@@ -12,7 +12,7 @@ every repo. The logic is installed once at user scope; each project keeps only t
 global hooks are a clean no-op in unregistered folders.
 
 The kit ships as the **`petbox-wire`** npm package, so a project can be wired without cloning the
-repo: `npx petbox-wire <dir> <project> --key <KEY>`.
+repo: `npx petbox-wire <dir> <project> --key <KEY> --harness <id>` (`--harness` is required — a bare wire exits 2; naming `pi` also requires `--force`).
 
 Kit locations:
 - **Repo (source of truth):** `src/clients-ts/petbox-wire/src/` (the package's `src/`; `wire.ts`
@@ -159,11 +159,11 @@ version, then imports `wire.ts`) plus the `src/` kit.
    scope for `wire.ts`.)
 2. **Run wire** (no clone needed):
    ```
-   npx petbox-wire <dir> <project> --key <KEY> --env <VAR>
+   npx petbox-wire <dir> <project> --key <KEY> --env <VAR> --harness <id>
    ```
    Dev, from a checkout (identical behavior — the kit is still copied to `~/.petbox/wire/`):
    ```
-   node src/clients-ts/petbox-wire/src/wire.ts <dir> <project> --key <KEY> --env <VAR>
+   node src/clients-ts/petbox-wire/src/wire.ts <dir> <project> --key <KEY> --env <VAR> --harness <id>
    ```
    - `--env` is optional; the canonical derived name is **`PETBOX_<PROJECT>_API_KEY`** (project key
      upper-cased, runs of non-alphanumerics → a single `_`, leading/trailing `_` trimmed, `PETBOX_`
@@ -181,6 +181,7 @@ version, then imports `wire.ts`) plus the `src/` kit.
      login profiles) — the MCP configs reference `${VAR}`. Omit it once the key is already
      stored. Kit hooks see the key immediately; **agents need a new terminal** after the first
      wiring so their MCP configs resolve the env var.
+   - `--harness <list>` — **required**: name the harness(es) this run delivers to (`claude-code`, `opencode`, `pi`). A bare wire exits 2 before anything is written, and `--profile` alone does not satisfy the requirement. Naming `pi` additionally requires `--force`, confirming the author's tintinweb / agent-rules / petbox-pi config (which wire does not install).
    - `--telemetry` / `--telemetry-log <name>` — opt-in Claude Code OTLP export (§2c).
    - `--cleanup-legacy` — remove a project's old per-project hook/plugin copies (§3).
    - `--help` / `-h` — the usage banner on stdout, exit 0.
@@ -298,16 +299,16 @@ none at all. They are dispatched **before** arg parsing, so they never require a
 | Command | What it does |
 | --- | --- |
 | `petbox-wire update` | Mirror this package's `src/` into `~/.petbox/wire/` (same orphan cleanup as step 5, content hash before → after). **Only** that: no keys, no registry, no hooks reinstall, no MCP/skills regeneration, no sticky-flag reset. It does **not** compile agent artifacts — that is `apply`. |
-| `petbox-wire apply [--offline]` | Compile the per-harness agent role files from the portable definition (the file cascade base < user < project) + the local role→model binding. See §2d. |
+| `petbox-wire apply --harness <list> [--offline] [--force]` | Compile the per-harness agent role files from the portable definition (the file cascade base < user < project) + the local role→model binding. `--harness` is **required** (bare `apply` → exit 2; `--profile` alone does not satisfy it) and scopes delivery to the named harnesses; naming `pi` for roles/skills requires `--force`. See §2d. |
 | `petbox-wire layers [dir...]` | Diagnose the cascade: which layers exist, what each did to the roster, and which layer supplied every field. With no arguments it checks exactly what `apply` would; explicit directories compare an arbitrary set instead (no base added). Read-only. Exit **0** clean / **1** a cascade ERROR / **2** usage / **3** could not check (nothing to compare, or a present layer's source is broken) — the three are never confused. |
 | `petbox-wire status [--offline]` | Print FACT, not a verdict, per role × harness: materialized artifact path, bound model, and where that model came from (roster / seed / none). Plus a four-pillar summary: definition layers (which are present, and which supplied each field), roster completeness, memory canon size, and skill-file drift. Reads the same resolvers `apply`/`doctor` use; never gates, never writes. `--offline` skips the canon/skill-template network calls (the definition resolve has none). A broken layer is REPORTED here — named, by absolute path — rather than thrown: `status` always exits **0** unless it itself crashes. |
 | `petbox-wire doctor [--offline]` | Gate (exit code is significant): resolves the agent definition from the file cascade (base < user < project), then runs `checkTruthfulness(resolvedDefinition, harness, resolveAgentRoles(roles, harness))` for every id in `HARNESS_IDS` and prints OK or each violation. It gates the **resolved** definition — the one `apply` would compile — not the bare base layer, and it prints the layers plus their per-field provenance so you can see which is which. A **broken layer is a hard failure here** (exit 1, the file named by absolute path), for the same reason it is in `apply`: doctor exists to gate what apply would build. Also reports skill-file drift (materialized vs. kit templates: in sync / behind / foreign-BLOCKED), the session-banner budget margin, and a tail of `~/.petbox/wire.log`. Network checks are skipped with an explicit reason when the server is unreachable. `--offline` skips them up front instead: the skill-file-drift and banner-budget checks — both of which need a live workspace probe — are not attempted. The definition resolve and the truthfulness gate are unaffected, because neither touches a network. The local binding is not *required* — but where one exists it is fed into the gate, so a binding this harness cannot resolve is caught here. (The built-in-vs-server definition drift check that used to live here is gone: there is no second document to drift from.) |
 | `petbox-wire roles` | Print `activeProfile`, the file's format version, and the resolved role→model tree from `~/.petbox/roles.json` — each row as `<role>: <model>  [<provider>, set by <kit\|owner>]`. Offline. An empty store exits **0** with a message — it never invents a model. |
 | `petbox-wire roles --check-models` | Run the live model-identifier gate (§2h) over **every** binding in `roles.json` and print the three-way tally, listing each non-`valid` row. Strictly read-only: writes nothing, gates nothing, always exits **0** — reporting is its whole job; the gate that can still prevent a mistake lives on the write path. Costs one `opencode models` spawn for the WHOLE sweep, not per binding, which is why it is opt-in rather than folded into plain `roles`. (The codex round trip is gone: codex was withdrawn 2026-12-13.) |
 | `petbox-wire roles export` | Write a bootstrap copy of `roles.json` to **stdout** (no secrets); pipe it to a file on a new machine. Offline. |
-| `petbox-wire profile use <name>` | Set `activeProfile` in `~/.petbox/roles.json`, creating an empty profile shell if the name is new. Offline; compiles nothing — re-run `apply` afterwards. |
-| `petbox-wire model set <role> <model> [--agent <id>] [--profile <name>] [--allow-unknown-model]` | The only sanctioned way to write a role→model binding into `~/.petbox/roles.json`. Validated against `harness-models.ts`'s three-tier policy (known/unknown write, unknown warns; a recognizably foreign harness id is refused unless `--allow-unknown-model`). Stamps `origin: "owner"` and derives `provider` — from then on the kit never rewrites that cell (§2g). A **second, live** gate then asks the harness's own machine-local or network source whether the identifier is known at all, with three outcomes (§2h). **Not offline** for `--agent opencode` (an `opencode models` spawn); offline for claude-code. (`--agent codex`/`qwen`/`droid` are withdrawn ids since 2026-12-13.) Compiles nothing — prints `next: petbox-wire apply`. |
-| `petbox-wire model unset <role> [--agent <id>] [--profile <name>]` | Remove a role→model binding for the given agent/profile from `~/.petbox/roles.json`. Offline; compiles nothing — re-run `apply` afterwards. |
+| `petbox-wire profile use <name>` | Set `activeProfile` in `~/.petbox/roles.json`, creating an empty profile shell if the name is new. Offline; compiles nothing — re-run `apply --harness <list>` afterwards. |
+| `petbox-wire model set <role> <model> (--agent <id>\|--all-agents) [--profile <name>] [--allow-unknown-model]` | The only sanctioned way to write a role→model binding into `~/.petbox/roles.json`. Validated against `harness-models.ts`'s three-tier policy (known/unknown write, unknown warns; a recognizably foreign harness id is refused unless `--allow-unknown-model`). Stamps `origin: "owner"` and derives `provider` — from then on the kit never rewrites that cell (§2g). A **second, live** gate then asks the harness's own machine-local or network source whether the identifier is known at all, with three outcomes (§2h). **Not offline** for `--agent opencode` (an `opencode models` spawn); offline for claude-code. (`--agent codex`/`qwen`/`droid` are withdrawn ids since 2026-12-13.) Compiles nothing — prints `next: petbox-wire apply --harness <list>`. `--agent` is required (no default agent; valid `claude-code`, `opencode`, `pi`, or `--all-agents`). |
+| `petbox-wire model unset <role> (--agent <id>\|--all-agents) [--profile <name>] [--force]` | Remove a role→model binding for the given agent/profile from `~/.petbox/roles.json` (`--agent` required, no default). Offline; compiles nothing — re-run `apply --harness <list>` afterwards. |
 
 ## 2b. Exit codes
 
@@ -431,9 +432,11 @@ project key and the header goes stale — re-run the wire with `--telemetry` to 
 
 ## 2d. `apply` — compiled agent artifacts
 
-Run it explicitly, or as wire's step 11 on a FULL delivery (`wire --harness <list>` and/or
-`--profile <name>` — a bare wire is minimal and delivers no roles/skills/gitignore at all).
-`apply --harness <list>` filters delivery to those harnesses (unknown id → exit 2).
+Run it explicitly, or as wire's step 11 on a delivery (`wire --harness <list>` — `--harness`
+is **required** on both `wire` and `apply`: a bare wire/`apply` exits 2, and `--profile` alone
+does not satisfy it). `apply --harness <list>` scopes delivery to those harnesses (unknown id →
+exit 2). Naming `pi` for roles/skills delivery requires `--force`, confirming the author's
+tintinweb / agent-rules / petbox-pi config — without it the run is refused (exit 2).
 It resolves the artifact root from git's own toplevel
 for cwd (falling back to cwd), builds the definition from the **file cascade base < user < project**
 (no network on that leg at all — `--offline` does not affect it), then per harness writes
@@ -888,12 +891,12 @@ Workflow to ship a kit change:
    - kit text only (hooks / protocol / scripts / templates changed) → `npx petbox-wire@latest update`
      — no key, no registry write, no sticky-flag reset;
    - anything per-project (MCP config, rendered SKILL.md, registry entry, hook install) →
-     `PETBOX_<PROJECT>_API_KEY=<KEY> npx petbox-wire@latest <dir> <project>` (or the dev checkout
+     `PETBOX_<PROJECT>_API_KEY=<KEY> npx petbox-wire@latest <dir> <project> --harness <id>` (or the dev checkout
      command), which refreshes `~/.petbox/wire/` *and* the generated config. `--key <KEY>` still
      works but puts the key in argv, which npm logs in plain text to `~/.npm/_logs/*.log` with no
      rotation — prefer the env var above (already wired? the key is already in `~/.petbox/keys.json`,
      so re-running needs no key at all);
-   - agent role files → `npx petbox-wire apply` (neither of the above compiles them).
+   - agent role files → `npx petbox-wire apply --harness <list>` (neither of the above compiles them; naming `pi` also needs `--force`).
 
 Editing `~/.petbox/wire/` in place is no longer canonical — it is overwritten on the next run.
 Re-running `wire.ts` for a project is also how you change that project's config/registry entry.
@@ -1092,7 +1095,7 @@ project sanitised to `A-Z0-9_` (`$system` → `PETBOX_SYSTEM_API_KEY`) — preci
 projects can coexist on one machine; a single `PETBOX_API_KEY` cannot. Its own comment says
 so (`Pages/Admin/ProjectConnect.cshtml.cs`).
 
-**A later `petbox-wire apply` will not eat this entry.** `mergeMcpServer`
+**A later `petbox-wire apply --harness <list>` will not eat this entry.** `mergeMcpServer`
 (`src/clients-ts/petbox-wire/src/wire.ts`) reads the existing file and rewrites exactly one
 key, `mcpServers["petbox"]`; anything else it finds is preserved. The one thing it warns
 about is an entry *named* `petbox` with different content.

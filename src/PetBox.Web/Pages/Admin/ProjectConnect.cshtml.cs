@@ -60,8 +60,19 @@ public sealed class ProjectConnectModel : PageModel
 	// Set only on the POST response right after minting — shown once.
 	public string? NewKey { get; private set; }
 
-	// The one-command wiring line: runs the npm kit from the project folder (`.`), passing the
-	// per-project env-var name. Deliberately NOT `--key <KEY>`: npm writes the full argv of every
+	// The supported wire harnesses — exactly this set, each delivered to only when the run names
+	// it via `--harness <id>` (which is REQUIRED on wire/apply: a bare wire exits 2 before
+	// anything is written, and `--profile` alone does not satisfy it).
+	public static readonly IReadOnlyList<string> SupportedHarnessIds =
+	[
+		"claude-code", "opencode", "pi",
+	];
+
+	// The one-command wiring line, per harness: runs the npm kit from the project folder (`.`),
+	// passing the per-project env-var name and the explicit `--harness <id>`. Naming `pi` also
+	// carries `--force`: pi delivery is gated on it (it confirms the author's tintinweb /
+	// agent-rules / petbox-pi config, which wire does not install — without `--force` the run
+	// is refused, exit 2). Deliberately NOT `--key <KEY>`: npm writes the full argv of every
 	// invocation to `~/.npm/_logs/*.log` in plain text with no rotation, so a key passed as an
 	// argument sits there readable indefinitely (key-in-argv-npm-log-leak, E2E onboarding finding
 	// 2026-07-28). Instead the key is exported as the env var `petbox-wire` already reads on its
@@ -70,13 +81,16 @@ public sealed class ProjectConnectModel : PageModel
 	// shell syntax that PowerShell/cmd do not understand; the project key is single-quoted in both
 	// so a `$`-prefixed key (e.g. "$system") isn't eaten by the shell. Single source of truth for
 	// both rendered <pre> blocks and their copy buttons. Null until a key is minted.
-	public string? WireCommandPosix => NewKey is null
-		? null
-		: $"{EnvVarName}={NewKey} npx -y petbox-wire@latest . '{ProjectKey}' --env {EnvVarName}";
+	static string WireHarnessSuffix(string harness) =>
+		$" --harness {harness}{(harness == "pi" ? " --force" : "")}";
 
-	public string? WireCommandPowerShell => NewKey is null
+	public string? WireCommandPosix(string harness) => NewKey is null
 		? null
-		: $"$env:{EnvVarName}='{NewKey}'; npx -y petbox-wire@latest . '{ProjectKey}' --env {EnvVarName}";
+		: $"{EnvVarName}={NewKey} npx -y petbox-wire@latest . '{ProjectKey}' --env {EnvVarName}{WireHarnessSuffix(harness)}";
+
+	public string? WireCommandPowerShell(string harness) => NewKey is null
+		? null
+		: $"$env:{EnvVarName}='{NewKey}'; npx -y petbox-wire@latest . '{ProjectKey}' --env {EnvVarName}{WireHarnessSuffix(harness)}";
 
 	// The scopes THIS caller may issue, not the whole catalog. This page is the OTHER mint surface a
 	// WorkspaceAdmin reaches (work workspaceadmin-self-issue-admin-provision-root names

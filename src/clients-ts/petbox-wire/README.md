@@ -28,9 +28,9 @@ Full documentation: <https://petbox.3po.su/doc/wire>.
 | `petbox-wire doctor [--offline]` | Gate (exit code is significant): resolves the agent definition from the file cascade (base < user < project) and checks it against every known harness, printing OK or each violation, plus the layers and their per-field provenance. A broken layer is a hard failure here, same as in `apply`. Also reports skill-file drift against the kit templates, the session-banner budget margin, and a tail of `~/.petbox/wire.log`. Network checks are skipped with an explicit reason when the server is unreachable; `--offline` skips them itself up front (skill-file drift and banner-budget checks) — the definition resolve and the truthfulness gate still run, because neither touches a network. |
 | `petbox-wire roles` | Print the active profile and its role→model bindings (`~/.petbox/roles.json`), each with the provider serving it and whether the kit or you set it. Offline; an empty store exits 0 — no model is ever invented. |
 | `petbox-wire roles export` | Write a bootstrap copy of `roles.json` to stdout (no secrets). Pipe it to a file on a new machine. |
-| `petbox-wire profile use <name>` | Set `activeProfile` in `~/.petbox/roles.json`. Compiles nothing — re-run `apply`. |
+| `petbox-wire profile use <name>` | Set `activeProfile` in `~/.petbox/roles.json`. Compiles nothing — re-run `apply --harness <list>`. |
 | `petbox-wire model set <role> <model> (--agent <id>|--all-agents) [--profile <name>] [--allow-unknown-model]` | The only sanctioned way to write a role→model binding to `~/.petbox/roles.json`. `--agent` is required (no default agent). Compiles nothing — prints `next: petbox-wire apply --harness <list>`. |
-| `petbox-wire model unset <role> (--agent <id>|--all-agents) [--profile <name>]` | Remove a role→model binding (`--agent` required, no default) for the given agent/profile from `~/.petbox/roles.json`. Compiles nothing — re-run `apply` afterwards. |
+| `petbox-wire model unset <role> (--agent <id>|--all-agents) [--profile <name>]` | Remove a role→model binding (`--agent` required, no default) for the given agent/profile from `~/.petbox/roles.json`. Compiles nothing — re-run `apply --harness <list>` afterwards. |
 
 `update`, `apply`, `status`, `doctor`, `roles`, `profile` and `model` take no `<dir> <project>`.
 
@@ -84,7 +84,7 @@ your machine actually has.
   prepared task statements to completion in one unattended pass), **petbox-profile-adoption**
   (walk the owner through choosing an atom profile — role/skill subsets, protocol mode,
   delivery components — with a priced preview, then validate via `doctor --profile` and
-  `apply --profile --dry-run` before anything is delivered), and **petbox-second-reading** (a
+  `apply --harness <list> --profile --dry-run` before anything is delivered), and **petbox-second-reading** (a
   blind second reading of an ask, before any plan or diff exists, for work that is expensive or
   hard to reverse) — under the same root.
   Four of the eight registered skills — **petbox**, **petbox-methodology**, **petbox-write-economy** and
@@ -221,7 +221,7 @@ for *any* other failure — do not script against `3` or `4` there.
 
 ### `4` is new, and it is a breaking change
 
-A run that skipped a step used to exit `0`, so `if petbox-wire apply; then …` could not tell a
+A run that skipped a step used to exit `0`, so `if petbox-wire apply --harness <list>; then …` could not tell a
 partial run from a complete one — the honesty lived only in stdout, where no script reads it. Today
 `apply` exits `4` when it had to skip a step for a reason outside your control (the workspace probe
 that gates the skills refresh failed). **If you script against these codes, treat `4` as "retry
