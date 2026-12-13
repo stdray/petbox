@@ -10,7 +10,7 @@
 //
 // Plain TS for native node type-stripping: zero deps.
 
-export type HarnessId = "claude-code" | "opencode";
+export type HarnessId = "claude-code" | "opencode" | "pi";
 
 /** Capability ids a role may list in requiredCapabilities. */
 export type Capability =
@@ -22,7 +22,7 @@ export type Capability =
   | "hooks"
   | "spawn_subagents";
 
-export const HARNESS_IDS: readonly HarnessId[] = ["claude-code", "opencode"] as const;
+export const HARNESS_IDS: readonly HarnessId[] = ["claude-code", "opencode", "pi"] as const;
 
 export const CAPABILITIES: readonly Capability[] = [
   "mcp_main_session",
@@ -80,6 +80,19 @@ export const CAPABILITIES: readonly Capability[] = [
  *     mode restriction was NOT isolated, left unchecked rather than guessed. No new
  *     capability id: `spawn_subagents` was already true for opencode and stays true —
  *     backgrounding is a per-call argument under the same capability, not a new one.
+ *
+ * pi (card wire-minimal-default-pi-target; honest cells per the brief, NOT a copy of
+ * another row):
+ *   mcp_main_session / mcp_subagent — declared only under the author's tintinweb
+ *     pi-subagents setup (its MCP wiring); without that author config pi does not
+ *     behave this way, which is why every pi delivery carries the warnings
+ *     (apply-artifacts.ts PI_TARGET_WARNINGS) instead of claiming it silently.
+ *   dynamic_model_at_spawn — declared (author config resolves model at spawn).
+ *   role_files — .pi/agents/*.md (project) / ~/.pi/agent/agents/*.md (user).
+ *   hooks — NOT declared: pi has extensions, not CC-style hooks; wire installs no
+ *     pi hook surface.
+ *   builtin_explore_inherits_model — NOT declared (never claimed for pi).
+ *   spawn_subagents — declared (tintinweb subagent tooling).
  */
 const MATRIX: Readonly<Record<HarnessId, readonly Capability[]>> = {
   "claude-code": [
@@ -99,6 +112,15 @@ const MATRIX: Readonly<Record<HarnessId, readonly Capability[]>> = {
     "spawn_subagents", // can spawn agent types
     // no dynamic_model_at_spawn — PR #18588
     // no hooks — not CC-hook surface
+  ],
+  pi: [
+    "mcp_main_session", // under the author's tintinweb pi-subagents config (see header)
+    "mcp_subagent", // same author-config caveat
+    "dynamic_model_at_spawn", // author config resolves model at spawn
+    "role_files", // .pi/agents/*.md / ~/.pi/agent/agents/*.md
+    "spawn_subagents", // tintinweb subagent tooling
+    // no hooks — pi extensions are not CC hooks; wire installs none
+    // no builtin_explore_inherits_model — never claimed for pi
   ],
 };
 

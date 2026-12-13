@@ -155,6 +155,61 @@ export const PROJECT_SKILLS: SkillTemplateSpec[] = [
   },
 ];
 
+// ---- project-scoped classification (card wire-minimal-default-pi-target, D) ------------------
+//
+// A skill is PROJECT-SCOPED when its rendered body is per-project by construction: the spec
+// declares `needsWorkspace`, OR its template (SKILL.md / sibling assets) actually carries a
+// {{PROJECT}} / {{WORKSPACE}} / {{ENV_VAR}} placeholder. The flag alone is NOT the truth —
+// `petbox-methodology`, `petbox-write-economy` and `petbox-node-authoring` declare
+// `needsWorkspace: false` yet bake a project key / env-var name into every rendered copy, so
+// a HOME-surface copy rendered for project A would silently lie inside project B. Placeholder
+// presence is the honest test; the flag is kept as the declared-intent fallback when a
+// template cannot be read.
+
+export const SKILL_PLACEHOLDER_RE = /\{\{(PROJECT|WORKSPACE|ENV_VAR)\}\}/;
+
+const projectScopedCache = new Map<string, boolean>();
+
+/** Does this spec's template (SKILL.md + declared sibling assets) use any per-project placeholder? */
+export function skillTemplateUsesPlaceholders(spec: SkillTemplateSpec, templatesRoot: string): boolean {
+  try {
+    const body = readFileSync(join(templatesRoot, spec.dir, "SKILL.md"), "utf8");
+    if (SKILL_PLACEHOLDER_RE.test(body)) return true;
+    for (const asset of spec.extraFiles ?? []) {
+      try {
+        if (SKILL_PLACEHOLDER_RE.test(readFileSync(join(templatesRoot, spec.dir, asset), "utf8"))) return true;
+      } catch {
+        // unreadable asset — SKILL.md already answered; a missing asset is loud elsewhere
+      }
+    }
+    return false;
+  } catch {
+    return spec.needsWorkspace; // unreadable template: declared intent is the only evidence left
+  }
+}
+
+/** Project-scoped = must render per project (never to a HOME surface as project-A's copy). */
+export function skillIsProjectScoped(spec: SkillTemplateSpec, templatesRoot: string): boolean {
+  if (spec.needsWorkspace) return true;
+  const key = `${templatesRoot}\0${spec.dir}`;
+  const hit = projectScopedCache.get(key);
+  if (hit !== undefined) return hit;
+  const scoped = skillTemplateUsesPlaceholders(spec, templatesRoot);
+  projectScopedCache.set(key, scoped);
+  return scoped;
+}
+
+/** The kit templates root shipped with this module (src/templates). */
+export function defaultKitTemplatesRoot(): string {
+  return join(import.meta.dirname, "templates");
+}
+
+/** Project-scoped verdict for a kit skill id (unknown id → false: not a kit skill at all). */
+export function kitSkillIsProjectScoped(id: string, templatesRoot: string = defaultKitTemplatesRoot()): boolean {
+  const spec = PROJECT_SKILLS.find((s) => s.dir === id);
+  return spec !== undefined && skillIsProjectScoped(spec, templatesRoot);
+}
+
 // Substitute {{PROJECT}}, {{WORKSPACE}} and {{ENV_VAR}}. Safe to call uniformly even for a
 // template that has none of these placeholders — replace() on a pattern with zero matches is a
 // no-op.

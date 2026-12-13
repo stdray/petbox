@@ -27,6 +27,9 @@
 // Paths (documented harness layouts):
 //   opencode     → .opencode/agent/<role>.md
 //   claude-code  → .claude/agents/<role>.md
+//   pi           → .pi/agents/<role>.md (project) / ~/.pi/agent/agents/<role>.md (user),
+//                  rendered in the author's tintinweb format (renderPiAgentMarkdown) —
+//                  pi is a wire target WITH CAVEATS, never a silent peer (PI_TARGET_WARNINGS).
 //
 // model: from local roles.json binding when present. Never invent a concrete model id.
 //
@@ -54,6 +57,8 @@ import {
   type PreloadRenderContext,
   type PreloadedSkillSection,
 } from "./preload-skills.ts";
+import { isChainRef } from "./chains.ts";
+import { kitSkillIsProjectScoped, defaultKitTemplatesRoot } from "./skill-files.ts";
 
 export type { PreloadRenderContext } from "./preload-skills.ts";
 
@@ -113,6 +118,8 @@ export function agentFilesDir(harness: HarnessId): string {
       return ".opencode/agent";
     case "claude-code":
       return ".claude/agents";
+    case "pi":
+      return ".pi/agents";
   }
 }
 
@@ -235,11 +242,124 @@ export function buildRoleBody(
  * frontmatter keys through to the LLM provider, so a bare `petbox:` key leaked into every
  * request body and strict gateways rejected it (work: wire-marker-comment-line-everywhere).
  */
+// ---- pi target (card wire-minimal-default-pi-target, C) --------------------------------------
+//
+// pi is delivered in the AUTHOR's tintinweb format, measured from the live
+// ~/.pi/agent/agents/{worker,scout}.md on the owner machine: frontmatter keys
+// name/description/tools/model/thinking/skills/prompt_mode, `tools:` and `skills:` as
+// comma-separated plain lists (NOT YAML arrays), `prompt_mode: replace`. This is the
+// author's profile, hard-coded as a tier table below — it is NOT a claim about pi in
+// general, and it is exactly why pi delivery can never be silent: without the author's
+// tintinweb pi-subagents + agent-rules + petbox-pi config these files do nothing useful.
+
+/**
+ * The caveats every pi delivery must surface (doctor + apply report + generated-file header):
+ * visible BEFORE a spawn, never discovered after one fails mysteriously.
+ */
+export const PI_TARGET_WARNINGS: readonly string[] = [
+  "pi target requires the author's tintinweb pi-subagents extension (agent files alone spawn nothing)",
+  "pi target requires agent-rules — am-* prose is NOT replicated by wire; delivered role bodies are wire-rendered notes, not the author's rule prose",
+  "pi target requires petbox-pi for the session banner/canon (wire installs no pi protocol injection — pi has extensions, not hooks)",
+  "skills.mjs deltas (e.g. the node-authoring validator path) are NOT applied by wire for pi — kit templates render without pi-specific deltas",
+  "model/thinking written into installed pi files belong to the Roles panel merge — wire renders them from roles.json bindings, it does not own the panel's edits",
+  "virtual router/* models are pi-local — wire does not deliver them, and chain runtime delivery is opencode-only (a chain: binding renders NO model into a pi file)",
+] as const;
+
+/** The comment header stamped at the top of every generated pi role file (after frontmatter). */
+export function piTargetHeaderComment(): string {
+  const lines = ["<!-- petbox-wire pi target — generated file. Author-config caveats (also printed by doctor/apply):"];
+  for (const w of PI_TARGET_WARNINGS) lines.push(`  - ${w}`);
+  lines.push("-->");
+  return lines.join("\n");
+}
+
+/**
+ * Author tier profile (tintinweb samples): tier → tools/thinking. Leaf tiers get no
+ * spawn-capable tool surface beyond codemode reads; the writer tier gets edit/write.
+ * `allowed_subagents` is derived from the role's OWN spawn declaration (rendered below),
+ * never from this table.
+ */
+export const PI_TIER_PROFILE: Readonly<Record<string, { readonly tools: readonly string[]; readonly thinking: string }>> = {
+  utility: {
+    tools: ["read", "grep", "find", "ls", "bash", "powershell", "codemode"],
+    thinking: "low",
+  },
+  worker: {
+    tools: ["read", "grep", "find", "ls", "bash", "powershell", "edit", "write", "codemode", "block_end", "block_read"],
+    thinking: "high",
+  },
+  reserve: {
+    tools: ["read", "grep", "find", "ls", "bash", "powershell", "codemode"],
+    thinking: "xhigh",
+  },
+  orchestrator: {
+    tools: ["read", "grep", "find", "ls", "bash", "powershell", "edit", "write", "codemode", "block_end", "block_read"],
+    thinking: "xhigh",
+  },
+};
+
+const PI_DEFAULT_TIER_PROFILE = PI_TIER_PROFILE["worker"]!;
+
+/**
+ * Preload ids a pi file may honestly name: only skills pi actually receives on its HOME
+ * surface — generic (placeholder-free) kit skills. A project-scoped skill rendered for
+ * ONE project must never be preloaded from the machine-wide pi surface. Catalog ids are
+ * kept (their project-scoped verdict needs their layer; the skills step delivers them
+ * per the same generic/project routing and doctor names the surfaces).
+ */
+export function piPreloadSkillIds(role: AgentRole, opts: RenderAgentOptions = {}): string[] {
+  const templatesRoot = opts.preloadCtx?.templatesRoot ?? defaultKitTemplatesRoot();
+  return preloadSkillIds(role).filter((id) => !kitSkillIsProjectScoped(id, templatesRoot));
+}
+
+function quotePiDescription(text: string): string {
+  return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * pi (tintinweb author format) agent markdown. `model:` only when a non-chain binding
+ * exists (from roles.json agents.pi) — otherwise the field is omitted and pi inherits.
+ * A `chain:` binding renders NO model (chain runtime is opencode-only; planApply warns).
+ * `skills:` is the author's comma list of pi-deliverable preload ids (native pi preload).
+ */
+export function renderPiAgentMarkdown(
+  role: AgentRole,
+  model?: string,
+  opts: RenderAgentOptions = {},
+): string {
+  const profile = PI_TIER_PROFILE[role.tier] ?? PI_DEFAULT_TIER_PROFILE;
+  const name = emittedRoleName(role);
+  const frontLines: string[] = [
+    `name: ${name}`,
+    `description: ${quotePiDescription(`PetBox ${role.tier} role (${name})`)}`,
+    `tools: ${profile.tools.join(", ")}`,
+  ];
+  const trimmed = (model ?? "").trim();
+  if (trimmed && !isChainRef(trimmed)) {
+    frontLines.push(`model: ${trimmed}`);
+  }
+  frontLines.push(`thinking: ${profile.thinking}`);
+  if (role.spawn?.allowed && role.spawn.allowedRoles && role.spawn.allowedRoles.length > 0) {
+    frontLines.push(
+      `allowed_subagents: ${role.spawn.allowedRoles.map((r) => emittedRoleName(r)).join(", ")}`,
+    );
+  }
+  const piSkills = piPreloadSkillIds(role, opts);
+  if (piSkills.length > 0) {
+    frontLines.push(`skills: ${piSkills.join(", ")}`);
+  }
+  frontLines.push("prompt_mode: replace");
+  frontLines.push(PETBOX_MARKER_HASH_LINE);
+  const body = buildRoleBody(role);
+  return `---\n${frontLines.join("\n")}\n---\n\n${piTargetHeaderComment()}\n\n${body.endsWith("\n") ? body : body + "\n"}`;
+}
+
 export function renderAgentMarkdown(
   role: AgentRole,
   model?: string,
   opts: RenderAgentOptions = {},
 ): string {
+  if (opts.harness === "pi") return renderPiAgentMarkdown(role, model, opts);
   const frontLines: string[] = [`name: ${emittedRoleName(role)}`];
   if (model && model.trim()) {
     frontLines.push(`model: ${model.trim()}`);
@@ -366,6 +486,24 @@ export function planApply(
     } else {
       const shapeWarning = modelShapeWarning(role, harness, model);
       if (shapeWarning) warnings.push(shapeWarning);
+    }
+    if (harness === "pi") {
+      // pi caveats must be visible per render, not only in doctor: a chain: binding
+      // renders NO model (chain runtime is opencode-only — renderPiAgentMarkdown omits
+      // it), and a project-scoped preload id is dropped from the pi `skills:` list
+      // (pi receives only generic skills on its HOME surface). Both are loud warnings,
+      // never silent edits to the role.
+      if (model && isChainRef(model)) {
+        warnings.push(
+          `role '${role.slug}' is bound to '${model.trim()}' for harness 'pi' — chain runtime delivery is opencode-only, so NO model is written into its pi file (it inherits). Virtual router/* models are pi-local; bind a concrete pi model via roles.json agents.pi if one is wanted.`,
+        );
+      }
+      const droppedPreload = preloadSkillIds(role).filter((id) => !piPreloadSkillIds(role, { preloadCtx }).includes(id));
+      if (droppedPreload.length > 0) {
+        warnings.push(
+          `role '${role.slug}': project-scoped preload skill(s) [${droppedPreload.join(", ")}] are NOT in its pi file's skills: list — pi preloads only from its HOME surface, where generic skills land; project-scoped skills stay per-project.`,
+        );
+      }
     }
     const fileName = artifactBasename(harness, role);
     // Pre-namespacing name — same file this role used to emit before petbox-namespaced-agent-names.

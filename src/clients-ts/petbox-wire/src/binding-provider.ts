@@ -118,6 +118,15 @@ export function deriveBindingProvider(
       return deriveClaudeCodeProvider(model);
     case "opencode":
       return deriveOpencodeProvider(model);
+    case "pi": {
+      // pi model ids are pi-local (provider/model or a virtual router/* id configured
+      // in pi itself): the segment before the first '/' names the pi-local provider
+      // namespace. No '/' → pi-local id with no provider segment to read.
+      const m = stripContextSuffix(model.trim());
+      const i = m.indexOf("/");
+      if (i > 0) return { provider: m.slice(0, i), reason: `pi grammar: the segment before the first '/' (pi-local provider/router namespace)` };
+      return { provider: null, reason: `'${m}' has no '<provider>/' prefix — a pi-local id (e.g. a virtual router/* model configured inside pi) names no provider to wire` };
+    }
     default:
       return { provider: null, reason: `unknown harness '${harness}' — this kit makes no provider claim about it` };
   }

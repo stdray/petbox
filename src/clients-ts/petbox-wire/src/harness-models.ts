@@ -76,6 +76,13 @@ const MODEL_POLICIES: Readonly<Record<HarnessId, HarnessModelPolicy>> = {
     kind: "open",
     reason: "opencode resolves provider/model ids against the locally configured providers",
   },
+  // pi resolves ids against the machine's pi-local provider/router configuration
+  // (virtual router/* models are pi-local — wire does not deliver them), so the kit
+  // makes no enumerable claim here either: open, like opencode.
+  pi: {
+    kind: "open",
+    reason: "pi resolves provider/model ids (incl. pi-local router/* virtual models) against its own local configuration",
+  },
 };
 
 /**

@@ -52,6 +52,9 @@ export function userAgentFilesDir(harness: HarnessId): string {
       return ".config/opencode/agents";
     case "claude-code":
       return ".claude/agents";
+    case "pi":
+      // Author-config layout (tintinweb): ~/.pi/agent/agents/*.md.
+      return ".pi/agent/agents";
   }
 }
 

@@ -316,6 +316,18 @@ export async function checkModelValidity(
       cache.opencode ??= readOpencodeModels(timeoutMs, opts.runOpencodeModels ?? runOpencodeModelsDefault);
       return checkOpencodeModel(model, await cache.opencode);
     }
+    case "pi":
+      // pi's model space is pi-local (its own providers + virtual router/* models);
+      // wire spawns no pi listing and makes no enumerable claim — unverified, never
+      // "invalid". The pfaternoster/author pi config is the operator's, not the kit's.
+      return {
+        verdict: "unverified",
+        harness: canon,
+        model,
+        source: "(pi-local configuration — wire enumerates no pi models)",
+        detail: `pi resolves '${model.trim()}' against its own local provider/router configuration; wire makes no claim about pi's model space`,
+        blocking: false,
+      };
     default:
       // An unknown harness has no source to consult and the kit makes no claim about its id
       // space — saying "invalid" would be an invention, saying "valid" would be a lie.
@@ -413,6 +425,16 @@ export async function listHarnessModels(
       ids: allowedModels(harness) ?? [],
       source: "harness-models.ts claude-code alias list (the kit's own, offline)",
       note: "tier aliases only — concrete claude-* ids are real but deliberately not enumerated by the kit (2026-07-13 policy: a closed catalog blocked genuinely new valid ids); claude-code itself fails loudly at run time on an unresolvable id",
+    };
+  }
+  if (harness === "pi") {
+    return {
+      harness,
+      ok: false,
+      ids: [],
+      source: "(pi-local configuration)",
+      reason: "pi model ids (incl. virtual router/* models) are configured inside pi itself — wire enumerates no pi models and claims nothing about pi's id space",
+      note: "nothing listed — pi-local is not empty",
     };
   }
   return {

@@ -83,7 +83,7 @@ const EMPTY: RolesFile = { formatVersion: ROLES_FORMAT_VERSION, activeProfile: "
  * Canonical agent ids used by session push / harness matrix (HARNESS_IDS uses the same set).
  * Aliases accepted in roles.json for the same bucket — lookup is alias-aware.
  */
-export const CANONICAL_AGENT_IDS = ["claude-code", "opencode"] as const;
+export const CANONICAL_AGENT_IDS = ["claude-code", "opencode", "pi"] as const;
 
 const AGENT_ALIASES: Readonly<Record<string, string>> = {
   cc: "claude-code",
