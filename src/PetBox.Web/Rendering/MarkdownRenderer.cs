@@ -475,7 +475,7 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
 			"font-size", "font-family", "font-weight", "text-anchor", "dominant-baseline", "dx", "dy",
 			"marker-start", "marker-mid", "marker-end", "refX", "refY",
 			"markerWidth", "markerHeight", "markerUnits", "orient",
-			"id", "xlink:href", "role",
+			"id", "xlink:href", "role", "aria-labelledby", "aria-describedby",
 		];
 		foreach (var attr in svgAttributes) s.AllowedAttributes.Add(attr);
 		// `href` is already allowed (for `<a>`); `xlink:href` needs the same URI treatment so its
@@ -572,6 +572,17 @@ public sealed class MarkdownRenderer : IMarkdownRenderer
 				var m = LocalUrlFunctionRx.Match(value.Trim());
 				if (m.Success && definedIds.Contains(m.Groups[1].Value))
 					el.SetAttribute(urlAttr, $"url(#{m.Groups[1].Value}{suffix})");
+			}
+			// aria-labelledby/aria-describedby are space-separated IDREF lists: suffix each token
+			// naming an id defined in this svg (undefined tokens pass through unchanged), so the
+			// accessibility reference still resolves after the ids above were namespaced.
+			foreach (var ariaAttr in new[] { "aria-labelledby", "aria-describedby" })
+			{
+				var value = el.GetAttribute(ariaAttr);
+				if (string.IsNullOrWhiteSpace(value)) continue;
+				var tokens = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+					.Select(t => definedIds.Contains(t) ? t + suffix : t);
+				el.SetAttribute(ariaAttr, string.Join(" ", tokens));
 			}
 		}
 	}

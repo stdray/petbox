@@ -1,4 +1,4 @@
-// Behaviour tests for petbox-node-authoring's Profile P page renderer
+// Behaviour tests for petbox-node-authoring's standalone-page renderer
 // (`templates/petbox-node-authoring/page-render.mjs`), pinned case by case: the
 // markdown subset it renders, the TOC strip rule, the two QA gates, and the exit
 // codes. Fixtures are inline strings only — drafts land in a temp dir so the real

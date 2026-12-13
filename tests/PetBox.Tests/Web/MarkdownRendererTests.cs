@@ -618,6 +618,51 @@ public sealed class MarkdownRendererSvgDiagramTests
 		html.Should().Contain($"href=\"#{glyphId}\"").And.Contain($"xlink:href=\"#{glyphId}\"");
 	}
 
+	// aria-labelledby/aria-describedby must survive sanitizing AND track the namespaced ids:
+	// the attribute is an IDREF list, so each token naming a locally-defined id gets the same
+	// suffix the <title>/<desc> id got; a token naming no local id passes through unchanged.
+
+	[Fact]
+	public void AriaLabelledBy_TokensAreSuffixedToMatchNamespacedIds()
+	{
+		var html = Html(
+			"<svg viewBox=\"0 0 200 100\" role=\"img\" aria-labelledby=\"bridge-title bridge-desc\">"
+			+ "<title id=\"bridge-title\">The bridge is struck through.</title>"
+			+ "<desc id=\"bridge-desc\">The bridge is struck through.</desc>"
+			+ "<rect x=\"10\" y=\"10\" width=\"40\" height=\"20\" /></svg>");
+
+		var titleId = Regex.Match(html, "<title id=\"(bridge-title-[0-9a-f]{12})\"").Groups[1].Value;
+		var descId = Regex.Match(html, "<desc id=\"(bridge-desc-[0-9a-f]{12})\"").Groups[1].Value;
+		titleId.Should().NotBeEmpty();
+		descId.Should().NotBeEmpty();
+		html.Should().Contain($"aria-labelledby=\"{titleId} {descId}\"");
+	}
+
+	[Fact]
+	public void AriaDescribedBy_TokensAreSuffixedToMatchNamespacedIds()
+	{
+		var html = Html(
+			"<svg viewBox=\"0 0 200 100\" role=\"img\" aria-describedby=\"bridge-desc\">"
+			+ "<title>The bridge is struck through.</title>"
+			+ "<desc id=\"bridge-desc\">The bridge is struck through.</desc>"
+			+ "<rect x=\"10\" y=\"10\" width=\"40\" height=\"20\" /></svg>");
+
+		var descId = Regex.Match(html, "<desc id=\"(bridge-desc-[0-9a-f]{12})\"").Groups[1].Value;
+		descId.Should().NotBeEmpty();
+		html.Should().Contain($"aria-describedby=\"{descId}\"");
+	}
+
+	[Fact]
+	public void AriaLabelledBy_UndefinedTokenPassesThroughUnchanged()
+	{
+		var html = Html(
+			"<svg viewBox=\"0 0 200 100\" role=\"img\" aria-labelledby=\"bridge-title missing-id\">"
+			+ "<title id=\"bridge-title\">The bridge is struck through.</title>"
+			+ "<rect x=\"10\" y=\"10\" width=\"40\" height=\"20\" /></svg>");
+
+		html.Should().MatchRegex("aria-labelledby=\"bridge-title-[0-9a-f]{12} missing-id\"");
+	}
+
 	// --- forbidden: <script> ----------------------------------------------------------------------
 
 	[Fact]

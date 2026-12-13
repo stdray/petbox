@@ -80,15 +80,17 @@ Diagram discipline adapted from cathrynlavery/diagram-design (MIT).
 - **Remove test, per element:** can this node be deleted, or merged with the neighbor it always
   travels with? Can this arrow be deleted (obvious from layout)? Can this label be deleted
   (color/shape already says it)? If yes, delete it.
-- **Complexity budget:** at most 9 labeled nodes, 12 arrows/connectors, and 2 focal
-  callouts/accents per diagram. With the `currentColor`-only palette, an "accent" is an emphasis
-  treatment (bold stroke, dash variant), not a new color. Above budget, split into overview +
-  detail diagrams.
+- **Complexity budget:** aim for at most 9 labeled nodes (the validator counts `<text>`
+  elements), 12 connectors (connector elements: `<path>`/`<line>`/`<polyline>`), and 2 focal
+  accents per diagram — a starting heuristic (the validator warns past it, it does not error).
+  With the `currentColor`-only palette, an "accent" is an emphasis treatment (bold stroke, dash
+  variant), not a new color. Above that, consider an overview/detail split if readability suffers.
 - **Connectors:** prefer orthogonal elbows over diagonals; a straight line only when both ends
-  share x/y; curves reserved for back-edges/cycles. Arrow labels ≤14 chars, beside the segment
-  with a visible gap, never vertical text. Attach points on the same box edge ≥12px apart. No
-  route behind a non-endpoint box (reroute; only if unavoidable, dashed + label at the visible
-  end). Draw arrows before boxes.
+  share x/y; curves reserved for back-edges/cycles. Arrow labels ≤14 chars — sit BESIDE the
+  segment with visible whitespace around them (do not draw a background/paper-colored mask behind
+  a label: the subset has no paper color to mask with), never vertical text. Attach points on the
+  same box edge ≥12px apart. Never route a connector behind a non-endpoint box — reroute it, or
+  split it into visible segments. Draw arrows before boxes.
 - **Accessibility:** give the `<svg>` `aria-labelledby` naming `<slug>-title` and `<slug>-desc`
   ids (prefixed, never bare `title`/`desc`); `<title>` is the FIRST child of `<svg>`, before
   `<defs>`. The same-claim title/figcaption rule above still applies — this adds ids and order.
@@ -160,10 +162,12 @@ it never changes the exit code. The same warning channel also flags diagram-disc
 (section (c)): over-budget labeled nodes/connectors, a `<title>` that is not the first child of
 `<svg>`, an id'd `<title>`/`<desc>` without `aria-labelledby`, and `writing-mode` vertical text.
 
-**Render and look:** after writing a body that contains a diagram, open the rendered node/page
-and look at it. Name at least one defect — clipped/overlapping text, a label away from its
-connector, a connector crossing a non-endpoint box, uneven gaps, text too small at real size —
-or state per item why it does not apply. Fix by restructuring before nudging coordinates.
+**Render and look:** inspect the rendered page/node where your harness can open it, and record
+any material visual defect (clipped/overlapping text, a label away from its connector, a connector
+crossing a non-endpoint box, uneven gaps, text too small at real size) — fix by restructuring before
+nudging coordinates. If there is none, say so briefly; do not invent a defect or repeat an
+irrelevant checklist. A page with no diagram needs only the single opened-page check. If the harness
+cannot open rendered output, say you could not look instead of skipping silently.
 
 > [!WARNING]
 > Do not re-type or re-save this file from a code block — there is no code block to copy from
@@ -186,12 +190,13 @@ one self-contained HTML file. Both scripts ship next to this SKILL.md:
 
 **Pipeline (mandatory):** when the ask is a page, THE DELIVERABLE is the rendered HTML page shown
 to the user — not a draft, not a markdown code block. In order, every time: (1) write the draft with
-`doc:` frontmatter; (2) `node validate-body.mjs --page <draft.md>` — disposition EVERY error and
-warning explicitly (fix it or say why it stands); (3) `node page-render.mjs <draft.md> -o <page.html>`;
-(4) render-and-look: open the page and look (both themes where supported), name ≥1 defect or state
-per item why none applies, fix by restructuring and re-render; (5) show the user the result — file
-path and the opened page/screenshot. Skipping validation or the look step to save a turn is
-non-compliance, not a shortcut; the user must never have to restate these steps.
+`doc:` frontmatter; (2) `node validate-body.mjs --page <draft.md>` — fix every error; for each
+warning, fix it or give a specific, content-based reason why it stands (boilerplate acceptance is
+not a disposition); (3) `node page-render.mjs <draft.md> -o <page.html>`; (4) render-and-look per
+the §(f) paragraph above (both themes where supported), fix by restructuring and re-render;
+(5) show the user the result — file path and the opened page/screenshot. Skipping validation or the
+look step to save a turn is non-compliance, not a shortcut. The agent owns these steps; do not ask
+the user to restate them.
 
 Choose by destination, not by length: content the board must keep, link to, and comment on is
 a node body (sections (a)–(e) above); a page is for a self-contained explainer nobody will
@@ -199,7 +204,10 @@ file or revisit as an artifact. When in doubt, write the node body. Infer the de
 ask's context — never ask the user to name a mode: "update/rewrite the card", "write it into the
 task/comment", anything the board must keep → node body; "покажи/превью/схема/страничка/дизайн-док",
 a visual explainer, a design doc for analysis or discussion → standalone page via the pipeline above.
-Truly ambiguous → node body, and say so in one line; the user can redirect in one word.
+Truly ambiguous → node body, and say so in one line; the user can redirect in one word. If the ask
+wants BOTH shown and filed, write the node body for the artifact and let a throwaway page serve the
+showing. Only when signals contradict, or both artifacts are wanted with neither named authoritative,
+ask one question instead of applying the tie-breaker.
 
 **Tool naming:** base verbs are underscore-delimited (`tasks_upsert`); opencode prefixes
 `petbox_`, Claude Code prefixes `mcp__petbox__`.

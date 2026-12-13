@@ -239,7 +239,30 @@ test("validate-body.mjs --page doc=generic: no section requirements", () => {
 
 test("validate-body.mjs without --page: structural page requirements do not apply", () => {
   const { stdout, status } = runValidator(ALGO_NO_TRAPS);
-  assert.equal(status, 0, "the same draft that fails --page must pass Profile N unchanged");
+  assert.equal(status, 0, "the same draft that fails --page must pass in node-body mode unchanged");
+  assert.match(stdout, /OK — no author-facing violations/);
+});
+
+test("validate-body.mjs --page doc=algo: a compliant long page gets no Why warning (page mode leads with Условие)", () => {
+  const draft = pageDraft(["doc: algo"], [
+    "## Условие",
+    "",
+    "Нужно вернуть сумму двух чисел.",
+    "Даны числа a и b, каждое на отдельной строке ввода.",
+    "Формат строки: первое число, пробел, второе число.",
+    "",
+    "## Ловушки",
+    "",
+    "- Граница пустого входа.",
+    "- Переполнение на больших значениях.",
+    "",
+    "## Схема",
+    "",
+    "Вход -> сумма.",
+  ]);
+  const { stdout, status } = runValidator(draft, ["--page"]);
+  assert.equal(status, 0);
+  assert.doesNotMatch(stdout, /does not lead with a/, "the Why nudge is node-body mode only — a page draft must not warn");
   assert.match(stdout, /OK — no author-facing violations/);
 });
 
@@ -268,14 +291,14 @@ test("validate-body.mjs: more than 9 labeled nodes warns (budget 9), exit 0", ()
   const texts = Array.from({ length: 10 }, (_, i) => `<text x="${i * 10}" y="20">N${i + 1}</text>`).join("");
   const { stdout, status } = runValidator(diagramOf(`<title>Ten labels.</title>${texts}`));
   assert.equal(status, 0, "diagram discipline is a warning, not a violation");
-  assert.match(stdout, /warning:.*diagram complexity: 10 labeled nodes \(budget 9\)/s);
+  assert.match(stdout, /warning:.*diagram complexity: 10 <text> elements \(budget 9 labeled nodes\)/s);
 });
 
 test("validate-body.mjs: more than 12 connectors warns, exit 0", () => {
   const paths = Array.from({ length: 13 }, (_, i) => `<path d="M${i * 10} 0 H${i * 10 + 5}"/>`).join("");
   const { stdout, status } = runValidator(diagramOf(`<title>Many connectors.</title>${paths}`));
   assert.equal(status, 0);
-  assert.match(stdout, /warning:.*diagram complexity: 13 connectors \(budget 12\)/s);
+  assert.match(stdout, /warning:.*diagram complexity: 13 connector elements \(path\/line\/polyline, budget 12\)/s);
 });
 
 test("validate-body.mjs: <title> after <defs> warns (title must be the first child of <svg>)", () => {
@@ -292,6 +315,17 @@ test("validate-body.mjs: id'd <title> without aria-labelledby warns", () => {
   );
   assert.equal(status, 0);
   assert.match(stdout, /warning:.*has no aria-labelledby/s);
+});
+
+test("validate-body.mjs: aria-labelledby not referencing the id'd <title> warns (and does not double-warn)", () => {
+  const draft = [
+    '<svg viewBox="0 0 400 200" role="img" aria-labelledby="other-title"><title id="claim-title">Wrong ref.</title><rect x="0" y="0" width="10" height="10"/></svg>',
+    "<figcaption>The claim.</figcaption>",
+  ].join("\n");
+  const { stdout, status } = runValidator(draft);
+  assert.equal(status, 0);
+  assert.match(stdout, /warning:.*aria-labelledby does not reference title id "claim-title"/s);
+  assert.doesNotMatch(stdout, /has no aria-labelledby/, "the attribute is present, so the absent-attribute warning must not also fire");
 });
 
 test("validate-body.mjs: writing-mode vertical text warns", () => {

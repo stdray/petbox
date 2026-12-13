@@ -195,13 +195,13 @@ for (const m of text.matchAll(/(<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)<\/
   const textCount = (inner.match(/<text\b/gi) ?? []).length;
   if (textCount > 9)
     warn(
-      "diagram complexity: " + textCount + " labeled nodes (budget 9) — split into overview + detail diagrams (SKILL.md section (c))",
+      "diagram complexity: " + textCount + " <text> elements (budget 9 labeled nodes) — split into overview + detail diagrams (SKILL.md section (c))"
     );
 
   const connectorCount = (inner.match(/<(?:path|line|polyline)\b/gi) ?? []).length;
   if (connectorCount > 12)
     warn(
-      "diagram complexity: " + connectorCount + " connectors (budget 12) — split into overview + detail diagrams (SKILL.md section (c))",
+      "diagram complexity: " + connectorCount + " connector elements (path/line/polyline, budget 12) — split into overview + detail diagrams (SKILL.md section (c))"
     );
 
   if (/<title\b/i.test(inner)) {
@@ -212,10 +212,24 @@ for (const m of text.matchAll(/(<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)<\/
       );
   }
 
-  if (/<(?:title|desc)\b[^>]*\bid\s*=/i.test(inner) && !/\baria-labelledby\s*=/i.test(openTag))
-    warn(
-      "<title>/<desc> carries an id but <svg> has no aria-labelledby — add aria-labelledby naming the prefixed <slug>-title / <slug>-desc ids (SKILL.md section (c))",
-    );
+  const titledIds = [
+    ...inner.matchAll(/<(title|desc)\b[^>]*\bid\s*=\s*(?:"([^"]*)"|'([^']*)')/gi),
+  ].map((m) => ({ kind: m[1].toLowerCase(), id: m[2] ?? m[3] }));
+  if (titledIds.length > 0) {
+    const labelledBy = /\baria-labelledby\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(openTag);
+    if (!labelledBy)
+      warn(
+        "<title>/<desc> carries an id but <svg> has no aria-labelledby — add aria-labelledby naming the prefixed <slug>-title / <slug>-desc ids (SKILL.md section (c))",
+      );
+    else {
+      const tokens = (labelledBy[1] ?? labelledBy[2] ?? "").split(/\s+/).filter(Boolean);
+      for (const { kind, id } of titledIds)
+        if (!tokens.includes(id))
+          warn(
+            `aria-labelledby does not reference ${kind} id "${id}" — reference every id'd <title>/<desc> (SKILL.md section (c))`,
+          );
+    }
+  }
 
   if (/writing-mode/i.test(inner))
     warn(
@@ -228,7 +242,9 @@ for (const m of text.matchAll(/(<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)<\/
 // joins `problems` and never changes the exit code, even standing alone.
 const WHY_LINE_THRESHOLD = 10;
 const nonEmptyLines = raw.split("\n").filter((line) => line.trim() !== "").length;
-if (nonEmptyLines > WHY_LINE_THRESHOLD) {
+// (pageMode drafts lead with their doc-kind sections — Условие etc. — never a Why heading,
+// so the Why nudge would false-positive on every compliant page; it is node-body mode only.)
+if (!pageMode && nonEmptyLines > WHY_LINE_THRESHOLD) {
   const firstHeading = text.match(/^##[ \t]+(.*)$/m);
   // (?=\s|$) instead of \b: \b is ASCII-\w-based and does not fire after a Cyrillic letter
   // ("Зачем" has no trailing word boundary under plain \b), which would silently break the
