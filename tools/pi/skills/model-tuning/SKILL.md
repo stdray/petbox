@@ -59,6 +59,7 @@ node model-tune.mjs providers2 --apply    # merge into ~/.pi/agent/models.json (
 
 The snippet references `$OPENCODE_GO2_KEY` by env-var name only; the key value
 itself lives in the owner's environment, never in `models.json`, logs, or chat.
+No rights to create a working key? See [opencode-go-key.md](opencode-go-key.md) (sibling file in this skill).
 
 ## Guardrails
 
