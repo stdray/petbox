@@ -39,6 +39,9 @@ import {
   hasPetboxMarker,
   isDeclaredManual,
   PETBOX_DIGEST_KEY,
+  PETBOX_MANUAL_COMMENT_LINE,
+  PETBOX_MANUAL_HASH_LINE,
+  PETBOX_MARKER_COMMENT_LINE,
   PETBOX_MARKER_HASH_LINE,
   readArtifactState,
   readArtifactStateFromComment,
@@ -102,6 +105,15 @@ export type SkillTemplateSpec = {
   // for a file that never existed before this mechanism). Empty/absent for a skill with no
   // sibling assets.
   extraFiles?: readonly string[];
+  // Catalog skills (phase 5, catalog-skills.ts) only: the source SKILL.md is third-party
+  // content that may carry NO `# petbox: managed` marker. Without one, the first write would
+  // land (new path) but every later refresh would classify the file foreign and block forever
+  // — so a catalog spec asks writeSkillFiles to GUARANTEE the marker in what it renders
+  // (inserted into the frontmatter, or a `petbox: manual` declaration in the source rewritten
+  // to managed: a catalog declares itself delivered-by-wire or not at all). Kit specs never set
+  // this: their templates already carry the marker byte-for-byte and re-stamping them would
+  // churn the drift comparisons.
+  ensureManagedMarker?: boolean;
 };
 
 // Every skill wire.ts renders into a freshly-wired project (see writeSkillFiles / wire.ts step 7).
@@ -160,6 +172,44 @@ export function renderSkillTemplate(tpl: string, project: string, workspace: str
     .replace(/\{\{PROJECT\}\}/g, project)
     .replace(/\{\{WORKSPACE\}\}/g, workspace)
     .replace(/\{\{ENV_VAR\}\}/g, envVar);
+}
+
+/**
+ * Guarantee the managed marker in a rendered SKILL.md (see SkillTemplateSpec.ensureManagedMarker).
+ * Already-managed content is returned byte-identical. A `petbox: manual` declaration in the
+ * SOURCE is rewritten to managed (the catalog is asking wire to own the delivered copy).
+ * Otherwise the marker is inserted INSIDE the YAML frontmatter (before its closing `---`) —
+ * the only place readPetboxProvenance reads it from a `---`-led file — or, for a frontmatter-
+ * less body, prepended as its own leading comment block.
+ */
+export function ensureManagedMarkerInSkillBody(rendered: string): string {
+  if (hasPetboxMarker(rendered)) return rendered;
+  if (isDeclaredManual(rendered)) {
+    return rendered.replace(new RegExp(`^${PETBOX_MANUAL_HASH_LINE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m"), PETBOX_MARKER_HASH_LINE);
+  }
+  const fm = rendered.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
+  if (fm) {
+    const block = fm[0];
+    const closeAt = block.lastIndexOf("---");
+    const eol = block.includes("\r\n") ? "\r\n" : "\n";
+    const injected = block.slice(0, closeAt) + PETBOX_MARKER_HASH_LINE + eol + block.slice(closeAt);
+    return injected + rendered.slice(block.length);
+  }
+  return `${PETBOX_MARKER_HASH_LINE}\n${rendered}`;
+}
+
+/**
+ * Guarantee the leading `// petbox: managed` comment in a rendered skill ASSET (the
+ * extraFiles counterpart of ensureManagedMarkerInSkillBody — writeSkillAssetFile classifies
+ * assets by that first line only, so a catalog asset without it would block on refresh).
+ */
+export function ensureManagedMarkerInSkillAsset(rendered: string): string {
+  const provenance = readPetboxProvenanceFromComment(rendered);
+  if (provenance === "managed") return rendered;
+  if (provenance === "manual") {
+    return rendered.replace(PETBOX_MANUAL_COMMENT_LINE, PETBOX_MARKER_COMMENT_LINE);
+  }
+  return `${PETBOX_MARKER_COMMENT_LINE}\n${rendered}`;
 }
 
 // What the PRE-declaration template used to render, byte-for-byte, for the migration carve-out
@@ -340,7 +390,8 @@ export function writeSkillFiles(
   const cleanups: SkillCleanupOutcome[] = [];
   for (const spec of specs) {
     const tpl = readFileSync(join(templatesRoot, spec.dir, "SKILL.md"), "utf8");
-    const rendered = renderSkillTemplate(tpl, project, workspace, envVar);
+    const renderedRaw = renderSkillTemplate(tpl, project, workspace, envVar);
+    const rendered = spec.ensureManagedMarker ? ensureManagedMarkerInSkillBody(renderedRaw) : renderedRaw;
     const legacyRendered = stripMarkerLine(rendered);
     for (const surface of SKILL_SURFACES) {
       const skillPath = join(dir, ...surface, spec.dir, "SKILL.md");
@@ -356,7 +407,8 @@ export function writeSkillFiles(
       // {{PROJECT}}/{{WORKSPACE}}/{{ENV_VAR}} substitution as SKILL.md (a no-op for a template with none).
       for (const assetName of spec.extraFiles ?? []) {
         const assetTpl = readFileSync(join(templatesRoot, spec.dir, assetName), "utf8");
-        const assetRendered = renderSkillTemplate(assetTpl, project, workspace, envVar);
+        const assetRenderedRaw = renderSkillTemplate(assetTpl, project, workspace, envVar);
+        const assetRendered = spec.ensureManagedMarker ? ensureManagedMarkerInSkillAsset(assetRenderedRaw) : assetRenderedRaw;
         const assetPath = join(dir, ...surface, spec.dir, assetName);
         writes.push(
           writeSkillAssetFile(assetPath, assetRendered, {

@@ -144,6 +144,8 @@ import {
   type AtomProfile,
   type ProtocolMode,
 } from "./atom-profile.ts";
+import { catalogSkillMaterializations, renderableSkillIds } from "./catalog-skills.ts";
+import { pullCatalog, CatalogPullError } from "./catalog-pull.ts";
 import { userProfileCollision } from "./role-dir-collision.ts";
 import { cleanupLegacyArtifact, writeArtifact } from "./apply-write.ts";
 import { upsertGitignoreBlock } from "./gitignore-block.ts";
@@ -343,6 +345,7 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "       npx petbox-wire roles export\n" +
     "       npx petbox-wire profile use <name>          (roles.json model-binding profile)\n" +
     "       npx petbox-wire profile list|show <name>|save <name>|export <name>|apply <name>  (atom profiles)\n" +
+    "       npx petbox-wire catalog pull <git-url-or-path> [--overlay]\n" +
     "       npx petbox-wire model set <role|--all-roles> <model> [--agent <id>|--all-agents]\n" +
     "                                 [--profile <name>|--all-profiles] [--allow-unknown-model]\n" +
     "       npx petbox-wire model unset <role|--all-roles> [--agent <id>|--all-agents]\n" +
@@ -524,6 +527,17 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "doctor --profile <name>\n" +
     "             Also print the atom profile's resolution report; missing-required atoms fail\n" +
     "             doctor with exit 1.\n" +
+    "catalog pull <source> [--overlay]\n" +
+    "             Clone (or fast-forward update) a git atom catalog into the cache the resolver\n" +
+    "             reads: $PETBOX_CATALOG_DIR (default ~/.petbox/catalogs/public), or with\n" +
+    "             --overlay $PETBOX_OVERLAY_DIR (default ~/.petbox/overlay). <source> is a git\n" +
+    "             URL or a local path. A repeat pull is `git pull --ff-only` INSIDE the cache and\n" +
+    "             refuses on a dirty cache tree (never overwrites your edits). The pulled tree\n" +
+    "             is validated with the resolver's own atoms.json loader BEFORE it counts as a\n" +
+    "             source: a broken catalog refuses loudly and is not activated (a fresh cache\n" +
+    "             is not created; an updating cache is rolled back). Exit 1 on any refusal.\n" +
+    "             Profile-selected catalog SKILLS (ids absent from the kit) are then materialized\n" +
+    "             by `apply --profile` like kit skills; catalog ROLES stay data-only.\n" +
     "model set    Bind one role to a model for --agent (default: claude-code; aliases: cc/claude,\n" +
     "             opencode). Validated against harness-models.ts's\n" +
     "             three-tier policy — known/unknown write (unknown warns); a recognizably foreign\n" +
@@ -642,6 +656,11 @@ function isProfileCommand(argv: string[]): boolean {
 
 function isModelCommand(argv: string[]): boolean {
   return argv[0] === "model";
+}
+
+// `catalog pull` (phase 5): clone/update a git atom catalog into the resolver's cache dirs.
+function isCatalogCommand(argv: string[]): boolean {
+  return argv[0] === "catalog";
 }
 
 // doctor — truthfulness gate for each known harness vs the SAME definition apply would compile
@@ -804,7 +823,7 @@ async function runDoctor(argv: string[]): Promise<void> {
       });
       const resolution = resolveAtomProfile(atomProfile, layers, {
         roles: new Set(definition.roles.map((r) => r.slug)),
-        skills: new Set(PROJECT_SKILLS.map((s) => s.dir)),
+        skills: renderableSkillIds(layers),
       });
       for (const line of formatAtomProfileReport(atomProfile, resolution)) {
         log(`doctor: ${line}`);
@@ -1102,7 +1121,7 @@ function applyAtomProfileGate(opts: {
   });
   const resolution = resolveAtomProfile(opts.profile, layers, {
     roles: new Set(opts.definition.roles.map((r) => r.slug)),
-    skills: new Set(PROJECT_SKILLS.map((s) => s.dir)),
+    skills: renderableSkillIds(layers),
   });
   for (const line of formatAtomProfileReport(opts.profile, resolution)) {
     log(`${opts.label}: ${line}`);
@@ -1547,6 +1566,41 @@ async function performApply(opts: {
         { dryRun, adopt: (p: string) => (adopt.consider(p), adopt.has(p)) },
       );
       if (reportSkillOutcomes(emit, skillOutcomes)) clobberBlocked = true;
+      // Phase 5: profile-selected CATALOG skills (ids absent from the kit) materialize from
+      // their catalog payload through the same writeSkillFiles pipeline — grouped by catalog
+      // (templatesRoot), same substitution, same clobber contract, managed marker guaranteed
+      // (catalog-skills.ts). Only under a profile: with no profile the delivered skill set is
+      // the kit's, exactly as before. Layers are rebuilt here (the gate already loaded and
+      // validated them; this is the same loader over the same dirs, so a broken layer cannot
+      // slip past — it threw in the gate first). Catalog ROLES are not touched: still data-only.
+      if (wantedSkillsLocal !== undefined) {
+        const layers = buildAtomLayers({
+          definition,
+          templatesRoot: join(HERE, "templates"),
+          roles: rolesData,
+          project: resolvedForSkills.project,
+          homeDir: homedir(),
+        });
+        const mats = catalogSkillMaterializations(layers, new Set(wantedSkillsLocal));
+        const byRoot = new Map<string, typeof mats>();
+        for (const m of mats) {
+          const arr = byRoot.get(m.templatesRoot) ?? [];
+          arr.push(m);
+          byRoot.set(m.templatesRoot, arr);
+        }
+        for (const [templatesRoot, group] of byRoot) {
+          const catOutcomes = writeSkillFiles(
+            root,
+            templatesRoot,
+            resolvedForSkills.project,
+            probe.workspace,
+            resolvedForSkills.envVar,
+            group.map((m) => m.spec),
+            { dryRun, adopt: (p: string) => (adopt.consider(p), adopt.has(p)) },
+          );
+          if (reportSkillOutcomes(emit, catOutcomes)) clobberBlocked = true;
+        }
+      }
     }
   }
 
@@ -2604,6 +2658,49 @@ async function runRolesCheckModels(): Promise<void> {
   );
 }
 
+// `catalog pull <source> [--overlay]` (phase 5, catalog-pull.ts): clone/update a git atom
+// catalog into the resolver's cache. Argument-shape errors exit 2 via usage(); a refused pull
+// (dirty cache, broken catalog, clone failure) is operational — exit 1, cache not activated.
+async function runCatalog(argv: string[]): Promise<void> {
+  const sub = argv[1];
+  if (sub === "--help" || sub === "-h") usage(0);
+  if (sub !== "pull") {
+    console.error(`catalog: expected "pull <source> [--overlay]"${sub ? `, got "${sub}"` : ""}`);
+    usage();
+  }
+  let source: string | undefined;
+  let overlay = false;
+  for (let i = 2; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === undefined) continue;
+    if (a === "--help" || a === "-h") usage(0);
+    else if (a === "--overlay") overlay = true;
+    else if (a.startsWith("-")) {
+      console.error(`catalog pull: unexpected argument: ${a}`);
+      usage();
+    } else if (source === undefined) source = a;
+    else {
+      console.error(`catalog pull: unexpected argument: ${a}`);
+      usage();
+    }
+  }
+  if (source === undefined || source.trim() === "") {
+    console.error("catalog pull: requires a <source> (git URL or local path)");
+    usage();
+  }
+  try {
+    const result = pullCatalog({ source, overlay, homeDir: homedir() });
+    log(
+      `catalog pull: ${result.action === "cloned" ? "cloned" : "updated"} '${source}' -> ${result.dir} ` +
+        `(${result.target}, ${result.atomCount} atom(s) validated${result.head ? `, HEAD ${result.head}` : ""})`,
+    );
+  } catch (e) {
+    if (e instanceof CatalogPullError) console.error(e.message);
+    else console.error(`catalog pull: hard failure — ${e instanceof Error ? e.message : String(e)}`);
+    exitWith(WIRE_EXIT.hard);
+  }
+}
+
 // Atom-profile verbs (phase 4): list / show / save / export / apply. `use` below keeps its
 // shipped roles.json meaning (set activeProfile) — atom-profile ACTIVATION is `profile
 // apply <name>` ≡ `apply --profile <name>`; see atom-profile.ts's header for the fork.
@@ -2692,7 +2789,7 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
     });
     const resolution = resolveAtomProfile(profile, layers, {
       roles: new Set(definition.roles.map((r) => r.slug)),
-      skills: new Set(PROJECT_SKILLS.map((s) => s.dir)),
+      skills: renderableSkillIds(layers),
     });
     return { roles, resolution };
   };
@@ -4548,6 +4645,10 @@ async function main(): Promise<void> {
   }
   if (isProfileCommand(argv)) {
     await runProfile(argv);
+    return;
+  }
+  if (isCatalogCommand(argv)) {
+    await runCatalog(argv);
     return;
   }
   if (isModelCommand(argv)) {

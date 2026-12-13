@@ -73,6 +73,9 @@ import {
 import { HARNESS_IDS } from "./harness-capabilities.ts";
 import { petboxDir } from "./petbox-dir.ts";
 import { resolveAgentRoles, type RolesFile } from "./roles.ts";
+import { PROJECT_SKILLS } from "./skill-files.ts";
+
+const KIT_SKILL_IDS = new Set(PROJECT_SKILLS.map((s) => s.dir));
 
 export type ProtocolMode = "full" | "pointer-only" | "off";
 export const PROTOCOL_MODES: readonly ProtocolMode[] = ["full", "pointer-only", "off"] as const;
@@ -431,6 +434,24 @@ export function resolveAtomProfile(
         status: "missing-required" as const,
         required: true,
         note: `resolved from ${res.source} but absent from the kit skill templates — phase-4 delivery renders only PROJECT_SKILLS templates; refusing rather than pretending it was delivered`,
+      };
+    }
+    // Phase 5: a skill the caller marked renderable while its winner is a NON-KIT layer is a
+    // catalog skill delivery materializes from the catalog payload (catalog-skills.ts) — the
+    // registry-level note from atoms.ts ("catalog payload not rendered in phase 4") would be a
+    // lie for it, so it is replaced here, keeping any profile-override note that followed it.
+    // Kit-renderable check above already excluded the only other substituted-skill case that
+    // keeps the phase-4 note (a catalog atom for a KIT skill id: source != kit but id in
+    // PROJECT_SKILLS — those stay substituted-not-rendered, delivery renders the kit template).
+    if (res.kind === "skill" && res.source !== undefined && res.source !== "kit" && !KIT_SKILL_IDS.has(res.id)) {
+      const overrideNote = res.note !== undefined && res.note.includes("profile override")
+        ? res.note.slice(res.note.indexOf("profile override"))
+        : undefined;
+      return {
+        ...res,
+        note:
+          `catalog skill materialized from the ${res.source} payload (phase 5) — ${res.provenance ?? "catalog atoms.json"}` +
+          (overrideNote !== undefined ? `; ${overrideNote}` : ""),
       };
     }
     return res;
