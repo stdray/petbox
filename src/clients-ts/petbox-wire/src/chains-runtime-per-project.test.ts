@@ -144,7 +144,7 @@ test("per-project runtime: apply(B) without chains leaves A's file intact and A'
 
     // Seed roles.json the way a real machine would (apply's own seeder on a fresh HOME),
     // then bind worker@opencode to the chain, preserving the seeded roster.
-    await runWire(["apply", "--offline", "--roles=project"], home, projA);
+    await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project"], home, projA);
     const rolesPath = join(home, ".petbox", "roles.json");
     if (!existsSync(rolesPath)) {
       writeFileSync(
@@ -160,7 +160,7 @@ test("per-project runtime: apply(B) without chains leaves A's file intact and A'
     setWorkerOpencodeModel(home, "chain:fast");
 
     // 1) Apply A with the chain → A's OWN file, candidates resolved; no global legacy file.
-    const runA = await runWire(["apply", "--offline", "--roles=project"], home, projA);
+    const runA = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project"], home, projA);
     assert.ok(existsSync(fileA), `A's per-project runtime file written. Output:\n${runA.out}`);
     assert.ok(runA.out.includes(join("wire-chains", "proj-a.json")), `apply A reports its own file path. Output:\n${runA.out}`);
     const runtimeA = JSON.parse(readFileSync(fileA, "utf8"));
@@ -174,13 +174,13 @@ test("per-project runtime: apply(B) without chains leaves A's file intact and A'
     // 2) Unbind the chain, apply B (registered, no chains) → B writes/deletes ONLY its
     // own (absent) file; A's file is byte-identical. Impossible-by-construction made visible.
     setWorkerOpencodeModel(home, "prov/m1");
-    const runB = await runWire(["apply", "--offline", "--roles=project"], home, projB);
+    const runB = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project"], home, projB);
     assert.equal(readFileSync(fileA, "utf8"), bytesA, `apply(B) must not touch A's runtime file. Output:\n${runB.out}`);
     assert.equal(existsSync(fileB), false, "B has no chains: no proj-b.json (and nothing else deleted)");
     assert.equal(existsSync(legacy), false, "still no legacy global file");
 
     // 3) Apply in an UNREGISTERED git dir (project scope): loud refusal, touches nothing.
-    const runC = await runWire(["apply", "--offline", "--roles=project"], home, projC);
+    const runC = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project"], home, projC);
     assert.match(runC.out, /chain runtime NOT written — no resolved registry project/);
     assert.equal(runC.status, WIRE_EXIT.ok, `null-key (unregistered) refusal stays an intentional skip, exit 0. Output:\n${runC.out}`);
     assert.deepEqual(readdirSync(runtimeDir), ["proj-a.json"], "unregistered apply wrote/removed no runtime file");
@@ -194,7 +194,7 @@ test("per-project runtime: apply(B) without chains leaves A's file intact and A'
 
     // 5) User-scope apply (chain re-bound): writes ONLY user.json; A's file still intact.
     setWorkerOpencodeModel(home, "chain:fast");
-    const runU = await runWire(["apply", "--offline", "--roles=user"], home, projA);
+    const runU = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=user"], home, projA);
     assert.ok(existsSync(fileUser), `user-scope runtime file written. Output:\n${runU.out}`);
     assert.deepEqual(JSON.parse(readFileSync(fileUser, "utf8")).agents.worker.candidates, [
       { providerID: "prov", id: "m1", variant: "low" },
@@ -212,7 +212,7 @@ test("per-project runtime: apply(B) without chains leaves A's file intact and A'
       { prefix: projB, project: "proj-b", envVar: ENV_B },
       { prefix: projC, project: "user", envVar: ENV_C },
     ]);
-    const runUserKey = await runWire(["apply", "--offline", "--roles=project"], home, projC);
+    const runUserKey = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project"], home, projC);
     assert.equal(runUserKey.status, WIRE_EXIT.incomplete, `project key "user" refusal must exit INCOMPLETE (4). Output:\n${runUserKey.out}`);
     assert.match(runUserKey.out, /project key "user" is REFUSED/);
     assert.match(runUserKey.out, /done, but INCOMPLETE/);
@@ -228,7 +228,7 @@ test("per-project runtime: apply(B) without chains leaves A's file intact and A'
       { prefix: projB, project: "proj-b", envVar: ENV_B },
       { prefix: projC, project: "../evil", envVar: ENV_C },
     ]);
-    const runUnsafe = await runWire(["apply", "--offline", "--roles=project"], home, projC);
+    const runUnsafe = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project"], home, projC);
     assert.equal(runUnsafe.status, WIRE_EXIT.incomplete, `unsafe-key refusal must exit INCOMPLETE (4). Output:\n${runUnsafe.out}`);
     assert.match(runUnsafe.out, /chain runtime NOT written/);
     assert.match(runUnsafe.out, /done, but INCOMPLETE/);

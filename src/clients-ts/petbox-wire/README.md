@@ -6,7 +6,7 @@ pi-subagents/agent-rules/petbox-pi config; `doctor` prints the full warning list
 — one command, no repo clone:
 
 ```bash
-npx petbox-wire <dir> <project> --key <KEY>
+npx petbox-wire <dir> <project> --key <KEY> --harness claude-code,opencode
 ```
 
 Full documentation: <https://petbox.3po.su/doc/wire>.
@@ -20,17 +20,17 @@ Full documentation: <https://petbox.3po.su/doc/wire>.
 
 | Command | What it does |
 | --- | --- |
-| `petbox-wire <dir> <project>` | **Minimal by default**: validate the key → persist it → copy the kit → register the directory → write per-project MCP configs → install the global protocol hooks → self-smoke. No roles/skills/`.gitignore` delivery. Pass `--harness <list>` and/or `--profile <name>` for full delivery (see Flags). Idempotent. |
+| `petbox-wire <dir> <project> --harness <list> [--profile <name>] [--force]` | **Full delivery, harness REQUIRED**: validate the key → persist it → copy the kit → register the directory → write per-project MCP configs + skills for the selected harnesses → install the global protocol hooks → self-smoke → deliver roles/skills/`.gitignore` (step 11). No `--harness` → exit 2 before anything is written (`--profile` alone does not satisfy it). Idempotent. |
 | `petbox-wire update` | Refresh only the stable kit under `~/.petbox/wire/` (exact mirror + orphan cleanup, content hash before → after). No keys, no registry, no hook reinstall, no MCP/skills, no sticky-flag reset. Does **not** compile agent files. |
-| `petbox-wire apply [--offline] [--harness <list>] [--skills-scope user\|project\|both]` | Compile the per-harness agent role files from the portable agent definition (built from files: base < user < project) + your local role→model binding. `--harness` filters delivery to those harnesses; `--skills-scope` overrides the profile's skill placement for this run. Unknown harness/scope exits 2. |
+| `petbox-wire apply --harness <list> [--offline] [--profile <name>] [--force] [--skills-scope user\|project\|both]` | Compile the per-harness agent role files from the portable agent definition (built from files: base < user < project) + your local role→model binding. `--harness` is **required** (same rule as `wire`; `--profile` alone does not satisfy it) and scopes the whole run; `--skills-scope` overrides the profile's skill placement. Unknown/missing harness or scope exits 2. Naming `pi` for roles/skills delivery requires `--force` (see Flags). |
 | `petbox-wire layers [dir...]` | Show the definition cascade: which layers exist, what each did to the roster, and which layer supplied every field. Read-only. |
 | `petbox-wire status [--offline]` | Print fact, not a verdict: per role × harness, the materialized artifact path, its bound model and where that model came from, plus a layers/roster/canon/skills summary. Read-only, never gates; `--offline` skips network lookups (the definition never needed one). Always exits 0 unless `status` itself crashes. |
 | `petbox-wire doctor [--offline]` | Gate (exit code is significant): resolves the agent definition from the file cascade (base < user < project) and checks it against every known harness, printing OK or each violation, plus the layers and their per-field provenance. A broken layer is a hard failure here, same as in `apply`. Also reports skill-file drift against the kit templates, the session-banner budget margin, and a tail of `~/.petbox/wire.log`. Network checks are skipped with an explicit reason when the server is unreachable; `--offline` skips them itself up front (skill-file drift and banner-budget checks) — the definition resolve and the truthfulness gate still run, because neither touches a network. |
 | `petbox-wire roles` | Print the active profile and its role→model bindings (`~/.petbox/roles.json`), each with the provider serving it and whether the kit or you set it. Offline; an empty store exits 0 — no model is ever invented. |
 | `petbox-wire roles export` | Write a bootstrap copy of `roles.json` to stdout (no secrets). Pipe it to a file on a new machine. |
 | `petbox-wire profile use <name>` | Set `activeProfile` in `~/.petbox/roles.json`. Compiles nothing — re-run `apply`. |
-| `petbox-wire model set <role> <model> [--agent <id>] [--profile <name>] [--allow-unknown-model]` | The only sanctioned way to write a role→model binding to `~/.petbox/roles.json`. Compiles nothing — prints `next: petbox-wire apply`. |
-| `petbox-wire model unset <role> [--agent <id>] [--profile <name>]` | Remove a role→model binding for the given agent/profile from `~/.petbox/roles.json`. Compiles nothing — re-run `apply` afterwards. |
+| `petbox-wire model set <role> <model> (--agent <id>|--all-agents) [--profile <name>] [--allow-unknown-model]` | The only sanctioned way to write a role→model binding to `~/.petbox/roles.json`. `--agent` is required (no default agent). Compiles nothing — prints `next: petbox-wire apply --harness <list>`. |
+| `petbox-wire model unset <role> (--agent <id>|--all-agents) [--profile <name>]` | Remove a role→model binding (`--agent` required, no default) for the given agent/profile from `~/.petbox/roles.json`. Compiles nothing — re-run `apply` afterwards. |
 
 `update`, `apply`, `status`, `doctor`, `roles`, `profile` and `model` take no `<dir> <project>`.
 
@@ -44,8 +44,9 @@ Full documentation: <https://petbox.3po.su/doc/wire>.
 | `--cleanup-legacy` | Remove a project's old per-project hook/plugin copies. |
 | `--telemetry` | Wire Claude Code OTLP export into the project (off by default; Claude Code only). |
 | `--telemetry-log <name>` | Target named log for telemetry (default `cc-telemetry`; created if missing). |
-| `--harness <list>` | Full delivery ONLY for these harnesses (comma list, repeatable): `claude-code`, `opencode`, `pi`. On bare `wire` its presence (or `--profile`) switches the minimal default OFF and delivers roles/skills/gitignore for the listed harnesses. On `apply` it filters roles/skills/MCP delivery. Unknown id → exit 2 naming the valid harnesses. |
-| `--profile <name>` | Deliver this atom profile (same manifest `apply --profile` uses). Counts as full delivery on bare `wire`. |
+| `--harness <list>` | **Required** on `wire`, `apply` and `profile apply` (comma list, repeatable): `claude-code`, `opencode`, `pi`. The selected harnesses are the run's whole scope — MCP registration AND roles/skills/gitignore delivery go only to them. Missing or unknown id → exit 2 naming the valid harnesses, before anything is written. `--profile` does not satisfy this requirement. |
+| `--profile <name>` | Deliver this atom profile (same manifest `apply --profile` uses), intersected with `--harness`. Still requires `--harness` alongside it. |
+| `--force` / `-f` | Confirm the author's pi config is in place, lifting the pi delivery gate: naming `pi` in `--harness` while roles/skills are delivered is refused (exit 2, requirements listed — tintinweb pi-subagents; agent-rules am-* prose; petbox-pi banner/canon; skills.mjs deltas wire does not apply; model/thinking belong to the Roles panel; `router/*` models pi-local, chain runtime opencode-only) unless `--force` confirms that config. MCP-only pi registration (`apply --only mcp --harness pi`) is not gated. `--force` bypasses nothing else (not `--adopt`, not a clobber refusal). |
 | `--skills-scope user\|project\|both` | Where GENERIC skills land: `user` (default — HOME surfaces: `~/.claude/skills`, `~/.config/opencode/skills`, `~/.pi/agent/skills`), `project` (project surfaces only), `both`. Overridden by the atom profile's `atoms.skillsScope` when neither flag nor profile names one. Project-scoped skills (`petbox`, `petbox-methodology`, `petbox-write-economy`, `petbox-node-authoring` — they bake `{{PROJECT}}`) ALWAYS stay project-side; doctor/apply name that explicitly. |
 | `--help`, `-h` | Usage banner, exit 0. |
 
@@ -109,8 +110,8 @@ your machine actually has.
 All three MCP configs reference the key by placeholder — the key itself is never written into a
 project file: claude-code (`.mcp.json`) and pi (`.pi/mcp.json`) use `type: http` with `${VAR}`
 (pi accepts only `stdio|http|streamable-http` and expands only `${VAR}`); opencode
-(`.opencode/opencode.json`) uses `type: remote` with `{env:VAR}`. With `--harness`, MCP files are
-written only for the listed harnesses — a bare minimal wire writes all three.
+(`.opencode/opencode.json`) uses `type: remote` with `{env:VAR}`. MCP files are
+written only for the listed `--harness` harnesses (which is required, so there is no bare-wire all-three default any more).
 
 **Where skills land** follows `--skills-scope` (default `user` for generic skills): generic skills
 write to the HOME surfaces above, project-scoped `{{PROJECT}}`-bearing skills always to the project

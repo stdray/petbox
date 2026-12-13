@@ -42,7 +42,7 @@ function runApply(
   extraArgs: string[],
   extraEnv: Record<string, string>,
 ): { stdout: string; stderr: string; status: number | null } {
-  const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--offline", ...extraArgs], {
+  const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode", "--offline", ...extraArgs], {
     cwd,
     encoding: "utf8",
     env: {

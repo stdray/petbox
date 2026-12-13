@@ -362,7 +362,7 @@ test("CLI: catalog pull clones; apply --profile materializes the catalog skill i
       "utf8",
     );
 
-    const run = await runWire(["apply", "--roles=project", "--profile", "withcat"], home, project);
+    const run = await runWire(["apply", "--harness", "claude-code,opencode", "--roles=project", "--profile", "withcat"], home, project);
     assert.equal(run.status, 0, run.out);
     assert.match(run.out, /skill:acme-catalog-skill — substituted/);
     assert.match(run.out, /catalog skill materialized/);

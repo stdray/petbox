@@ -99,7 +99,7 @@ function berth(prefix: string): { homeDir: string; projectDir: string } {
   return b;
 }
 
-test("PARITY: flag-less apply == explicit --only roles,skills,gitignore (byte-identical trees, no MCP/protocol)", async () => {
+test("PARITY: apply without --only (explicit --harness; a bare apply is now exit 2) == explicit --only roles,skills,gitignore (byte-identical trees, no MCP/protocol)", async () => {
   const fake = await startFakeServer();
   const a = berth("parity-a");
   const b = berth("parity-b");
@@ -107,10 +107,10 @@ test("PARITY: flag-less apply == explicit --only roles,skills,gitignore (byte-id
     writeRegistry(a.homeDir, a.projectDir, fake.baseUrl);
     writeRegistry(b.homeDir, b.projectDir, fake.baseUrl);
 
-    const plain = await runWire(["apply", "--roles=project"], a.homeDir, a.projectDir);
-    assert.equal(plain.status, WIRE_EXIT.ok, `flag-less apply must succeed:\n${plain.out}`);
+    const plain = await runWire(["apply", "--harness", "claude-code,opencode", "--roles=project"], a.homeDir, a.projectDir);
+    assert.equal(plain.status, WIRE_EXIT.ok, `no---only apply must succeed:\n${plain.out}`);
     const explicit = await runWire(
-      ["apply", "--roles=project", "--only", "roles,skills,gitignore"],
+      ["apply", "--harness", "claude-code,opencode", "--roles=project", "--only", "roles,skills,gitignore"],
       b.homeDir,
       b.projectDir,
     );
@@ -121,7 +121,7 @@ test("PARITY: flag-less apply == explicit --only roles,skills,gitignore (byte-id
     assert.deepEqual(
       [...treeA.keys()].sort(),
       [...treeB.keys()].sort(),
-      "flag-less and explicit-default applies must write the same file set",
+      "no---only and explicit-default applies must write the same file set",
     );
     for (const [rel, content] of treeA) {
       assert.equal(treeB.get(rel), content, `file ${rel} must be byte-identical between the two runs`);
@@ -145,7 +145,7 @@ test("PARITY: flag-less apply == explicit --only roles,skills,gitignore (byte-id
 test("SELECTION: --only roles writes role artifacts on both surfaces and no skills/MCP/gitignore", async () => {
   const { homeDir, projectDir } = berth("only-roles");
   try {
-    const { out, status } = await runWire(["apply", "--offline", "--roles=project", "--only", "roles"], homeDir, projectDir);
+    const { out, status } = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project", "--only", "roles"], homeDir, projectDir);
     assert.equal(status, WIRE_EXIT.ok, out);
     const tree = projectTree(projectDir);
     assert.ok(tree.has(".claude/agents/petbox-worker.md"));
@@ -164,7 +164,7 @@ test("SELECTION: --only skills writes skills and no roles/MCP/gitignore", async 
   const { homeDir, projectDir } = berth("only-skills");
   try {
     writeRegistry(homeDir, projectDir, fake.baseUrl);
-    const { out, status } = await runWire(["apply", "--roles=project", "--only", "skills"], homeDir, projectDir);
+    const { out, status } = await runWire(["apply", "--harness", "claude-code,opencode", "--roles=project", "--only", "skills"], homeDir, projectDir);
     assert.equal(status, WIRE_EXIT.ok, out);
     const tree = projectTree(projectDir);
     assert.ok(tree.has(".claude/skills/petbox-methodology/SKILL.md"), "skill written");
@@ -183,7 +183,7 @@ test("SELECTION: --only mcp registers petbox MCP for both harnesses and nothing 
   const { homeDir, projectDir } = berth("only-mcp");
   try {
     writeRegistry(homeDir, projectDir, fake.baseUrl);
-    const { out, status } = await runWire(["apply", "--offline", "--roles=project", "--only", "mcp"], homeDir, projectDir);
+    const { out, status } = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project", "--only", "mcp"], homeDir, projectDir);
     assert.equal(status, WIRE_EXIT.ok, out);
     const tree = projectTree(projectDir);
     const cc = tree.get(".mcp.json") ?? "";
@@ -205,7 +205,7 @@ test("SELECTION: --only mcp registers petbox MCP for both harnesses and nothing 
 test("SELECTION: --only protocol installs the global injection path and touches no project file", async () => {
   const { homeDir, projectDir } = berth("only-protocol");
   try {
-    const { out, status } = await runWire(["apply", "--offline", "--roles=project", "--only", "protocol"], homeDir, projectDir);
+    const { out, status } = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project", "--only", "protocol"], homeDir, projectDir);
     assert.equal(status, WIRE_EXIT.ok, out);
     assert.ok(existsSync(join(homeDir, ".config", "opencode", "plugins", "petbox.ts")), "opencode plugin shim written");
     assert.ok(existsSync(join(homeDir, ".petbox", "wire", "opencode-plugin.ts")), "stable kit copy refreshed first");
@@ -223,7 +223,7 @@ test("SELECTION: --except roles (defaults minus roles) writes skills+gitignore, 
   const { homeDir, projectDir } = berth("except-roles");
   try {
     writeRegistry(homeDir, projectDir, fake.baseUrl);
-    const { out, status } = await runWire(["apply", "--roles=project", "--except", "roles"], homeDir, projectDir);
+    const { out, status } = await runWire(["apply", "--harness", "claude-code,opencode", "--roles=project", "--except", "roles"], homeDir, projectDir);
     assert.equal(status, WIRE_EXIT.ok, out);
     const tree = projectTree(projectDir);
     assert.ok(tree.has(".claude/skills/petbox-methodology/SKILL.md"));
@@ -242,7 +242,7 @@ test("DRY-RUN: --only roles,skills,mcp,protocol --dry-run writes nothing and pri
   try {
     writeRegistry(homeDir, projectDir, fake.baseUrl);
     const { out, status } = await runWire(
-      ["apply", "--roles=project", "--only", "roles,skills,mcp,protocol", "--dry-run"],
+      ["apply", "--harness", "claude-code,opencode", "--roles=project", "--only", "roles,skills,mcp,protocol", "--dry-run"],
       homeDir,
       projectDir,
     );
@@ -273,7 +273,7 @@ test("DRY-RUN: --only roles,skills,mcp,protocol --dry-run writes nothing and pri
 test("REFUSAL: unknown component and empty selection exit 2 naming the valid components", async () => {
   const { homeDir, projectDir } = berth("refusals");
   try {
-    const unknown = await runWire(["apply", "--only", "roles,bogus"], homeDir, projectDir);
+    const unknown = await runWire(["apply", "--harness", "claude-code,opencode", "--only", "roles,bogus"], homeDir, projectDir);
     assert.equal(unknown.status, WIRE_EXIT.usage, unknown.out);
     assert.match(unknown.out, /bogus/);
     for (const id of ["roles", "skills", "protocol", "mcp", "gitignore"]) {
@@ -281,7 +281,7 @@ test("REFUSAL: unknown component and empty selection exit 2 naming the valid com
     }
     assert.equal(projectTree(projectDir).size, 0, "a refused selection writes nothing");
 
-    const empty = await runWire(["apply", "--only", "roles", "--except", "roles"], homeDir, projectDir);
+    const empty = await runWire(["apply", "--harness", "claude-code,opencode", "--only", "roles", "--except", "roles"], homeDir, projectDir);
     assert.equal(empty.status, WIRE_EXIT.usage, empty.out);
     assert.match(empty.out, /selection is empty/);
   } finally {
@@ -298,7 +298,7 @@ test("SELECTION: --only mcp on an unregistered project exits INCOMPLETE (4), wri
   try {
     // Deliberately NO registry entry for this project (no writeRegistry call).
     const { out, status } = await runWire(
-      ["apply", "--offline", "--roles=project", "--only", "mcp"],
+      ["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project", "--only", "mcp"],
       homeDir,
       projectDir,
     );
@@ -334,7 +334,7 @@ test("SELECTION: --only protocol under apply --all runs exactly once across proj
       "utf8",
     );
     const { out, status } = await runWire(
-      ["apply", "--all", "--offline", "--roles=project", "--only", "protocol"],
+      ["apply", "--harness", "claude-code,opencode", "--all", "--offline", "--roles=project", "--only", "protocol"],
       homeDir,
       projA,
     );

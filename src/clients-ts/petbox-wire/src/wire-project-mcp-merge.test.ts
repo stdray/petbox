@@ -71,7 +71,7 @@ async function runWireOnce(
   return new Promise<Run>((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      [WIRE_TS, projectDir, PROJECT, "--key", "fake-key-value"],
+      [WIRE_TS, projectDir, PROJECT, "--key", "fake-key-value", "--harness", "claude-code,opencode"],
       {
         cwd: projectDir,
         env: {

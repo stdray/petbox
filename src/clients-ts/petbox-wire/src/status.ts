@@ -303,7 +303,7 @@ export function formatRoleModelSource(
       line:
         `model=${source.model} (source: seed — default, not yet written to ${rolesPath()}) — ` +
         `change: \`petbox-wire model set ${role} <model> --agent ${harness}\` (writes the file now); ` +
-        `or run \`petbox-wire apply\`/\`wire\` to materialize this default as-is`,
+        `or run \`petbox-wire apply --harness ${harness}\`/\`wire --harness ${harness}\` to materialize this default as-is`,
     };
   }
   // "none" — always a problem, never a blank (task requirement).

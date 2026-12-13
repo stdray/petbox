@@ -398,7 +398,7 @@ function writePreloadLayer(projectDir: string): void {
 }
 
 function runApplyCli(cwd: string, homeDir: string, args: string[]): { out: string; status: number | null } {
-  const res = spawnSync(process.execPath, [WIRE_TS, "apply", ...args], {
+  const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode", ...args], {
     cwd,
     encoding: "utf8",
     env: { ...process.env, USERPROFILE: homeDir, HOME: homeDir, HOMEDRIVE: undefined, HOMEPATH: undefined },

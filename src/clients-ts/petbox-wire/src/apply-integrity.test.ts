@@ -94,7 +94,7 @@ function writeProjectLayer(root: string, files: Record<string, string>): string 
 }
 
 function runApply(cwd: string, homeDir: string, args: string[] = []): { out: string; status: number | null } {
-  const res = spawnSync(process.execPath, [WIRE_TS, "apply", ...args], {
+  const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode,pi", "--force", ...args], {
     cwd,
     encoding: "utf8",
     env: { ...process.env, USERPROFILE: homeDir, HOME: homeDir, HOMEDRIVE: undefined, HOMEPATH: undefined },

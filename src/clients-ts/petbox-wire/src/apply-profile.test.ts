@@ -114,7 +114,7 @@ test("apply --profile filters roles and skills inside their components", async (
     });
     // --roles=project: the machine default scope may be "user" (roles then render into the
     // harness user profiles under HOME) — these assertions are about the PROJECT tree.
-    const run = await runWire(["apply", "--roles=project", "--profile", "filt"], home, project);
+    const run = await runWire(["apply", "--harness", "claude-code,opencode", "--roles=project", "--profile", "filt"], home, project);
     assert.equal(run.status, WIRE_EXIT.ok, run.out);
     assert.match(run.out, /atom role:worker — resolved/);
 
@@ -141,7 +141,7 @@ test("apply --profile with a missing REQUIRED atom refuses (exit 1) and writes n
     writeProfile(home, "ghosty", {
       atoms: { roles: ["ghost-role"], protocol: "off", delivery: ["roles"], mcp: [] },
     });
-    const run = await runWire(["apply", "--offline", "--profile", "ghosty"], home, project);
+    const run = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--profile", "ghosty"], home, project);
     assert.equal(run.status, WIRE_EXIT.hard, run.out);
     assert.match(run.out, /required atom\(s\) missing/);
     assert.match(run.out, /role:ghost-role/);
@@ -178,7 +178,7 @@ test("apply --profile with a missing OPTIONAL dependency warns and continues (ex
     writeProfile(home, "withchain", {
       atoms: { roles: ["worker"], chains: ["fast"], protocol: "off", delivery: ["roles"], mcp: [] },
     });
-    const run = await runWire(["apply", "--offline", "--roles=project", "--profile", "withchain"], home, project, {
+    const run = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project", "--profile", "withchain"], home, project, {
       PETBOX_OVERLAY_DIR: overlay,
     });
     assert.equal(run.status, WIRE_EXIT.ok, run.out);
@@ -204,7 +204,7 @@ test("profile refusal with --only protocol,roles delivers NOTHING machine-global
       atoms: { roles: ["worker", "ghost-role"], protocol: "full", delivery: ["roles", "protocol"], mcp: [] },
     });
     const run = await runWire(
-      ["apply", "--offline", "--roles=project", "--only", "protocol,roles", "--profile", "ghost-protocol"],
+      ["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project", "--only", "protocol,roles", "--profile", "ghost-protocol"],
       home,
       project,
     );
@@ -234,7 +234,7 @@ test("a PRESENT-but-broken catalog layer fails apply --profile loudly (exit 1)",
     writeProfile(home, "workeronly", {
       atoms: { roles: ["worker"], protocol: "off", delivery: ["roles"], mcp: [] },
     });
-    const run = await runWire(["apply", "--offline", "--profile", "workeronly"], home, project, {
+    const run = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--profile", "workeronly"], home, project, {
       PETBOX_OVERLAY_DIR: overlay,
     });
     assert.equal(run.status, WIRE_EXIT.hard, run.out);
@@ -252,7 +252,7 @@ test("binding preferences are reported, never written: roles.json bytes are inva
   const project = makeGitWorkingTree(freshDir("petbox-wire-profile-proj-"));
   try {
     // Seed roles.json the way a real machine would (apply's own seeder: worker@claude-code=sonnet).
-    const seed = await runWire(["apply", "--offline"], home, project);
+    const seed = await runWire(["apply", "--harness", "claude-code,opencode", "--offline"], home, project);
     assert.equal(seed.status, WIRE_EXIT.ok, seed.out);
     const rolesPath = join(home, ".petbox", "roles.json");
     const before = readFileSync(rolesPath, "utf8");
@@ -262,7 +262,7 @@ test("binding preferences are reported, never written: roles.json bytes are inva
       atoms: { roles: ["worker"], protocol: "off", delivery: ["roles"], mcp: [] },
       bindings: { "worker@claude-code": "opus", "worker@opencode": "vendor/preferred-1" },
     });
-    const run = await runWire(["apply", "--offline", "--profile", "pref"], home, project);
+    const run = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--profile", "pref"], home, project);
     assert.equal(run.status, WIRE_EXIT.ok, run.out);
     assert.match(run.out, /binding preference worker@claude-code: profile wants 'opus', roles\.json has 'sonnet' — NOT written/);
     assert.match(run.out, /petbox-wire model set worker opus --agent claude-code/);
@@ -290,7 +290,7 @@ test("deselected skills are reported as LEFT IN PLACE, never swept by a profile 
     writeProfile(home, "oneskill", {
       atoms: { roles: ["worker"], skills: ["petbox-methodology"], protocol: "off", delivery: ["skills"], mcp: [] },
     });
-    const run = await runWire(["apply", "--offline", "--roles=project", "--profile", "oneskill"], home, project);
+    const run = await runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project", "--profile", "oneskill"], home, project);
     assert.equal(run.status, WIRE_EXIT.ok, run.out);
     assert.match(run.out, /does not select \d+ still-present skill director/);
     assert.match(run.out, /LEFT IN PLACE \(a profile apply never sweeps\)/);
@@ -307,7 +307,7 @@ test("profile save/export/show/list round-trip through the CLI", async () => {
   const home = freshDir("petbox-wire-profile-home-");
   const project = makeGitWorkingTree(freshDir("petbox-wire-profile-proj-"));
   try {
-    const seed = await runWire(["apply", "--offline"], home, project);
+    const seed = await runWire(["apply", "--harness", "claude-code,opencode", "--offline"], home, project);
     assert.equal(seed.status, WIRE_EXIT.ok, seed.out);
 
     const save = await runWire(

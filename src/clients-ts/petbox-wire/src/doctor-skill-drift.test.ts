@@ -230,7 +230,7 @@ test("doctor (online) names a foreign (BLOCKED) skill file distinctly from one t
     assert.ok(out.includes(foreignPath), `expected the foreign path (${foreignPath}) named. Full output:\n${out}`);
     assert.match(
       out,
-      /skill files — 1 file\(s\) drifted from the current template \(run `petbox-wire apply` to refresh\):/,
+      /skill files — 1 file\(s\) drifted from the current template \(run `petbox-wire apply --harness <list>` to refresh\):/,
       `Full output:\n${out}`,
     );
     assert.match(out, /BLOCKED — a foreign \(non-PetBox\) file sits here/, `Full output:\n${out}`);
@@ -273,7 +273,7 @@ test("doctor (online) catches drift in an extraFiles sibling asset (validate-bod
 
     assert.match(
       out,
-      /skill files — 1 file\(s\) drifted from the current template \(run `petbox-wire apply` to refresh\):/,
+      /skill files — 1 file\(s\) drifted from the current template \(run `petbox-wire apply --harness <list>` to refresh\):/,
       `Full output:\n${out}`,
     );
     assert.ok(out.includes(assetPath), `expected the drifted asset path (${assetPath}) named. Full output:\n${out}`);

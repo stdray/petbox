@@ -119,7 +119,7 @@ test("apply --roles=user: renders roles ONCE into the three harness profiles and
       plantOwnedRole(proj, [".opencode", "agent"], "petbox-worker.md"),
     ];
 
-    const run = runWire(["apply", "--offline", "--roles=user"], homeDir, proj);
+    const run = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--roles=user"], homeDir, proj);
     assert.equal(run.status, WIRE_EXIT.ok, `expected exit 0; output:\n${run.out}`);
 
     // 15 = 5 declared roles x 3 harness profiles. The whole point of the card: not 90.
@@ -166,7 +166,7 @@ test("apply with NO --roles flag and NO wire.json (real upgrade path): the new u
     assert.equal(existsSync(join(homeDir, ".petbox", "wire.json")), false, "precondition: no policy file yet");
 
     // The exact command an upgraded machine actually runs: bare `apply`, no --roles, no config.
-    const run = runWire(["apply", "--offline"], homeDir, proj);
+    const run = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline"], homeDir, proj);
     assert.equal(run.status, WIRE_EXIT.ok, `expected exit 0; output:\n${run.out}`);
     assert.match(run.out, /roles → user scope \(from default\)/, `output:\n${run.out}`);
 
@@ -206,7 +206,7 @@ test("apply --roles=user: foreign files in the harness profile and in the projec
       "---\nname: petbox-worker\n---\nhand-written, no marker\n",
     );
 
-    const run = runWire(["apply", "--offline", "--roles=user"], homeDir, proj);
+    const run = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--roles=user"], homeDir, proj);
 
     for (const s of strangers) {
       assert.equal(existsSync(s.path), true, `${s.path} was deleted`);
@@ -230,13 +230,13 @@ test("apply --roles=user: the policy is remembered, so a later PLAIN apply does 
   try {
     writeRegistry(homeDir, [{ prefix: proj, project: "norm-c", envVar: "PETBOX_NORM_C_API_KEY" }]);
 
-    const first = runWire(["apply", "--offline", "--roles=user"], homeDir, proj);
+    const first = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--roles=user"], homeDir, proj);
     assert.equal(first.status, WIRE_EXIT.ok, `output:\n${first.out}`);
     assert.equal(loadWireConfig(homeDir).roleScope, "user");
 
     // No flag this time. Without the persisted policy this would write 15 role files back into
     // the project — the exact regression the card's item 1 is guarding against.
-    const second = runWire(["apply", "--offline"], homeDir, proj);
+    const second = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline"], homeDir, proj);
     assert.equal(second.status, WIRE_EXIT.ok, `output:\n${second.out}`);
     assert.match(second.out, /roles → user scope \(from config\)/);
     assert.deepEqual(projectRoleFiles(proj), [], `a plain apply re-created project role copies:\n${second.out}`);
@@ -253,7 +253,7 @@ test("apply --roles=user --dry-run: writes nothing at all, and does NOT persist 
     writeRegistry(homeDir, [{ prefix: proj, project: "norm-d", envVar: "PETBOX_NORM_D_API_KEY" }]);
     const owned = plantOwnedRole(proj, [".claude", "agents"], "petbox-worker.md");
 
-    const run = runWire(["apply", "--offline", "--roles=user", "--dry-run"], homeDir, proj);
+    const run = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--roles=user", "--dry-run"], homeDir, proj);
     assert.equal(run.status, WIRE_EXIT.ok, `output:\n${run.out}`);
     assert.equal(userRoleFileCount(homeDir), 0, "a dry run must not create any user-scope file");
     assert.equal(existsSync(owned), true, "a dry run must not delete a project role copy");
@@ -280,10 +280,10 @@ test("apply --all --roles=user twice: the second run changes nothing, every role
     ]);
     plantOwnedRole(projA, [".claude", "agents"], "petbox-worker.md");
 
-    const first = runWire(["apply", "--all", "--offline", "--roles=user"], homeDir, projA);
+    const first = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--all", "--offline", "--roles=user"], homeDir, projA);
     assert.equal(first.status, WIRE_EXIT.ok, `output:\n${first.out}`);
 
-    const second = runWire(["apply", "--all", "--offline", "--roles=user"], homeDir, projA);
+    const second = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--all", "--offline", "--roles=user"], homeDir, projA);
     assert.equal(second.status, WIRE_EXIT.ok, `output:\n${second.out}`);
     // Nothing written, nothing removed, anywhere — the roles pass and both project passes.
     const writeLines = second.out.split("\n").filter((l) => / would write | would remove |: wrote |: removed /.test(l));
@@ -307,7 +307,7 @@ test("apply --dry-run: the number of 'would write' LINES equals the summary's ow
   try {
     writeRegistry(homeDir, [{ prefix: proj, project: "count-a", envVar: "PETBOX_COUNT_A_API_KEY" }]);
 
-    const run = runWire(["apply", "--offline", "--roles=project", "--dry-run"], homeDir, proj);
+    const run = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--roles=project", "--dry-run"], homeDir, proj);
     assert.equal(run.status, WIRE_EXIT.ok, `output:\n${run.out}`);
 
     const lines = run.out.split("\n");
@@ -371,14 +371,14 @@ test("--adopt: an unmarked file at the NAMED path is overwritten; a second one i
     );
 
     // Without --adopt both are refused and the run is a hard failure.
-    const bare = runWire(["apply", "--offline", "--roles=project"], homeDir, proj);
+    const bare = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--roles=project"], homeDir, proj);
     assert.equal(bare.status, WIRE_EXIT.hard, `output:\n${bare.out}`);
     assert.deepEqual(readFileSync(named.path), named.bytes);
     assert.deepEqual(readFileSync(notNamed.path), notNamed.bytes);
 
     // With --adopt on exactly one path: that one is written, the other is STILL refused, and the
     // run still exits 1. There is no bulk mode and no --force.
-    const adopted = runWire(["apply", "--offline", "--roles=project", "--adopt", named.path], homeDir, proj);
+    const adopted = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--roles=project", "--adopt", named.path], homeDir, proj);
     assert.equal(adopted.status, WIRE_EXIT.hard, `the un-named refusal must still fail the run:\n${adopted.out}`);
     assert.match(adopted.out, /ADOPTED/);
     assert.notDeepEqual(readFileSync(named.path), named.bytes, "the named path should have been overwritten");
@@ -401,7 +401,7 @@ test("--adopt: a `petbox: manual` declaration outranks it — the project's own 
       `---\nname: petbox-worker\n${PETBOX_MANUAL_HASH_LINE}\n---\nthe project owns this path\n`,
     );
 
-    const run = runWire(["apply", "--offline", "--adopt", declared.path], homeDir, proj);
+    const run = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--adopt", declared.path], homeDir, proj);
     assert.deepEqual(readFileSync(declared.path), declared.bytes, "a `petbox: manual` file was overwritten by --adopt");
     assert.equal(run.status, WIRE_EXIT.hard, `output:\n${run.out}`);
   } finally {
@@ -417,7 +417,7 @@ test("--adopt: a path apply never considered is reported and fails the run, neve
     writeRegistry(homeDir, [{ prefix: proj, project: "adopt-c", envVar: "PETBOX_ADOPT_C_API_KEY" }]);
     const bogus = join(proj, ".claude", "agents", "petbox-nope-typo.md");
 
-    const run = runWire(["apply", "--offline", "--adopt", bogus], homeDir, proj);
+    const run = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--adopt", bogus], homeDir, proj);
     assert.equal(run.status, WIRE_EXIT.hard, `a typo'd --adopt must not pass silently:\n${run.out}`);
     assert.match(run.out, /never considered/);
     assert.match(run.out, /petbox-nope-typo\.md/);
@@ -432,7 +432,7 @@ test("--adopt: a relative path is refused up front (it would resolve against the
   const proj = makeGitWorkingTree(freshDir("petbox-norm-adopt-rel-proj-"));
   try {
     writeRegistry(homeDir, [{ prefix: proj, project: "adopt-d", envVar: "PETBOX_ADOPT_D_API_KEY" }]);
-    const run = runWire(["apply", "--offline", "--adopt", ".claude/agents/petbox-worker.md"], homeDir, proj);
+    const run = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--adopt", ".claude/agents/petbox-worker.md"], homeDir, proj);
     assert.equal(run.status, WIRE_EXIT.usage, `output:\n${run.out}`);
     assert.match(run.out, /ABSOLUTE path/);
   } finally {
@@ -514,7 +514,7 @@ test("gitignore policy: apply writes the managed block into the project's .gitig
     if (init.status !== 0) return; // no git on this machine — the policy has nothing to apply to
     writeFileSync(join(proj, ".gitignore"), "# mine\nbuild/\n", "utf8");
 
-    const first = runWire(["apply", "--offline", "--roles=user"], homeDir, proj);
+    const first = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--roles=user"], homeDir, proj);
     assert.equal(first.status, WIRE_EXIT.ok, `output:\n${first.out}`);
     const gi = readFileSync(join(proj, ".gitignore"), "utf8");
     assert.match(gi, /^# mine\nbuild\/\n/, "the project's own lines must survive untouched");
@@ -530,7 +530,7 @@ test("gitignore policy: apply writes the managed block into the project's .gitig
     }
     assert.ok(gi.includes("\n.claude/skills/petbox/\n"));
 
-    const second = runWire(["apply", "--offline", "--roles=user"], homeDir, proj);
+    const second = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--offline", "--roles=user"], homeDir, proj);
     assert.equal(second.status, WIRE_EXIT.ok, `output:\n${second.out}`);
     assert.equal(readFileSync(join(proj, ".gitignore"), "utf8"), gi, "a second apply must not touch .gitignore");
     assert.match(second.out, /\.gitignore unchanged/);

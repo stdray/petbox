@@ -73,7 +73,7 @@ test("decision 1: a full wire run with the key already live in the environment w
   const { port } = server.address() as AddressInfo;
 
   try {
-    const run = await runWire([projectDir, PROJECT], {
+    const run = await runWire([projectDir, PROJECT, "--harness", "claude-code,opencode"], {
       ...process.env,
       USERPROFILE: homeDir,
       HOME: homeDir,
@@ -129,7 +129,7 @@ test("decision 2: a project already wired with a REFERENCE, re-run with that env
   // Deliberately NO PETBOX_WIRE_TEST_LOOPBACK_BASE_URL and no fake server: this run must never
   // reach step 3's network call at all.
 
-  const run = await runWire([projectDir, PROJECT], cleanEnv);
+  const run = await runWire([projectDir, PROJECT, "--harness", "claude-code,opencode"], cleanEnv);
   const out = run.stdout + run.stderr;
 
   try {

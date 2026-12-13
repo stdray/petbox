@@ -105,7 +105,7 @@ function writeOnlineRegistry(homeDir: string, projectDir: string, project: strin
 
 function runApplyOnline(cwd: string, homeDir: string): Promise<{ stdout: string; stderr: string; status: number | null }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [WIRE_TS, "apply", "--roles=project"], {
+    const child = spawn(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode", "--roles=project"], {
       cwd,
       env: {
         ...process.env,
@@ -125,7 +125,7 @@ function runApplyOnline(cwd: string, homeDir: string): Promise<{ stdout: string;
 }
 
 function runApplyOffline(cwd: string, homeDir: string): { stdout: string; stderr: string; status: number | null } {
-  const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--offline"], {
+  const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode", "--offline"], {
     cwd,
     encoding: "utf8",
     env: {

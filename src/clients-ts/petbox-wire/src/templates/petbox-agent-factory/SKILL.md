@@ -40,8 +40,8 @@ Owner axis is `$HOME`; definitions are portable across machines, models are not.
    ```bash
    npx petbox-wire roles
    npx petbox-wire profile use <name>
-   npx petbox-wire model set <role> <model> [--agent <id>] [--profile <name>]
-   npx petbox-wire model unset <role> [--agent <id>] [--profile <name>]
+   npx petbox-wire model set <role> <model> --agent <id> [--profile <name>]   # --agent is REQUIRED (or --all-agents); there is no default agent
+   npx petbox-wire model unset <role> --agent <id> [--profile <name>]   # --agent is REQUIRED (or --all-agents)
    ```
    `model set` is the ONLY command-line way to write a binding — validated against the target
    harness's model-id policy (harness-models.ts) so a foreign-harness id (e.g. a droid `custom:*`
@@ -55,7 +55,7 @@ Owner axis is `$HOME`; definitions are portable across machines, models are not.
    Doctor reports truthfulness violations (role + capability + harness). Exit 3 on a violation — fix before apply.
 4. Materialize:
    ```bash
-   npx petbox-wire apply
+   npx petbox-wire apply --harness <list>   # REQUIRED (no default harness set); add --force when pi is named
    ```
    Apply writes per-harness agent files from the definition + local binding; `model:` only when bound. Any harness violation blocks all writes.
 
@@ -63,7 +63,7 @@ Owner axis is `$HOME`; definitions are portable across machines, models are not.
 
 | Command | Effect |
 | --- | --- |
-| `npx petbox-wire apply` | Compile per-harness agent artifacts from definition + binding |
+| `npx petbox-wire apply --harness <list>` | Compile per-harness agent artifacts from definition + binding (`--harness` required; pi delivery needs `--force`) |
 | `npx petbox-wire update` | Refresh only the stable kit under `~/.petbox/wire/` (hooks/scripts/templates) |
 
 `update` does **not** rebuild agent artifacts. After a kit-text change that includes this

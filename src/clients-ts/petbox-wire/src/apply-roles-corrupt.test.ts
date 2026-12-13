@@ -31,7 +31,8 @@ function runCli(
   cwd: string,
   homeDir: string,
 ): { stdout: string; stderr: string; status: number | null } {
-  const res = spawnSync(process.execPath, [WIRE_TS, subcommand, "--offline"], {
+  const argv = subcommand === "apply" ? ["apply", "--harness", "claude-code,opencode", "--offline"] : [subcommand, "--offline"];
+  const res = spawnSync(process.execPath, [WIRE_TS, ...argv], {
     cwd,
     encoding: "utf8",
     env: {

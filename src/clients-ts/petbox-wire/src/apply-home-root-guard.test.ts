@@ -102,7 +102,7 @@ test("apply --roles=user from HOME: removals=0, the profile survives, and the ou
   // working tree, so resolveApplyRoot falls back to cwd and root becomes HOME itself.
   const homeDir = freshDir("petbox-home-guard-home-");
   try {
-    const { out, status } = runWire(["apply", "--roles=user"], homeDir, homeDir);
+    const { out, status } = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=user"], homeDir, homeDir);
 
     assert.equal(status, WIRE_EXIT.ok, `expected a clean run. Full output:\n${out}`);
     assert.match(out, /root=.*\(via cwd\)/, `the fallback must still be reported honestly. Full output:\n${out}`);
@@ -150,7 +150,7 @@ test("PER HARNESS: claude-code is skipped, opencode is NOT — and opencode's re
     const stale = join(opencodeProjectDir, "petbox-worker.md");
     writeFileSync(stale, "---\nname: petbox-worker\n# petbox: managed\n---\n\nstale project copy\n", "utf8");
 
-    const { out, status } = runWire(["apply", "--roles=user"], homeDir, homeDir);
+    const { out, status } = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=user"], homeDir, homeDir);
     assert.equal(status, WIRE_EXIT.ok, `Full output:\n${out}`);
 
     assert.match(out, /sweep SKIPPED for claude-code/, `Full output:\n${out}`);
@@ -195,7 +195,7 @@ test("CASE: HOME and root spelled in DIFFERENT cases name one directory — the 
 
     // HOME lowercased, cwd in the filesystem's own casing: the comparison's two sides now disagree
     // as STRINGS while naming one directory.
-    const { out, status } = runWire(["apply", "--roles=user"], mangled, homeDir);
+    const { out, status } = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=user"], mangled, homeDir);
 
     assert.equal(status, WIRE_EXIT.ok, `Full output:\n${out}`);
     // The trap is really set: the profile dir is printed lowercase, root is printed canonical.
@@ -225,7 +225,7 @@ test("apply (project scope) from a NON-GIT directory: REFUSED, exit 1, nothing w
   const homeDir = freshDir("petbox-scatter-home-");
   const looseDir = freshDir("petbox-scatter-loose-"); // deliberately NOT a repository
   try {
-    const { out, status } = runWire(["apply", "--roles=project"], homeDir, looseDir);
+    const { out, status } = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=project"], homeDir, looseDir);
 
     assert.equal(status, WIRE_EXIT.hard, `a refusal must be visible in the exit code. Full output:\n${out}`);
     assert.match(out, /REFUSED/, `Full output:\n${out}`);
@@ -263,7 +263,7 @@ test("BOUNDARY: a FRESH CLONE (a git tree, not in the registry) still applies ex
   const homeDir = freshDir("petbox-freshclone-home-");
   const cloneDir = makeGitWorkingTree(freshDir("petbox-freshclone-proj-"));
   try {
-    const { out, status } = runWire(["apply", "--roles=project"], homeDir, cloneDir);
+    const { out, status } = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=project"], homeDir, cloneDir);
 
     assert.equal(status, WIRE_EXIT.ok, `a fresh clone must keep working. Full output:\n${out}`);
     assert.doesNotMatch(out, /REFUSED/, `the scatter guard must not fire on a real checkout. Full output:\n${out}`);
@@ -293,7 +293,7 @@ test("BOUNDARY: a SUBDIRECTORY of a checkout is not a fallback — root climbs t
     const deep = join(cloneDir, "src", "nested");
     mkdirSync(deep, { recursive: true });
 
-    const { out, status } = runWire(["apply", "--roles=project"], homeDir, deep);
+    const { out, status } = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=project"], homeDir, deep);
 
     assert.equal(status, WIRE_EXIT.ok, `Full output:\n${out}`);
     assert.doesNotMatch(out, /REFUSED/, `Full output:\n${out}`);
@@ -316,7 +316,7 @@ test("BOUNDARY: --roles=user from a non-git directory is NOT refused — it need
   const homeDir = freshDir("petbox-userscope-home-");
   const looseDir = freshDir("petbox-userscope-loose-");
   try {
-    const { out, status } = runWire(["apply", "--roles=user"], homeDir, looseDir);
+    const { out, status } = runWire(["apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=user"], homeDir, looseDir);
 
     assert.equal(status, WIRE_EXIT.ok, `Full output:\n${out}`);
     assert.doesNotMatch(out, /REFUSED/, `Full output:\n${out}`);

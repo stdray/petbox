@@ -90,7 +90,7 @@ test(
       writeProjectLayer(projSystem, "system");
       writeProjectLayer(projPochtar, "pochtar");
 
-      const first = runWire(projSystem, homeDir, ["apply", "--roles=user"]);
+      const first = runWire(projSystem, homeDir, ["apply", "--harness", "claude-code,opencode", "--roles=user"]);
       assert.equal(first.status, WIRE_EXIT.ok, `run from the $system-shaped dir failed; output:\n${first.out}`);
       const afterSystem = snapshotUserRoleFiles(homeDir);
       assert.equal(Object.keys(afterSystem).length, 10, `expected 10 files; output:\n${first.out}`);
@@ -109,7 +109,7 @@ test(
       assert.match(first.out, /roles:user\]: layers=2: base\[kit v[^\]]*\] .*default-agents\.json {2}< {2}user\[overlay\]/, `output:\n${first.out}`);
       assert.doesNotMatch(first.out, /roles:user\].*project\[overlay\]/, `output:\n${first.out}`);
 
-      const second = runWire(projPochtar, homeDir, ["apply", "--roles=user"]);
+      const second = runWire(projPochtar, homeDir, ["apply", "--harness", "claude-code,opencode", "--roles=user"]);
       assert.equal(second.status, WIRE_EXIT.ok, `run from the pochtar-shaped dir failed; output:\n${second.out}`);
       const afterPochtar = snapshotUserRoleFiles(homeDir);
 
@@ -131,7 +131,7 @@ test("apply --roles=user --offline: an UNREGISTERED cwd with no layers at all st
   const homeDir = freshDir("petbox-cwd-indep-unreg-home-");
   const proj = freshDir("petbox-cwd-indep-unreg-proj-"); // never written to projects.json
   try {
-    const run = runWire(proj, homeDir, ["apply", "--offline", "--roles=user"]);
+    const run = runWire(proj, homeDir, ["apply", "--harness", "claude-code,opencode", "--offline", "--roles=user"]);
     assert.equal(run.status, WIRE_EXIT.ok, `output:\n${run.out}`);
     const files = snapshotUserRoleFiles(homeDir);
     assert.equal(Object.keys(files).length, 10, `output:\n${run.out}`);

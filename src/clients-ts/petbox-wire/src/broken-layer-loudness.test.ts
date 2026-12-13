@@ -55,7 +55,7 @@ test("apply: a broken layer is a HARD refusal — exit 1, the absolute path and 
   const projectDir = makeGitWorkingTree(freshDir("petbox-broken-proj-"));
   try {
     const broken = writeBrokenProjectLayer(projectDir);
-    const res = spawnSync(process.execPath, [WIRE_TS, "apply"], {
+    const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode,pi", "--force"], {
       cwd: projectDir,
       encoding: "utf8",
       env: { ...process.env, USERPROFILE: homeDir, HOME: homeDir, HOMEDRIVE: undefined, HOMEPATH: undefined },
@@ -88,14 +88,14 @@ test("apply: a broken layer discovered on a SECOND run leaves the artifacts from
   const projectDir = makeGitWorkingTree(freshDir("petbox-broken-proj-"));
   try {
     const env = { ...process.env, USERPROFILE: homeDir, HOME: homeDir, HOMEDRIVE: undefined, HOMEPATH: undefined };
-    const first = spawnSync(process.execPath, [WIRE_TS, "apply", "--roles=project"], { cwd: projectDir, encoding: "utf8", env });
+    const first = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=project"], { cwd: projectDir, encoding: "utf8", env });
     assert.equal(first.status, WIRE_EXIT.ok, `setup:\n${(first.stdout ?? "") + (first.stderr ?? "")}`);
     const artifact = join(projectDir, agentFilesDir("claude-code"), "petbox-worker.md");
     const before = readFileSync(artifact, "utf8");
     assert.ok(before.includes(PETBOX_MARKER_HASH_LINE), "setup: the artifact must be one of ours");
 
     writeBrokenProjectLayer(projectDir);
-    const second = spawnSync(process.execPath, [WIRE_TS, "apply", "--roles=project"], { cwd: projectDir, encoding: "utf8", env });
+    const second = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=project"], { cwd: projectDir, encoding: "utf8", env });
     assert.equal(second.status, WIRE_EXIT.hard, `${(second.stdout ?? "") + (second.stderr ?? "")}`);
     assert.equal(readFileSync(artifact, "utf8"), before, "a refused run modified an existing artifact");
   } finally {
@@ -122,7 +122,7 @@ test("apply --roles=user: when the USER pass already wrote and the PROJECT pass 
       JSON.stringify({ slug: "reserve", removed: true, reason: "test" }),
       "utf8",
     );
-    const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--roles=user"], {
+    const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=user"], {
       cwd: projectDir,
       encoding: "utf8",
       env: { ...process.env, USERPROFILE: homeDir, HOME: homeDir, HOMEDRIVE: undefined, HOMEPATH: undefined },
@@ -152,7 +152,7 @@ test("apply --roles=user on a CLEAN run says nothing about partiality — the re
   const homeDir = freshDir("petbox-partial-clean-home-");
   const projectDir = makeGitWorkingTree(freshDir("petbox-partial-clean-proj-"));
   try {
-    const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--roles=user"], {
+    const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode,pi", "--force", "--roles=user"], {
       cwd: projectDir,
       encoding: "utf8",
       env: { ...process.env, USERPROFILE: homeDir, HOME: homeDir, HOMEDRIVE: undefined, HOMEPATH: undefined },

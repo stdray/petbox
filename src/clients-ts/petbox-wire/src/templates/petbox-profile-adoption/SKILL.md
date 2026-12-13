@@ -29,7 +29,10 @@ proposals in ordinary words («давай», «не надо», «а что эт
 step below (anything that writes a file, a binding, a catalog, or a remote), state what you
 are about to do and get the owner's explicit confirm; read-only inventory needs no confirm.
 Never ask the owner to type a petbox-wire flag or a `model set` command — those are your
-tool, not their homework. On a clean machine (project already wired, no profiles yet) walk
+tool, not their homework.
+Delivery commands (`wire`, `apply`, `profile apply`) now REQUIRE an explicit `--harness <list>`
+— a profile alone does not choose a harness — and naming `pi` for roles/skills delivery requires
+`--force` (the pi author-config confirmation); say both plainly when you propose a delivery step. On a clean machine (project already wired, no profiles yet) walk
 these three phases in order; §1–§7 below are the reference mechanics each phase uses.
 
 ### 0.1 Inventory — show what this machine already has
@@ -255,7 +258,7 @@ shared/team directory.
 
 ```
 npx petbox-wire doctor --profile <name>
-npx petbox-wire apply --profile <name> --dry-run
+npx petbox-wire apply --profile <name> --harness <list> --dry-run   # --harness required even for a preview; add --force when pi is named
 ```
 
 Read the reports back to the owner: every `missing-required` atom refuses the real apply
@@ -299,7 +302,7 @@ When the owner arrives with a working hand-wired setup and wants it captured as 
 ## 6. Apply — only on the owner's word
 
 ```
-npx petbox-wire apply --profile <name>
+npx petbox-wire apply --profile <name> --harness <list>   # --harness is required, --profile alone does not satisfy it; add --force when pi is named
 ```
 
 No other step in this skill writes project files. If the owner declines or defers, the saved
@@ -317,6 +320,9 @@ catalogs differ, and some of whose free models exist only inside the opencode ha
 ```
 npx petbox-wire profile derive <source> <new-name> --harness <harness>
 ```
+
+Deriving only rewrites the manifest; DELIVERING a derived pi profile (`apply`/`wire` with
+`--harness pi`) additionally needs `--force` — the pi author-config gate (see §0).
 
 `<source>` may be a local profile, an overlay profile, or a catalog example profile
 (`<public-catalog>/profiles/<name>.json` — see `profile list` for exact names/sources).

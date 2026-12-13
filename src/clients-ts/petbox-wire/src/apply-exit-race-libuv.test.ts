@@ -87,7 +87,7 @@ function runApplyOnline(
   homeDir: string,
 ): Promise<{ stdout: string; stderr: string; status: number | null }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [WIRE_TS, "apply", "--roles=project"], {
+    const child = spawn(process.execPath, [WIRE_TS, "apply", "--harness", "claude-code,opencode", "--roles=project"], {
       cwd,
       env: {
         ...process.env,

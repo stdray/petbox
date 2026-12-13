@@ -118,7 +118,7 @@ async function wireAgainst(
     cwd: projectDir,
     homeDir,
     baseUrl,
-    args: [projectDir, PROJECT, "--key", "fake-key-value", ...extraArgs],
+    args: [projectDir, PROJECT, "--key", "fake-key-value", "--harness", "claude-code,opencode", ...extraArgs],
   });
   return {
     run,

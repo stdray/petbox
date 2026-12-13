@@ -346,12 +346,19 @@ type Args = {
   cleanupLegacy: boolean;
   telemetry: boolean;
   telemetryLog: string;
-  /** `--harness <list>` (card wire-minimal-default-pi-target A/B): absent = the bare-wire
-   * MINIMAL default (no roles/skills/gitignore delivery at all); present = full delivery
-   * filtered to these harnesses. */
+  /** `--harness <list>` (card wire-harness-required-pi-force): REQUIRED on `wire` unless
+   * `--profile` is given (bare wire without either exits 2 in parseArgs, before anything is
+   * written or fetched). Present = this run's scope: MCP registration AND roles/skills/
+   * gitignore delivery only for these harnesses. */
   harness?: readonly HarnessId[];
-  /** `--profile <name>` (bare wire): full delivery of this atom profile. */
+  /** `--profile <name>` (wire): full delivery of this atom profile — itself the explicit
+   * choice that satisfies the --harness requirement; combined with `--harness` the harness
+   * list filters that profile's delivery (the same intersection `apply` computes). */
   profile?: string;
+  /** `--force`/`-f`: confirm the author pi config is in place, lifting the pi delivery gate
+   * (see refusePiDeliveryWithoutForce). Pi acknowledgement ONLY — it bypasses nothing else
+   * (not --adopt, not a clobber refusal, not a broken layer). */
+  force: boolean;
   /** `--skills-scope` (bare wire symmetry with apply; profile field otherwise decides). */
   skillsScope?: SkillsScope;
 };
@@ -395,6 +402,29 @@ function logPiTargetWarnings(label: string): void {
   }
 }
 
+/**
+ * The pi delivery gate (card wire-harness-required-pi-force; owner decision 2026-12-13).
+ * Fires when pi is named EXPLICITLY in `--harness` AND this run actually delivers pi
+ * roles/skills: pi works only with the author's correct config — tintinweb pi-subagents;
+ * agent-rules with am-* prose (not replicated by wire); petbox-pi for the session
+ * banner/canon; skills.mjs deltas wire does not apply; model/thinking belong to the Roles
+ * panel merge; router/* models are pi-local and chain runtime is opencode-only. Without
+ * `--force`/`-f` (the confirmation that config is present) the run is REFUSED here — exit 2
+ * via usage(), the existing refusal path — and the requirements are listed from the one
+ * shared PI_TARGET_WARNINGS wording. MCP-only pi registration delivers no roles/skills and
+ * is NOT gated (`apply --only mcp --harness pi`); callers invoke this before any
+ * write/network step, after the component selection is final.
+ */
+function refusePiDeliveryWithoutForce(label: string): never {
+  console.error(
+    `${label}: pi delivery REFUSED — pi was named in --harness, but pi works only with the author's correct config:\n` +
+      PI_TARGET_WARNINGS.map((w) => `  - ${w}`).join("\n") +
+      `\nRe-run with --force/-f to confirm that config is present. (MCP-only pi registration is not gated: ` +
+      `\`petbox-wire apply --only mcp --harness pi\`.) Nothing was written by this command.`,
+  );
+  usage(WIRE_EXIT.usage);
+}
+
 const DEFAULT_TELEMETRY_LOG = "cc-telemetry";
 
 // Print the usage banner and exit. `--help`/`-h` → stdout + exit 0; argument errors →
@@ -402,13 +432,13 @@ const DEFAULT_TELEMETRY_LOG = "cc-telemetry";
 function usage(exitCode: number = WIRE_EXIT.usage): never {
   const text =
     "usage: npx petbox-wire <dir> <projectKey> [--env VAR] [--key KEY] [--workspace WS] [--cleanup-legacy]\n" +
-    "                       [--telemetry] [--telemetry-log <name>] [--harness <list>] [--profile <name>]\n" +
+    "                       [--telemetry] [--telemetry-log <name>] [--harness <list>] [--profile <name>] [--force]\n" +
     "                       [--skills-scope user|project|both]\n" +
     "       npx petbox-wire update\n" +
     "       npx petbox-wire apply [--offline] [--all [--dry-run]]\n" +
     "                             [--roles=project|user] [--adopt <abs path>]...\n" +
     "                             [--only <comp[,comp]>] [--except <comp[,comp]>]\n" +
-    "                             [--profile <atom-profile-name>] [--harness <list>]\n" +
+    "                             [--profile <atom-profile-name>] [--harness <list>] [--force]\n" +
     "                             [--skills-scope user|project|both]\n" +
     "       npx petbox-wire status [--offline] [--all]\n" +
     "       npx petbox-wire doctor [--offline] [--profile <atom-profile-name>] [--skills-scope user|project|both]\n" +
@@ -421,19 +451,24 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "       npx petbox-wire profile list|show <name>|save <name>|export <name>|apply <name>  (atom profiles)\n" +
     "       npx petbox-wire profile derive <source> <new-name> --harness <harness> [--extend-chains]\n" +
     "       npx petbox-wire catalog pull <git-url-or-path> [--overlay]\n" +
-    "       npx petbox-wire model set <role|--all-roles> <model> [--agent <id>|--all-agents]\n" +
+    "       npx petbox-wire model set <role|--all-roles> <model> (--agent <id>|--all-agents)\n" +
     "                                 [--profile <name>|--all-profiles] [--allow-unknown-model]\n" +
-    "       npx petbox-wire model unset <role|--all-roles> [--agent <id>|--all-agents]\n" +
+    "       npx petbox-wire model unset <role|--all-roles> (--agent <id>|--all-agents)\n" +
     "                                   [--profile <name>|--all-profiles]\n" +
-    "       npx petbox-wire model reset <role|--all-roles> [--agent <id>|--all-agents]\n" +
+    "       npx petbox-wire model reset <role|--all-roles> (--agent <id>|--all-agents)\n" +
     "                                   [--profile <name>|--all-profiles]\n" +
     "       npx petbox-wire --help\n" +
     "\n" +
-    "Wire a project to PetBox: global hooks, MCP configs and skills. A BARE wire is MINIMAL by default:\n" +
-    "project registration + MCP registration + global protocol hooks only — no roles/skills/gitignore\n" +
-    "delivery. Full delivery happens only with --harness <list> (claude-code|opencode|pi, comma list)\n" +
-    "and/or --profile <name>; an unknown harness exits 2 naming the valid ones. pi is a wire target\n" +
-    "WITH CAVEATS (author tintinweb config required — doctor prints them). (prompt-RAG was removed; wire and\n" +
+    "Wire a project to PetBox: global hooks, MCP configs and skills. --harness <list> is REQUIRED on\n" +
+    "every delivery-mutating command — `wire`, `apply` and `profile apply` alike (claude-code|opencode|pi,\n" +
+    "comma list), EVEN when --profile is given: a profile is not a harness choice. Missing or unknown\n" +
+    "harness exits 2 with the valid list BEFORE anything is written or fetched. The selected harnesses\n" +
+    "are this run's whole scope: MCP registration AND roles/skills/gitignore delivery go only to them;\n" +
+    "--profile together with --harness intersects the profile's selection with the harness list, as in\n" +
+    "apply. pi is a wire target WITH CAVEATS: naming pi in --harness makes\n" +
+    "the run deliver pi roles/skills, which work only with the author's tintinweb pi-subagents +\n" +
+    "agent-rules (am-* prose) + petbox-pi config — without --force/-f confirming that config, the run is\n" +
+    "refused (exit 2, requirements listed; doctor prints them too). (prompt-RAG was removed; wire and\n" +
     "update now prune any leftover UserPromptSubmit hook that targets the retired prompt-rag.ts.)\n" +
     "\n" +
     "--env VAR    Name of the environment variable holding the project's API key. Default for a fresh\n" +
@@ -475,6 +510,15 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             left alone.\n" +
     "             model: frontmatter only when bound — never invents\n" +
     "             a concrete model id. Clean roles written; dirty skipped and reported.\n" +
+    "             --harness <list> is REQUIRED here too (same rule as wire; --profile does not\n" +
+    "             satisfy it): absent or unknown exits 2 before anything is written, naming the\n" +
+    "             valid harnesses. Naming pi in --harness while roles or\n" +
+    "             skills are among the selected components gates the run: without --force/-f it is\n" +
+    "             refused (exit 2, the author-config requirements listed — tintinweb pi-subagents;\n" +
+    "             agent-rules am-* prose; petbox-pi banner/canon; skills.mjs deltas wire does not\n" +
+    "             apply; model/thinking belong to the Roles panel; router/* models pi-local, chain\n" +
+    "             runtime opencode-only). --only mcp is NOT gated (MCP registration delivers no\n" +
+    "             roles/skills). With --force the delivery proceeds as before, pi warnings included.\n" +
     "             Exit codes: 0 full success; 1 hard failure (invalid definition/throw, OR a write was\n" +
     "             refused to avoid clobbering a non-PetBox file); 2 usage/args;\n" +
     "             3 truthfulness partial/block (policy — distinct from usage);\n" +
@@ -518,7 +562,9 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             --adopt <absolute path> (repeatable): treat the file at THAT EXACT PATH as an old\n" +
     "             PetBox render and overwrite it even though it carries no origin marker — the escape\n" +
     "             hatch for the pre-marker `petbox/SKILL.md` copies. There is deliberately no --force\n" +
-    "             and no bulk variant: a path you did not name is still refused and still exits 1, and\n" +
+    "             and no bulk variant FOR THIS: --force/-f exists only as the pi-config confirmation\n" +
+    "             (below) and bypasses neither --adopt nor a clobber refusal. A path you did not name\n" +
+    "             is still refused and still exits 1, and\n" +
     "             a `# petbox: manual` declaration outranks --adopt. A named path apply never considered\n" +
     "             is reported and exits 1 rather than passing silently.\n" +
     "status       Print FACT, not a verdict: per declared role x harness, the materialized artifact\n" +
@@ -631,7 +677,8 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             is not created; an updating cache is rolled back). Exit 1 on any refusal.\n" +
     "             Profile-selected catalog SKILLS (ids absent from the kit) are then materialized\n" +
     "             by `apply --profile` like kit skills; catalog ROLES stay data-only.\n" +
-    "model set    Bind one role to a model for --agent (default: claude-code; aliases: cc/claude,\n" +
+    "model set    Bind one role to a model for --agent (--agent is REQUIRED — no default agent;\n" +
+    "             aliases: cc/claude, opencode — or --all-agents for every agent).\n" +
     "             opencode). Validated against harness-models.ts's\n" +
     "             three-tier policy — known/unknown write (unknown warns); a recognizably foreign\n" +
     "             harness id) is refused unless --allow-unknown-model forces it through. For\n" +
@@ -650,21 +697,20 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             cell by cell so it is visible what changed. Right after writing, refreshes the\n" +
     "             (when this machine's roleScope is `user`) the\n" +
     "             per-harness role files themselves — no separate `wire`/`apply` needed for that; a\n" +
-    "             `project`-scope machine still needs `apply`. Prints `next: petbox-wire apply` as a\n" +
+    "             `project`-scope machine still needs `apply`. Prints `next: petbox-wire apply --harness <list>` as a\n" +
     "             safety net either way.\n" +
-    "model unset  Clear one role's binding for --agent (default: claude-code), or a whole slice with\n" +
+    "model unset  Clear one role's binding for --agent (REQUIRED, no default — or --all-agents), or a whole slice with\n" +
     "             --all-roles/--all-agents/--all-profiles. A fair-empty binding a role can hold on\n" +
     "             purpose (e.g. reserve, when the machine lacks access to the tier it would\n" +
     "             otherwise be bound to) — the role then inherits the session model, and apply warns\n" +
     "             about that honestly. No live gate (nothing is being validated). Same post-write\n" +
-    "             refresh as `model set`. Offline. Prints `next: petbox-wire apply`.\n" +
+    "             refresh as `model set`. Offline. Prints `next: petbox-wire apply --harness <list>`.\n" +
     "model reset  Give one role's binding (or a whole slice) back to the kit's own current default —\n" +
     "             stamps origin `kit`, UNCONDITIONALLY overwriting even an `owner` binding (unlike\n" +
     "             the passive reseed on `apply`/`wire`, which only ever refreshes a cell already\n" +
     "             labelled `kit`). A cell the kit has never seeded (e.g. opencode) is reported, never\n" +
     "             invented. No live gate (the value is the kit's own known-good default, not\n" +
-    "             user-supplied). Same post-write refresh as `model set`. Offline. Prints `next:\n" +
-    "             petbox-wire apply`.";
+    "             user-supplied). Same post-write refresh as `model set`. Offline. Prints `next: petbox-wire apply --harness <list>`.";
   (exitCode === 0 ? console.log : console.error)(text);
   process.exit(exitCode);
 }
@@ -680,10 +726,12 @@ function parseArgs(argv: string[]): Args {
   let harnessList: HarnessId[] | undefined;
   let profileName: string | undefined;
   let skillsScopeFlag: SkillsScope | undefined;
+  let force = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
     if (a === "--help" || a === "-h") usage(0);
+    else if (a === "--force" || a === "-f") force = true;
     else if (a === "--env") env = argv[++i];
     else if (a === "--key") key = argv[++i];
     else if (a === "--workspace") workspace = argv[++i];
@@ -719,6 +767,24 @@ function parseArgs(argv: string[]): Args {
     console.error("usage: <dir> and <projectKey> are both required");
     usage();
   }
+  // --harness is REQUIRED on wire (card wire-harness-required-pi-force; owner addition:
+  // command symmetry — the same requirement binds apply/profile apply): without it →
+  // exit 2 HERE, in arg parsing — before the profile load, any network step (key
+  // validation is step 3) or any write. --profile does NOT satisfy it (a profile is not a
+  // harness choice); combine --profile <name> --harness <list> instead. An unknown harness
+  // already exited 2 in parseHarnessList above, on the same terms.
+  if (harnessList === undefined) {
+    console.error(
+      `wire: --harness is required (valid harnesses: ${HARNESS_IDS.join(", ")}) — name the harness(es) ` +
+        `this run delivers to; add --profile <name> alongside it for an atom profile (the profile alone ` +
+        `does not choose a harness). The petbox-profile-adoption skill walks this choice. Nothing was written.`,
+    );
+    usage(WIRE_EXIT.usage);
+  }
+  // Pi gate: a wire run always delivers roles+skills (step 7 + step 11), so pi named in
+  // --harness IS pi delivery — refuse before anything else unless --force confirms the
+  // author config.
+  if (harnessList?.includes("pi") && !force) refusePiDeliveryWithoutForce("wire");
   return {
     dir,
     projectKey,
@@ -730,6 +796,7 @@ function parseArgs(argv: string[]): Args {
     telemetryLog: telemetryLog.trim(),
     ...(harnessList !== undefined ? { harness: [...new Set(harnessList)] } : {}),
     ...(profileName !== undefined ? { profile: profileName } : {}),
+    force,
     ...(skillsScopeFlag !== undefined ? { skillsScope: skillsScopeFlag } : {}),
   };
 }
@@ -1068,7 +1135,7 @@ async function runDoctor(argv: string[]): Promise<void> {
           for (const r of blocked) console.error(`  - ${formatSkillFile(r)}`);
         }
         if (drifted.length > 0) {
-          console.error(`doctor: skill files — ${drifted.length} file(s) drifted from the current template (run \`petbox-wire apply\` to refresh):`);
+          console.error(`doctor: skill files — ${drifted.length} file(s) drifted from the current template (run \`petbox-wire apply --harness <list>\` to refresh):`);
           for (const r of drifted) console.error(`  - ${formatSkillFile(r)}`);
         }
       }
@@ -1646,7 +1713,10 @@ async function performApply(opts: {
       ` (defaults: ${APPLY_DEFAULT_COMPONENTS.join(",")}; protocol/mcp are opt-in via --only)` +
       ` skillsScope=${effectiveSkillsScope}`,
   );
-  if (effectiveHarnesses.includes("pi") && selectedComponents.has("roles")) {
+  if (
+    effectiveHarnesses.includes("pi") &&
+    (selectedComponents.has("roles") || selectedComponents.has("skills"))
+  ) {
     logPiTargetWarnings(opts.label);
   }
 
@@ -2308,6 +2378,7 @@ async function runApply(argv: string[]): Promise<void> {
   let profileName: string | undefined;
   let harnessList: HarnessId[] | undefined;
   let skillsScopeFlag: SkillsScope | undefined;
+  let forceFlag = false;
   const readComponentFlag = (flag: string, value: string | undefined): DeliveryComponentId[] => {
     if (value === undefined || value.trim() === "") {
       console.error(`apply: ${flag} requires a component list (one of ${DELIVERY_COMPONENT_IDS.join(", ")})`);
@@ -2327,6 +2398,7 @@ async function runApply(argv: string[]): Promise<void> {
     else if (a === "--offline") offline = true;
     else if (a === "--all") all = true;
     else if (a === "--dry-run") dryRun = true;
+    else if (a === "--force" || a === "-f") forceFlag = true;
     else if (a.startsWith("--roles=")) {
       const v = a.slice("--roles=".length).trim();
       if (!isRoleScope(v)) {
@@ -2396,6 +2468,19 @@ async function runApply(argv: string[]): Promise<void> {
       usage(WIRE_EXIT.usage);
     }
   }
+  // --harness is REQUIRED on apply (card wire-harness-required-pi-force; owner addition:
+  // command symmetry with wire, profile apply included via its delegation to runApply):
+  // absent → exit 2 HERE, before the component selection is even reported, let alone any
+  // keys sync, seeding or write. --profile does NOT satisfy it — a profile is not a harness
+  // choice; pass both. An unknown harness already exited 2 in parseHarnessList above.
+  if (harnessList === undefined) {
+    console.error(
+      `apply: --harness is required (valid harnesses: ${HARNESS_IDS.join(", ")}) — name the harness(es) ` +
+        `this run delivers to (e.g. --harness claude-code,opencode); add --profile <name> alongside it ` +
+        `for an atom profile (the profile alone does not choose a harness). Nothing was written.`,
+    );
+    usage(WIRE_EXIT.usage);
+  }
   // Component selection (delivery-components.ts): no flags = the apply defaults, i.e.
   // today's apply byte-for-byte. Unknown components already refused in readComponentFlag;
   // an empty result (--only roles --except roles) refuses here, naming the valid set.
@@ -2447,6 +2532,20 @@ async function runApply(argv: string[]): Promise<void> {
       `apply: atom profile "${atomProfile.name}" v${atomProfile.version} — components gated to ` +
         `[${[...gate.selected].join(",")}] (CLI selection intersected with the profile).`,
     );
+  }
+
+  // Pi gate (card wire-harness-required-pi-force): pi in --harness (now always explicit —
+  // --harness is required above) AND roles/skills still selected after the profile gate →
+  // this run would deliver pi roles/skills, which work only with the author's config —
+  // refuse (exit 2, requirements listed) unless --force/-f confirms it. --only mcp (no
+  // roles/skills) is MCP-only registration and is NOT gated. Checked here — after the
+  // component selection is final, before keys sync, seeding, protocol or any write.
+  if (
+    !forceFlag &&
+    harnessFilter?.includes("pi") &&
+    (selectedComponents.has("roles") || selectedComponents.has("skills"))
+  ) {
+    refusePiDeliveryWithoutForce("apply");
   }
 
   // --dry-run outside --all is legal (previews the single cwd project) but --all without
@@ -3617,7 +3716,11 @@ function parseModelSliceFlags(
   cmdLabel: string,
   opts: { readonly allowUnknownModelFlag: boolean },
 ): ModelSliceFlags {
-  let agent = "claude-code";
+  // --agent is REQUIRED (card wire-harness-required-pi-force, owner addition — command
+  // symmetry with --harness): the historical silent default to claude-code made a binding
+  // write land on a harness nobody named. Pass --agent <id> for one cell, or --all-agents
+  // for the whole slice; there is no default agent anymore.
+  let agent = "";
   let allAgents = false;
   let profile: string | undefined;
   let allProfiles = false;
@@ -3637,8 +3740,11 @@ function parseModelSliceFlags(
     }
   }
   if (!allAgents && !agent.trim()) {
-    console.error(`${cmdLabel}: --agent requires a non-empty value (or pass --all-agents)`);
-    usage();
+    console.error(
+      `${cmdLabel}: --agent is required (valid agents: ${CANONICAL_AGENT_IDS.join(", ")}; or pass ` +
+        `--all-agents for every agent) — there is no default agent. Nothing was written.`,
+    );
+    usage(WIRE_EXIT.usage);
   }
   if (profile !== undefined && allProfiles) {
     console.error(`${cmdLabel}: --profile and --all-profiles are mutually exclusive`);
@@ -3713,7 +3819,7 @@ async function runModel(argv: string[]): Promise<void> {
   usage();
 }
 
-// model set <role|--all-roles> <model> [--agent <id>|--all-agents] [--profile <name>|--all-profiles]
+// model set <role|--all-roles> <model> (--agent <id>|--all-agents) [--profile <name>|--all-profiles]
 //           [--allow-unknown-model]
 async function runModelSet(argv: string[]): Promise<void> {
   const roleArg = argv[2];
@@ -3782,7 +3888,7 @@ async function runModelSet(argv: string[]): Promise<void> {
     if (v) logModelValidity(v);
     log(`  wrote ${rolesPath()}`);
     await refreshDerivedArtifactsAfterRolesWrite("model set");
-    log(`next: petbox-wire apply`);
+    log(`next: petbox-wire apply --harness <list>`);
     return;
   }
 
@@ -3823,10 +3929,10 @@ async function runModelSet(argv: string[]): Promise<void> {
   }
   log(`  wrote ${rolesPath()}`);
   await refreshDerivedArtifactsAfterRolesWrite("model set");
-  log(`next: petbox-wire apply`);
+  log(`next: petbox-wire apply --harness <list>`);
 }
 
-// model unset <role|--all-roles> [--agent <id>|--all-agents] [--profile <name>|--all-profiles]
+// model unset <role|--all-roles> (--agent <id>|--all-agents) [--profile <name>|--all-profiles]
 async function runModelUnset(argv: string[]): Promise<void> {
   const roleArg = argv[2];
   const allRoles = roleArg === "--all-roles";
@@ -3854,7 +3960,7 @@ async function runModelUnset(argv: string[]): Promise<void> {
     }
     log(`  wrote ${rolesPath()}`);
     await refreshDerivedArtifactsAfterRolesWrite("model unset");
-    log(`next: petbox-wire apply`);
+    log(`next: petbox-wire apply --harness <list>`);
     return;
   }
 
@@ -3870,10 +3976,10 @@ async function runModelUnset(argv: string[]): Promise<void> {
   for (const c of removed) log(`  ${cellLabel(c.cell)}: removed`);
   log(`  wrote ${rolesPath()}`);
   await refreshDerivedArtifactsAfterRolesWrite("model unset");
-  log(`next: petbox-wire apply`);
+  log(`next: petbox-wire apply --harness <list>`);
 }
 
-// model reset <role|--all-roles> [--agent <id>|--all-agents] [--profile <name>|--all-profiles]
+// model reset <role|--all-roles> (--agent <id>|--all-agents) [--profile <name>|--all-profiles]
 //
 // Explicit "give this cell back to the kit" (task role-model-bindings-review-refactor, stage D):
 // unlike seedMissingRoleBindings (which only ever refreshes a cell ALREADY labelled "kit"), reset
@@ -3910,7 +4016,7 @@ async function runModelReset(argv: string[]): Promise<void> {
     );
     log(`  wrote ${rolesPath()}`);
     await refreshDerivedArtifactsAfterRolesWrite("model reset");
-    log(`next: petbox-wire apply`);
+    log(`next: petbox-wire apply --harness <list>`);
     return;
   }
 
@@ -3931,7 +4037,7 @@ async function runModelReset(argv: string[]): Promise<void> {
   }
   log(`  wrote ${rolesPath()}`);
   await refreshDerivedArtifactsAfterRolesWrite("model reset");
-  log(`next: petbox-wire apply`);
+  log(`next: petbox-wire apply --harness <list>`);
 }
 
 // `layers` — diagnostic-only subcommand answering the two questions manual `find` + hashing used
@@ -5243,7 +5349,7 @@ async function refreshDerivedArtifactsAfterRolesWrite(label: string): Promise<vo
   if (scope !== "user") {
     log(
       `${label}: roleScope=${scope} — per-harness role files NOT refreshed here (no project cwd to ` +
-        `render into); run \`petbox-wire apply\`.`,
+        `render into); run \`petbox-wire apply --harness <list>\`.`, 
     );
     return;
   }
@@ -5256,7 +5362,7 @@ async function refreshDerivedArtifactsAfterRolesWrite(label: string): Promise<vo
   if (result.code !== WIRE_EXIT.ok) {
     console.error(
       `${label}: refreshing user-scope role files reported exit ${result.code} — run ` +
-        `\`petbox-wire apply\` to see the full detail.`,
+        `\`petbox-wire apply --harness <list>\` to see the full detail.`,
     );
   }
 }
@@ -5575,11 +5681,12 @@ async function main(): Promise<void> {
   const args = parseArgs(argv);
   const dir = resolve(args.dir);
   const project = args.projectKey;
-  // Bare-wire delivery mode (card A): MINIMAL by default — registration + MCP + global
-  // protocol hooks only. Full delivery (roles/skills/gitignore) requires an explicit
-  // --harness <list> and/or --profile <name>. A named profile is loaded BEFORE anything
-  // is persisted, so a missing profile exits 2 on an untouched machine.
-  const fullDelivery = args.harness !== undefined || args.profile !== undefined;
+  // Delivery mode (card wire-harness-required-pi-force): --harness is REQUIRED unless
+  // --profile is given (parseArgs already refused both-absent with exit 2, before anything
+  // was written or fetched), so every wire run that reaches here is a FULL delivery scoped
+  // to the selected harnesses — MCP registration and roles/skills/gitignore alike. A named
+  // profile is loaded BEFORE anything is persisted, so a missing profile exits 2 on an
+  // untouched machine.
   let bareAtomProfile: AtomProfile | undefined;
   if (args.profile !== undefined) {
     try {
@@ -5593,9 +5700,7 @@ async function main(): Promise<void> {
   const bareHarnesses: readonly HarnessId[] = args.harness ?? HARNESS_IDS;
   const bareSkillsScope: SkillsScope = args.skillsScope ?? bareAtomProfile?.atoms.skillsScope ?? "user";
   log(
-    fullDelivery
-      ? `[0/10] full delivery (harnesses=[${bareHarnesses.join(",")}]${bareAtomProfile ? ` profile="${bareAtomProfile.name}"` : ""} skillsScope=${bareSkillsScope}).`
-      : `[0/10] minimal wire (bare default): registration + MCP + global protocol hooks only — no roles/skills/gitignore delivery.`,
+    `[0/10] full delivery (harnesses=[${bareHarnesses.join(",")}]${bareAtomProfile ? ` profile="${bareAtomProfile.name}"` : ""} skillsScope=${bareSkillsScope}).`,
   );
   if (SANDBOX_BASE_URL !== undefined) {
     log(`[0/10] loopback sandbox base URL in use: ${SANDBOX_BASE_URL} (petbox-wire's own tests).`);
@@ -5711,25 +5816,13 @@ async function main(): Promise<void> {
   // 6. registry
   upsertRegistry(dir, project, envVar, baseUrl);
 
-  // 7. project files — MCP registration always; skills only on an explicit full delivery.
-  if (fullDelivery) {
-    writeProjectFiles(dir, project, envVar, workspace, {
-      harnesses: bareHarnesses,
-      skillsScope: bareSkillsScope,
-      homeDir: homedir(),
-      ...(bareAtomProfile?.atoms.skills !== undefined ? { skillIds: new Set(bareAtomProfile.atoms.skills) } : {}),
-    });
-  } else {
-    writeProjectMcpFiles(dir, envVar);
-    // pi is among the minimal wire's MCP targets (.pi/mcp.json just written): the
-    // never-a-silent-peer invariant applies here too, not only in doctor/apply (P2).
-    logPiTargetWarnings("[7/10]");
-    log(
-      `[7/10] minimal wire — MCP registration done; skills NOT delivered. Enable full delivery: ` +
-        `re-run with --harness ${HARNESS_IDS.join(",")} (or a subset) and/or --profile <name>, ` +
-        `or run \`petbox-wire apply --harness ${HARNESS_IDS.join(",")}\` (the petbox-profile-adoption skill walks this choice).`,
-    );
-  }
+  // 7. project files — MCP registration + skills, scoped to the selected harnesses.
+  writeProjectFiles(dir, project, envVar, workspace, {
+    harnesses: bareHarnesses,
+    skillsScope: bareSkillsScope,
+    homeDir: homedir(),
+    ...(bareAtomProfile?.atoms.skills !== undefined ? { skillIds: new Set(bareAtomProfile.atoms.skills) } : {}),
+  });
 
   // 7b. telemetry (opt-in): ensure the target log exists, then persist the OTLP export env into
   // the project's .claude/settings.json. Off by default — only when --telemetry is passed.
@@ -5756,11 +5849,7 @@ async function main(): Promise<void> {
   // construction (seedMissingRoleBindings is purely additive — see its own doc comment) — moving
   // this call earlier does not create a second write: step 11 below no longer calls it a second
   // time, it only applies/compiles against whatever this call already settled.
-  if (fullDelivery) {
-    seedDefaultRoleBindingsIfMissing("[7c/10]");
-  } else {
-    log(`[7c/10] minimal wire — default role-binding seed skipped (no roles delivery).`);
-  }
+  seedDefaultRoleBindingsIfMissing("[7c/10]");
 
   // 8. global install — installs the live Stop/SessionStart hooks and, unconditionally, prunes the
   // dead prompt-rag UserPromptSubmit hook left behind by a kit that still had the feature.
@@ -5793,45 +5882,32 @@ async function main(): Promise<void> {
   // re-create the project copies it just deleted (card: normalize-all-environments-to-default).
   let userRoleResult: ApplyRunResult | undefined;
   let applyResult: ApplyRunResult | undefined;
-  if (!fullDelivery) {
-    // Bare-wire minimal default (card A): step 11 does not run — no roles, no skills
-    // refresh, no gitignore. Registration + MCP + hooks above ARE the whole delivery;
-    // this note is the contract, printed every minimal run so it can never be mistaken
-    // for a silent skip.
-    log(
-      `[11/10] minimal wire — roles/skills/gitignore NOT delivered (bare default). ` +
-        `Enable full delivery: re-run with --harness ${HARNESS_IDS.join(",")} and/or --profile <name>, ` +
-        `or \`petbox-wire apply --harness ${HARNESS_IDS.join(",")}\` now; ` +
-        `the petbox-profile-adoption skill walks the harness/profile/skills-scope choice.`,
-    );
-  } else {
-    const step11Scope = loadWireConfig(homedir()).roleScope;
-    log(`[11/10] roles → ${step11Scope} scope (machine policy: ${wireConfigPath(homedir())})`);
-    userRoleResult =
-      step11Scope === "user"
-        ? await applyUserRoles({
-            dryRun: false,
-            adopt: NO_ADOPT,
-            label: "[11/10 roles:user]",
-            chainOverrides: chainOverridesFromLocalProfiles("[11/10]"),
-            harnesses: bareHarnesses,
-            ...(bareAtomProfile !== undefined ? { atomProfile: bareAtomProfile } : {}),
-          })
-        : undefined;
-    applyResult = await performApply({
-      offline: false,
-      roleScope: step11Scope,
-      label: "[11/10]",
-      harnesses: bareHarnesses,
-      skillsScope: bareSkillsScope,
-      ...(bareAtomProfile !== undefined ? { atomProfile: bareAtomProfile } : {}),
-    });
-    // Same two-pass reconciliation `apply --roles=user` needs (see reportSplitRunOutcome): under the
-    // user policy this step has already written the harness profiles before the project pass ran.
-    if (userRoleResult) reportSplitRunOutcome("[11/10]", userRoleResult, applyResult, false);
-    if (applyResult.code !== WIRE_EXIT.ok) {
-      console.error(`[11/10] next: petbox-wire apply`);
-    }
+  const step11Scope = loadWireConfig(homedir()).roleScope;
+  log(`[11/10] roles → ${step11Scope} scope (machine policy: ${wireConfigPath(homedir())})`);
+  userRoleResult =
+    step11Scope === "user"
+      ? await applyUserRoles({
+          dryRun: false,
+          adopt: NO_ADOPT,
+          label: "[11/10 roles:user]",
+          chainOverrides: chainOverridesFromLocalProfiles("[11/10]"),
+          harnesses: bareHarnesses,
+          ...(bareAtomProfile !== undefined ? { atomProfile: bareAtomProfile } : {}),
+        })
+      : undefined;
+  applyResult = await performApply({
+    offline: false,
+    roleScope: step11Scope,
+    label: "[11/10]",
+    harnesses: bareHarnesses,
+    skillsScope: bareSkillsScope,
+    ...(bareAtomProfile !== undefined ? { atomProfile: bareAtomProfile } : {}),
+  });
+  // Same two-pass reconciliation `apply --roles=user` needs (see reportSplitRunOutcome): under the
+  // user policy this step has already written the harness profiles before the project pass ran.
+  if (userRoleResult) reportSplitRunOutcome("[11/10]", userRoleResult, applyResult, false);
+  if (applyResult.code !== WIRE_EXIT.ok) {
+    console.error(`[11/10] next: petbox-wire apply --harness <list>`);
   }
 
   // Fold step 11's outcome into the run's own code, the same way step 10 does it: set

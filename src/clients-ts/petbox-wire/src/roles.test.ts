@@ -32,6 +32,7 @@ import {
   exportRolesBootstrap,
 } from "./roles.ts";
 import { readWireLogTail } from "./wire-log.ts";
+import { WIRE_EXIT } from "./wire-exit.ts";
 
 function freshHome(): string {
   return mkdtempSync(join(tmpdir(), "petbox-wire-roles-"));
@@ -700,6 +701,29 @@ test("CLI model set: a withdrawn harness exits nonzero, says why, and writes NO 
     assert.equal(existsSync(rolesPath(home)), false, "a refused model set must not write roles.json");
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("CLI model set/unset/reset without --agent (and without --all-agents): exit 2, --agent required, NO roles.json written (card wire-harness-required-pi-force symmetry — the silent claude-code default is gone)", () => {
+  for (const argv of [
+    ["model", "set", "worker", "sonnet"],
+    ["model", "unset", "worker"],
+    ["model", "reset", "worker"],
+  ]) {
+    const home = freshHome();
+    try {
+      const res = spawnSync(process.execPath, [join(import.meta.dirname, "wire.ts"), ...argv], {
+        encoding: "utf8",
+        env: { ...process.env, HOME: home, USERPROFILE: home, HOMEDRIVE: undefined, HOMEPATH: undefined },
+      });
+      const out = (res.stdout ?? "") + (res.stderr ?? "");
+      assert.equal(res.status, WIRE_EXIT.usage, `${argv.join(" ")} without --agent must exit 2. Output:\n${out}`);
+      assert.match(out, /--agent is required/, `Output:\n${out}`);
+      assert.match(out, /--all-agents/, `Output:\n${out}`);
+      assert.equal(existsSync(rolesPath(home)), false, "a refused model command must not write roles.json");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   }
 });
 

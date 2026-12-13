@@ -1,6 +1,8 @@
-// Card wire-minimal-default-pi-target (+ skillsScope addon): the bare-wire MINIMAL default,
-// the --harness delivery filter, the pi target (author tintinweb format + warnings), and the
-// skills-scope matrix (user/project/both × generic/project-scoped).
+// Cards wire-minimal-default-pi-target + wire-harness-required-pi-force (+ skillsScope
+// addon): --harness is REQUIRED on wire/apply (bare wire is now an exit-2 usage error, not
+// the old minimal default), the selected harnesses scope MCP + delivery, pi delivery is
+// gated on --force (MCP-only registration is not), and the skills-scope matrix
+// (user/project/both × generic/project-scoped).
 //
 // Run: node --test src/wire-minimal-pi.test.ts
 
@@ -141,20 +143,57 @@ async function scenario(
   }
 }
 
-// ---- A: bare wire is MINIMAL ------------------------------------------------------------------
+// ---- A: bare wire is a usage ERROR (card wire-harness-required-pi-force) -------------------
+// The old minimal default is GONE: a bare wire (and a --profile-only wire — a profile is
+// not a harness choice) exits 2 in arg parsing, before any network step or write. The
+// message names the valid harnesses and the adoption skill.
 
-test("bare wire (no --harness/--profile): registration + MCP + hooks only — no roles, no skills, no gitignore", async () => {
-  const w = await scenario([]);
+test("bare wire (no --harness): exit 2 naming the valid harnesses, NOTHING written; --profile alone does not satisfy it either", async () => {
+  for (const extraArgs of [[], ["--profile", "whatever"]]) {
+    const w = await scenario(extraArgs);
+    try {
+      assert.equal(w.run.status, WIRE_EXIT.usage, `bare wire must exit 2. Full output:\n${w.run.out}`);
+      assert.match(w.run.out, /--harness is required/);
+      assert.match(w.run.out, /valid harnesses: claude-code, opencode, pi/);
+      assert.match(w.run.out, /petbox-profile-adoption/, "the error names the adoption skill");
+      // Nothing written: no registry, no key store, no MCP, no hooks, no delivery.
+      assert.equal(existsSync(join(w.homeDir, ".petbox", "projects.json")), false, "no registry entry");
+      assert.equal(existsSync(join(w.homeDir, ".petbox", "keys.json")), false, "no key persisted");
+      assert.equal(existsSync(join(w.projectDir, ".mcp.json")), false, "no claude-code MCP");
+      assert.equal(existsSync(join(w.projectDir, ".opencode", "opencode.json")), false, "no opencode MCP");
+      assert.equal(existsSync(join(w.projectDir, ".pi", "mcp.json")), false, "no pi MCP");
+      assert.equal(existsSync(join(w.homeDir, ".claude", "settings.json")), false, "no global hooks");
+      assert.equal(existsSync(join(w.projectDir, ".claude", "agents")), false, "no roles");
+      assert.equal(existsSync(join(w.homeDir, ".claude", "skills")), false, "no skills");
+    } finally {
+      w.cleanup();
+    }
+  }
+});
+
+// Pi gate on wire: naming pi in --harness without --force refuses the WHOLE run (exit 2,
+// requirements listed, nothing written); with --force the pi delivery proceeds as before.
+test("wire --harness pi without --force: exit 2 listing the author-config requirements, nothing written; with --force pi delivers", async () => {
+  const refused = await scenario(["--harness", "pi"]);
   try {
-    assert.equal(w.run.status, WIRE_EXIT.ok, `minimal wire must exit 0. Full output:\n${w.run.out}`);
-    // Registration + MCP + global hooks DID land.
-    assert.ok(existsSync(join(w.homeDir, ".petbox", "projects.json")), "registry entry written");
-    assert.ok(existsSync(join(w.projectDir, ".mcp.json")), "claude-code MCP registered");
-    assert.ok(existsSync(join(w.projectDir, ".opencode", "opencode.json")), "opencode MCP registered");
-    assert.ok(existsSync(join(w.projectDir, ".pi", "mcp.json")), "pi MCP registered");
-    // P1 CONTENT: the generated pi entry must be the format pi ACCEPTS — type http and a
-    // literal ${VAR} placeholder (pi rejects type:"remote" and expands no {env:VAR}).
-    const piMcp = JSON.parse(readFileSync(join(w.projectDir, ".pi", "mcp.json"), "utf8"));
+    assert.equal(refused.run.status, WIRE_EXIT.usage, `ungated pi wire must exit 2. Full output:\n${refused.run.out}`);
+    assert.match(refused.run.out, /pi delivery REFUSED/);
+    assert.match(refused.run.out, /--force/);
+    for (const warning of PI_TARGET_WARNINGS) {
+      assert.ok(refused.run.out.includes(warning), `refusal must list the requirement: ${warning}`);
+    }
+    assert.equal(existsSync(join(refused.homeDir, ".petbox", "projects.json")), false, "no registry entry");
+    assert.equal(existsSync(join(refused.homeDir, ".petbox", "keys.json")), false, "no key persisted");
+    assert.equal(existsSync(join(refused.projectDir, ".pi", "mcp.json")), false, "no pi MCP");
+    assert.equal(existsSync(join(refused.projectDir, ".pi", "agents")), false, "no pi roles");
+  } finally {
+    refused.cleanup();
+  }
+  const forced = await scenario(["--harness", "pi", "--force"], ({ homeDir }) => pinProjectScope(homeDir));
+  try {
+    assert.equal(forced.run.status, WIRE_EXIT.ok, `forced pi wire must exit 0. Full output:\n${forced.run.out}`);
+    // pi CONTENT (P1): the generated entry is the format pi ACCEPTS — type http, literal ${VAR}.
+    const piMcp = JSON.parse(readFileSync(join(forced.projectDir, ".pi", "mcp.json"), "utf8"));
     assert.equal(piMcp.mcpServers.petbox.type, "http", `pi entry type must be http: ${JSON.stringify(piMcp)}`);
     assert.equal(piMcp.mcpServers.petbox.url, "https://petbox.3po.su/mcp");
     assert.equal(
@@ -162,27 +201,14 @@ test("bare wire (no --harness/--profile): registration + MCP + hooks only — no
       "${PETBOX_WIRE_MINIMAL_PROJ_API_KEY}",
       "pi header is the literal ${VAR} placeholder for this project's env var",
     );
-    // P2: pi is an MCP target of the minimal wire — its caveats print HERE too, not only in
-    // doctor/apply (pi is never a silent peer).
-    assert.match(w.run.out, /pi target warning/, "minimal wire prints the pi warnings when pi is an MCP target");
-    for (const warning of PI_TARGET_WARNINGS) {
-      assert.ok(w.run.out.includes(warning), `minimal output must carry pi warning: ${warning}`);
-    }
-    assert.ok(existsSync(join(w.homeDir, ".claude", "settings.json")), "global protocol hooks installed");
-    // NO delivery.
-    assert.equal(existsSync(join(w.projectDir, ".claude", "agents")), false, "no project roles");
-    assert.equal(existsSync(join(w.projectDir, ".opencode", "agent")), false, "no project roles (oc)");
-    assert.equal(existsSync(join(w.projectDir, ".pi", "agents")), false, "no project roles (pi)");
-    assert.equal(existsSync(join(w.homeDir, ".claude", "agents")), false, "no user roles either");
-    assert.equal(existsSync(join(w.projectDir, ".claude", "skills")), false, "no project skills");
-    assert.equal(existsSync(join(w.homeDir, ".claude", "skills")), false, "no user skills");
-    assert.equal(existsSync(join(w.projectDir, ".gitignore")), false, "no .gitignore managed block");
-    // The note says how to enable full delivery.
-    assert.match(w.run.out, /minimal wire/, "the minimal contract is printed");
-    assert.match(w.run.out, /--harness claude-code,opencode,pi/, "the note names the flags");
-    assert.match(w.run.out, /petbox-profile-adoption/, "the note names the adoption skill");
+    assert.ok(existsSync(join(forced.projectDir, ".pi", "agents", "petbox-worker.md")), "pi roles delivered with --force");
+    assert.match(forced.run.out, /pi target warning/, "forced pi delivery still prints the warnings");
+    // Scope is pi only: no claude-code/opencode artifacts.
+    assert.equal(existsSync(join(forced.projectDir, ".mcp.json")), false, "no claude-code MCP");
+    assert.equal(existsSync(join(forced.projectDir, ".claude", "agents")), false, "no claude-code roles");
+    assert.equal(existsSync(join(forced.projectDir, ".opencode", "opencode.json")), false, "no opencode MCP");
   } finally {
-    w.cleanup();
+    forced.cleanup();
   }
 });
 
@@ -190,7 +216,7 @@ test("re-wire over pi MCP entries: a correct author entry survives the merge; a 
   const envVar = "PETBOX_WIRE_MINIMAL_PROJ_API_KEY";
   // Phase 1: the author's CORRECT entry (live shape, incl. description) must come through a
   // re-wire byte-equivalent in every field that matters — merge never rewrites type to remote.
-  const good = await scenario([], ({ projectDir }) => {
+  const good = await scenario(["--harness", "pi", "--force"], ({ projectDir }) => {
     const dir = join(projectDir, ".pi");
     mkdirSync(dir, { recursive: true });
     writeFileSync(
@@ -219,7 +245,7 @@ test("re-wire over pi MCP entries: a correct author entry survives the merge; a 
   }
   // Phase 2: the WRONG shape wire used to write itself (remote + {env:VAR}, the P1 bug) is
   // corrected to http/${VAR} on the next wire instead of being left standing.
-  const bad = await scenario([], ({ projectDir }) => {
+  const bad = await scenario(["--harness", "pi", "--force"], ({ projectDir }) => {
     const dir = join(projectDir, ".pi");
     mkdirSync(dir, { recursive: true });
     writeFileSync(
@@ -314,7 +340,7 @@ test("apply --harness pi --roles=project --offline: only pi role files land", as
   try {
     const res = spawnSync(
       process.execPath,
-      [WIRE_TS, "apply", "--harness", "pi", "--roles=project", "--offline"],
+      [WIRE_TS, "apply", "--harness", "pi", "--force", "--roles=project", "--offline"],
       { cwd: projectDir, encoding: "utf8", env: sandboxEnv(homeDir) },
     );
     const out = (res.stdout ?? "") + (res.stderr ?? "");
@@ -326,6 +352,70 @@ test("apply --harness pi --roles=project --offline: only pi role files land", as
     assert.match(out, /pi target warning/);
     const piFile = readFileSync(join(projectDir, ".pi", "agents", "petbox-worker.md"), "utf8");
     assert.match(piFile, /petbox-wire pi target/, "generated pi file carries the warning header");
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+// ---- B2: apply --harness is REQUIRED + the pi gate (card wire-harness-required-pi-force) -----
+
+test("apply without --harness: exit 2 naming the valid harnesses, nothing written (profile does not satisfy it)", async () => {
+  for (const args of [
+    ["apply", "--offline", "--roles=project"],
+    ["apply", "--offline", "--roles=project", "--profile", "whatever"],
+  ]) {
+    const homeDir = freshDir("petbox-minimal-home-");
+    const projectDir = makeGitWorkingTree(freshDir("petbox-minimal-proj-"));
+    try {
+      const res = spawnSync(process.execPath, [WIRE_TS, ...args], {
+        cwd: projectDir,
+        encoding: "utf8",
+        env: sandboxEnv(homeDir),
+      });
+      const out = (res.stdout ?? "") + (res.stderr ?? "");
+      assert.equal(res.status, WIRE_EXIT.usage, `apply without --harness must exit 2. Output:\n${out}`);
+      assert.match(out, /apply: --harness is required/);
+      assert.match(out, /valid harnesses: claude-code, opencode, pi/);
+      assert.equal(existsSync(join(projectDir, ".claude", "agents")), false, "no roles written");
+      assert.equal(existsSync(join(projectDir, ".pi", "agents")), false, "no pi roles written");
+      assert.equal(existsSync(join(homeDir, ".petbox", "keys.json")), false, "keys sync did not run");
+      assert.equal(existsSync(join(homeDir, ".petbox", "roles.json")), false, "binding seed did not run");
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("apply --harness pi without --force: exit 2 with the requirements, no pi delivery; --only mcp is NOT gated", async () => {
+  const homeDir = freshDir("petbox-minimal-home-");
+  const projectDir = makeGitWorkingTree(freshDir("petbox-minimal-proj-"));
+  try {
+    const refused = spawnSync(
+      process.execPath,
+      [WIRE_TS, "apply", "--harness", "pi", "--roles=project", "--offline"],
+      { cwd: projectDir, encoding: "utf8", env: sandboxEnv(homeDir) },
+    );
+    const out1 = (refused.stdout ?? "") + (refused.stderr ?? "");
+    assert.equal(refused.status, WIRE_EXIT.usage, `ungated pi apply must exit 2. Output:\n${out1}`);
+    assert.match(out1, /apply: pi delivery REFUSED/);
+    assert.match(out1, /--force/);
+    for (const warning of PI_TARGET_WARNINGS) {
+      assert.ok(out1.includes(warning), `refusal must list the requirement: ${warning}`);
+    }
+    assert.equal(existsSync(join(projectDir, ".pi", "agents")), false, "no pi roles delivered");
+    // MCP-only registration delivers no roles/skills → the gate does not fire. On this
+    // unregistered project the mcp component itself reports INCOMPLETE (4) — the pin is
+    // that the run is NOT refused by the pi gate (no REFUSED line, not exit 2).
+    const mcpOnly = spawnSync(
+      process.execPath,
+      [WIRE_TS, "apply", "--only", "mcp", "--harness", "pi", "--offline"],
+      { cwd: projectDir, encoding: "utf8", env: sandboxEnv(homeDir) },
+    );
+    const out2 = (mcpOnly.stdout ?? "") + (mcpOnly.stderr ?? "");
+    assert.doesNotMatch(out2, /pi delivery REFUSED/, `MCP-only pi registration must not be gated. Output:\n${out2}`);
+    assert.equal(mcpOnly.status, WIRE_EXIT.incomplete, `unregistered --only mcp stays incomplete (4), not a gate refusal. Output:\n${out2}`);
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
