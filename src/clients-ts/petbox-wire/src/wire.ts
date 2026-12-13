@@ -181,6 +181,7 @@ import {
   formatSkillFile,
   PROJECT_SKILLS,
   probeWorkspace,
+  SKILL_SURFACES,
   writeSkillFiles,
   type SkillWriteResult,
 } from "./skill-files.ts";
@@ -1531,11 +1532,10 @@ async function performApply(opts: {
         );
       }
     } else {
-      const wantedSkills = opts.atomProfile?.atoms.skills;
-      const wantedSkillSet = wantedSkills !== undefined ? new Set(wantedSkills) : undefined;
+      const wantedSkillsLocal = opts.atomProfile?.atoms.skills;
       const skillSpecs =
-        wantedSkillSet !== undefined
-          ? PROJECT_SKILLS.filter((s) => wantedSkillSet.has(s.dir))
+        wantedSkillsLocal !== undefined
+          ? PROJECT_SKILLS.filter((s) => new Set(wantedSkillsLocal).has(s.dir))
           : PROJECT_SKILLS;
       const skillOutcomes = writeSkillFiles(
         root,
@@ -1547,6 +1547,32 @@ async function performApply(opts: {
         { dryRun, adopt: (p: string) => (adopt.consider(p), adopt.has(p)) },
       );
       if (reportSkillOutcomes(emit, skillOutcomes)) clobberBlocked = true;
+    }
+  }
+
+  // Deselected skills are NOT swept (reviewer P2-low): a profile apply writes and refreshes its
+  // selection, it does not delete what an earlier unfiltered apply delivered — sweeping would be
+  // a destructive default nobody asked for. So the report NAMES every deselected skill directory
+  // still present on disk, and the operator can remove it deliberately. Deliberately OUTSIDE the
+  // refresh branch: `--offline` or an unregistered directory skips the WRITE, but the leftover
+  // files are still there and the reader still needs to be told about them.
+  const wantedSkills = opts.atomProfile?.atoms.skills;
+  const wantedSkillSet = wantedSkills !== undefined ? new Set(wantedSkills) : undefined;
+  if (selectedComponents.has("skills") && wantedSkillSet !== undefined) {
+    const leftBehind: string[] = [];
+    for (const spec of PROJECT_SKILLS) {
+      if (wantedSkillSet.has(spec.dir)) continue;
+      for (const surface of SKILL_SURFACES) {
+        const p = join(root, ...surface, spec.dir);
+        if (existsSync(p)) leftBehind.push(p);
+      }
+    }
+    if (leftBehind.length > 0) {
+      log(
+        `${opts.label}: atom profile "${opts.atomProfile?.name}" does not select ${leftBehind.length} ` +
+          `still-present skill director(y/ies) — LEFT IN PLACE (a profile apply never sweeps): ` +
+          `${leftBehind.join(", ")}`,
+      );
     }
   }
 

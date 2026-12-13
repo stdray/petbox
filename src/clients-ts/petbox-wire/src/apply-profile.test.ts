@@ -182,6 +182,38 @@ test("apply --profile with a missing OPTIONAL dependency warns and continues (ex
   }
 });
 
+test("profile refusal with --only protocol,roles delivers NOTHING machine-global (exit 1, no hooks, no shim)", async () => {
+  // Reviewer P2-1: the protocol component is machine-global (global hooks + the opencode plugin
+  // shim). With an atom profile it must not be delivered by a pass that hard-fails — otherwise a
+  // refused apply would still have changed the machine. Fresh HOME, so absence is the assertion.
+  const home = freshDir("petbox-wire-profile-home-");
+  const project = makeGitWorkingTree(freshDir("petbox-wire-profile-proj-"));
+  try {
+    writeProfile(home, "ghost-protocol", {
+      atoms: { roles: ["worker", "ghost-role"], protocol: "full", delivery: ["roles", "protocol"], mcp: [] },
+    });
+    const run = await runWire(
+      ["apply", "--offline", "--roles=project", "--only", "protocol,roles", "--profile", "ghost-protocol"],
+      home,
+      project,
+    );
+    assert.equal(run.status, WIRE_EXIT.hard, run.out);
+    assert.match(run.out, /required atom\(s\) missing/);
+    assert.match(run.out, /role:ghost-role/);
+    assert.match(run.out, /protocol component skipped — the atom-profile pass hard-failed/);
+
+    assert.ok(!existsSync(join(home, ".claude", "settings.json")), "no global hooks merged");
+    assert.ok(
+      !existsSync(join(home, ".config", "opencode", "plugins", "petbox.ts")),
+      "no opencode plugin shim written",
+    );
+    assert.ok(!existsSync(join(project, ".claude", "agents", "petbox-worker.md")), "no role file either");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
 test("a PRESENT-but-broken catalog layer fails apply --profile loudly (exit 1)", async () => {
   const home = freshDir("petbox-wire-profile-home-");
   const project = makeGitWorkingTree(freshDir("petbox-wire-profile-proj-"));
@@ -226,6 +258,34 @@ test("binding preferences are reported, never written: roles.json bytes are inva
     assert.match(run.out, /binding preference worker@opencode: profile wants 'vendor\/preferred-1', roles\.json has \(unbound\) — NOT written/);
     // The cc/opencode bindings survived untouched — byte for byte.
     assert.equal(readFileSync(rolesPath, "utf8"), before);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test("deselected skills are reported as LEFT IN PLACE, never swept by a profile apply", async () => {
+  const home = freshDir("petbox-wire-profile-home-");
+  const project = makeGitWorkingTree(freshDir("petbox-wire-profile-proj-"));
+  try {
+    // A leftover from an earlier, unfiltered apply: files on disk the new profile does not
+    // select. Written by hand so the test does not depend on a server probe to seed them.
+    const leftoverDir = join(project, ".claude", "skills", "petbox-write-economy");
+    mkdirSync(leftoverDir, { recursive: true });
+    const leftoverPath = join(leftoverDir, "SKILL.md");
+    writeFileSync(leftoverPath, "# leftover from an earlier apply\n", "utf8");
+    const keptPath = readFileSync(leftoverPath, "utf8");
+
+    writeProfile(home, "oneskill", {
+      atoms: { roles: ["worker"], skills: ["petbox-methodology"], protocol: "off", delivery: ["skills"], mcp: [] },
+    });
+    const run = await runWire(["apply", "--offline", "--roles=project", "--profile", "oneskill"], home, project);
+    assert.equal(run.status, WIRE_EXIT.ok, run.out);
+    assert.match(run.out, /does not select \d+ still-present skill director/);
+    assert.match(run.out, /LEFT IN PLACE \(a profile apply never sweeps\)/);
+    assert.match(run.out, /petbox-write-economy/);
+    // Not swept: the file is still there, byte-identical.
+    assert.equal(readFileSync(leftoverPath, "utf8"), keptPath);
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(project, { recursive: true, force: true });

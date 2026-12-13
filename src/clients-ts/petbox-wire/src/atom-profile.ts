@@ -55,7 +55,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
+  ATOM_KINDS,
+  atomProfilesDir,
   formatAtomResolution,
+  isAtomKind,
   resolveAtomRequests,
   type AtomLayer,
   type AtomRequest,
@@ -68,7 +71,6 @@ import {
   type DeliveryComponentId,
 } from "./delivery-components.ts";
 import { HARNESS_IDS } from "./harness-capabilities.ts";
-import { atomProfilesDir } from "./atoms.ts";
 import { petboxDir } from "./petbox-dir.ts";
 import { resolveAgentRoles, type RolesFile } from "./roles.ts";
 
@@ -166,6 +168,21 @@ export function validateAtomProfile(raw: unknown, path: string): AtomProfile {
   const overridesRaw = raw["overrides"] ?? {};
   if (!isPlainObject(overridesRaw)) {
     throw new AtomProfileError(path, `${path}: overrides must be an object when present`);
+  }
+  // Override keys are `<kind>:<id>` against the atom registry (resolveAtomRequests). A key with
+  // an unknown/absent kind would silently patch nothing — the owner would see the manifest carry
+  // an override and the resolution report ignore it. Loud here instead (reviewer nit c).
+  const malformedOverrideKeys = Object.keys(overridesRaw).filter((key) => {
+    const sep = key.indexOf(":");
+    if (sep <= 0 || sep === key.length - 1) return true;
+    return !isAtomKind(key.slice(0, sep));
+  });
+  if (malformedOverrideKeys.length > 0) {
+    throw new AtomProfileError(
+      path,
+      `${path}: overrides key(s) must be <kind>:<id> with kind one of ${ATOM_KINDS.join(", ")} — ` +
+        `malformed: ${malformedOverrideKeys.map((k) => `'${k}'`).join(", ")}`,
+    );
   }
   const bindingsRaw = raw["bindings"] ?? {};
   if (!isPlainObject(bindingsRaw)) {

@@ -233,14 +233,19 @@ test("precedence: local > overlay > public > kit; a non-kit winner is 'substitut
     assert.equal(skill?.source, "local");
     assert.equal(skill?.version, "loc-1");
     assert.match(skill?.provenance ?? "", /local:.*atoms\.json$/);
+    // Reviewer P2-2: a substituted atom SAYS that its payload is not what gets rendered.
+    assert.match(skill?.note ?? "", /catalog payload not rendered in phase 4/);
+    assert.match(skill?.note ?? "", /kit SKILL\.md templates/);
 
     const catalogRole = res.find((r) => r.id === "catalog-only");
     assert.equal(catalogRole?.status, "substituted");
     assert.equal(catalogRole?.source, "public");
+    assert.match(catalogRole?.note ?? "", /delivery still renders the kit definition role roster/);
 
     const kitRole = res.find((r) => r.id === "worker");
     assert.equal(kitRole?.status, "resolved");
     assert.equal(kitRole?.version, "kit-1");
+    assert.equal(kitRole?.note, undefined, "a kit-resolved atom carries no substitution note");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -297,6 +302,26 @@ test("profile overrides merge into the returned atom payload at the registry lev
   const payload = res[0]?.atom?.payload as { tier: string };
   assert.equal(payload.tier, "worker-x");
   assert.match(res[0]?.note ?? "", /registry level/);
+});
+
+test("a substituted atom's override note and its not-rendered note both reach the report", () => {
+  const home = freshDir("petbox-wire-atoms-ovr3-");
+  try {
+    const dirs = emptyDirs(home);
+    writeCatalog(dirs.overlayDir, [
+      { id: "worker", kind: "role", version: "ovl-1", cost: 1, payload: { tier: "worker", notes: "x" } },
+    ]);
+    const layers = buildAtomLayers({ definition: DEFINITION, templatesRoot: TEMPLATES_ROOT, homeDir: home, dirs });
+    const res = resolveAtomRequests(layers, [{ kind: "role", id: "worker", required: true }], {
+      "role:worker": { tier: "worker-y" },
+    });
+    assert.equal(res[0]?.status, "substituted");
+    assert.match(res[0]?.note ?? "", /catalog payload not rendered in phase 4/);
+    assert.match(res[0]?.note ?? "", /profile override applied at registry level/);
+    assert.equal((res[0]?.atom?.payload as { tier: string }).tier, "worker-y");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("atomLayerDirs: env overrides win, whitespace env is unset, defaults sit under ~/.petbox", () => {

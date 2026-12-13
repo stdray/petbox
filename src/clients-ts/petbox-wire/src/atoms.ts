@@ -495,6 +495,28 @@ export function resolveAtomRequests(
     return { atom, note: `profile override for ${key} recorded but not merged (payload/patch not both objects)` };
   };
 
+  // What phase-4 delivery actually RENDERS for a substituted atom, named per kind so the
+  // substitution note is checkable against the code path it describes: roles come from the
+  // resolved definition document, skills from the kit's SKILL.md templates, delivery components
+  // from delivery-components.ts's own delivery steps. A catalog atom is visible as DATA here and
+  // still delivered from the kit (`substituted` never means "the catalog payload shipped").
+  const renderSourceFor = (kind: AtomKind): string => {
+    switch (kind) {
+      case "role":
+        return "kit definition role roster";
+      case "skill":
+        return "kit SKILL.md templates (PROJECT_SKILLS)";
+      case "delivery":
+      case "protocol":
+      case "mcp":
+        return "kit delivery-components step";
+      case "binding":
+        return "roles.json binding";
+      case "chain":
+        return "nothing — chain execution is phase 7";
+    }
+  };
+
   for (const req of requests) {
     const key = `${req.kind}:${req.id}`;
     if (reported.has(key)) continue;
@@ -513,6 +535,15 @@ export function resolveAtomRequests(
       continue;
     }
     const { atom, note } = applyOverride(winner);
+    // Honesty of the report (reviewer P2-2): a non-kit winner is `substituted` — the layer won
+    // as DATA, and that is all it means. Phase-4 delivery still renders the kit's own payload,
+    // so every substituted atom says so per atom, alongside whatever the override noted.
+    const substitutionNote =
+      winner.source === "kit"
+        ? undefined
+        : `catalog payload not rendered in phase 4 — delivery still renders the ${renderSourceFor(winner.kind)}; ` +
+          `the ${winner.source} atom supplies id/version/provenance/data only`;
+    const notes = [substitutionNote, note].filter((n): n is string => n !== undefined);
     out.push({
       kind: req.kind,
       id: req.id,
@@ -522,7 +553,7 @@ export function resolveAtomRequests(
       version: winner.version,
       provenance: winner.provenance,
       atom,
-      ...(note !== undefined ? { note } : {}),
+      ...(notes.length > 0 ? { note: notes.join("; ") } : {}),
     });
   }
 

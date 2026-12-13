@@ -115,6 +115,35 @@ test("validate: a well-formed manifest passes; malformed fields are loud and nam
   assert.throws(() => validateAtomProfile({ version: "1", atoms: { protocol: "full" } }, "/x/demo.json"), /name is required/);
 });
 
+test("overrides keys must be <kind>:<id> with a known kind — a bad key is a LOUD load error, not a no-op", () => {
+  const good = validateAtomProfile(
+    {
+      name: "demo",
+      version: "1",
+      atoms: { protocol: "full" },
+      overrides: { "role:worker": { tier: "worker" }, "skill:petbox": { x: 1 } },
+    },
+    "/x/demo.json",
+  );
+  assert.deepEqual(Object.keys(good.overrides).sort(), ["role:worker", "skill:petbox"]);
+
+  // No separator, no kind, unknown kind, and an empty id are all malformed.
+  for (const key of ["worker", "role", ":worker", "widget:worker", "role:"]) {
+    assert.throws(
+      () =>
+        validateAtomProfile(
+          { name: "demo", version: "1", atoms: { protocol: "full" }, overrides: { [key]: {} } },
+          "/x/demo.json",
+        ),
+      (e: unknown) =>
+        e instanceof AtomProfileError &&
+        /overrides key\(s\) must be <kind>:<id> with kind one of/.test(e.message) &&
+        e.message.includes(`'${key}'`),
+      `override key '${key}' must be refused`,
+    );
+  }
+});
+
 test("save/load/list round-trip under a throwaway home; missing and broken files are loud", () => {
   const home = freshHome();
   try {
@@ -144,6 +173,14 @@ test("save/load/list round-trip under a throwaway home; missing and broken files
     const profilesDir = join(home, ".petbox", "profiles");
     writeFileSync(join(profilesDir, "broken.json"), "{nope", "utf8");
     assert.throws(() => loadAtomProfile("broken", home), /is not valid JSON/);
+
+    // A malformed overrides key fails the LOAD (not silently ignored at resolution time).
+    writeFileSync(
+      join(profilesDir, "badoverride.json"),
+      JSON.stringify({ name: "badoverride", version: "1", atoms: { protocol: "full" }, overrides: { worker: {} } }),
+      "utf8",
+    );
+    assert.throws(() => loadAtomProfile("badoverride", home), /overrides key\(s\) must be <kind>:<id>/);
 
     // Filename/name mismatch: the filename is the identity the operator typed.
     writeFileSync(
