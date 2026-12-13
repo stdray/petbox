@@ -55,6 +55,7 @@ public sealed class AdminUiTests(WebAppFixture app, ITestOutputHelper output) : 
 		npx.Should().Contain("npx -y petbox-wire@latest");
 		npx.Should().Contain(keyValue);
 		npx.Should().Contain("--env PETBOX_SYSTEM_API_KEY");
+		npx.Should().Contain("--harness claude-code");
 		npx.Should().StartWith("PETBOX_SYSTEM_API_KEY=");
 		npx.Should().NotContain("--key");
 
