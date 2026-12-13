@@ -119,10 +119,21 @@ export function kitDeliveredSkillIds(): ReadonlySet<string> {
  * A role with no preloadSkills (or an empty list) has no preload violations — the
  * byte-parity case every existing definition lives in.
  */
+/**
+ * Phase 6 P2 gate options. `preloadMissingDetail` — a full sentence appended to every
+ * missing-skill violation — is how the caller says WHY the delivered set is what it is
+ * in this run / this project (apply: the skills step does not run; doctor: not
+ * materialized on disk). The violation kind stays `missing-skill` either way.
+ */
+export type PreloadGateOptions = {
+  readonly preloadMissingDetail?: string | undefined;
+};
+
 export function checkPreloadViolations(
   role: AgentRole,
   harness: string,
   deliveredSkillIds: ReadonlySet<string> = kitDeliveredSkillIds(),
+  gateOpts?: PreloadGateOptions,
 ): readonly PreloadViolation[] {
   const ids = role.preloadSkills === undefined ? [] : normalizePreloadSkillIds(role.preloadSkills);
   if (ids.length === 0) return [];
@@ -138,7 +149,16 @@ export function checkPreloadViolations(
   }
   for (const skill of ids) {
     if (!deliveredSkillIds.has(skill)) {
-      out.push({ kind: "preload", role: role.slug, harness, reason: "missing-skill", skill });
+      out.push({
+        kind: "preload",
+        role: role.slug,
+        harness,
+        reason: "missing-skill",
+        skill,
+        ...(gateOpts?.preloadMissingDetail !== undefined
+          ? { detail: gateOpts.preloadMissingDetail }
+          : {}),
+      });
     }
   }
   return out;
@@ -220,6 +240,7 @@ export function checkRoleTruthfulness(
   harness: string,
   model?: string,
   deliveredSkillIds?: ReadonlySet<string>,
+  gateOpts?: PreloadGateOptions,
 ): readonly (CapabilityViolation | ModelViolation | PreloadViolation)[] {
   const caps = harnessCapabilities(harness);
   const out: (CapabilityViolation | ModelViolation | PreloadViolation)[] = [];
@@ -229,7 +250,7 @@ export function checkRoleTruthfulness(
     }
   }
   out.push(...checkRoleModelTruthfulness(role, harness, model));
-  out.push(...checkPreloadViolations(role, harness, deliveredSkillIds));
+  out.push(...checkPreloadViolations(role, harness, deliveredSkillIds, gateOpts));
   return out;
 }
 
@@ -242,10 +263,11 @@ export function checkTruthfulness(
   harness: string,
   roleModels: Readonly<Record<string, string>> = {},
   deliveredSkillIds?: ReadonlySet<string>,
+  gateOpts?: PreloadGateOptions,
 ): readonly (CapabilityViolation | ModelViolation | PreloadViolation)[] {
   const out: (CapabilityViolation | ModelViolation | PreloadViolation)[] = [];
   for (const role of definition.roles) {
-    out.push(...checkRoleTruthfulness(role, harness, roleModels[role.slug], deliveredSkillIds));
+    out.push(...checkRoleTruthfulness(role, harness, roleModels[role.slug], deliveredSkillIds, gateOpts));
   }
   return out;
 }
@@ -275,7 +297,8 @@ export function formatViolations(violations: readonly TruthfulnessViolation[]): 
           `  role '${v.role}' preloads skill '${v.skill}' on harness '${v.harness}', but that skill is not among ` +
           `the skills this apply delivers (kit skills, plus catalog skills materialized for this profile) — ` +
           `the role is not written, because at spawn its preloaded body would not exist. Deliver the skill ` +
-          `(select it in the atom profile / add it to a catalog layer), or drop it from preloadSkills.`
+          `(select it in the atom profile / add it to a catalog layer), or drop it from preloadSkills.` +
+          (v.detail !== undefined ? ` ${v.detail}` : "")
         );
       }
       if (isModelViolation(v)) {

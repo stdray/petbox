@@ -48,6 +48,7 @@ import {
 import {
   deliveredPreloadSkillIds,
   preloadSkillIds,
+  preloadSkillsStepDetail,
   preloadSkillSections,
   PreloadSkillRenderError,
   type PreloadRenderContext,
@@ -322,7 +323,15 @@ export function planApply(
     // Gate BEFORE render: a role bound to a "foreign"-shaped model id is blocked, exactly like
     // a missing capability — never write an id that belongs to a different harness's config.
     // The phase-6 preload gate rides the same check (missing delivered id / cc >32).
-    const roleViolations = checkRoleTruthfulness(role, harness, model, deliveredSkills);
+    const roleViolations = checkRoleTruthfulness(
+      role,
+      harness,
+      model,
+      deliveredSkills,
+      preloadCtx?.skillsStepSkippedReason !== undefined
+        ? { preloadMissingDetail: preloadSkillsStepDetail(preloadCtx.skillsStepSkippedReason) }
+        : undefined,
+    );
     if (roleViolations.length > 0) {
       violations.push(...roleViolations);
       skippedRoles.push(role.slug);

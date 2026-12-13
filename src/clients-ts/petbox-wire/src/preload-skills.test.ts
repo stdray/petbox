@@ -11,7 +11,8 @@
 // Run: node --test src/preload-skills.test.ts
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -32,10 +33,13 @@ import {
 } from "./agent-definition.ts";
 import { estimateTokens } from "./delivery-components.ts";
 import { resolveDefinitionLayers } from "./layer-cascade.ts";
-import type { PreloadRenderContext } from "./preload-skills.ts";
+import { diskMaterializedSkillIds, type PreloadRenderContext } from "./preload-skills.ts";
 import { checkTruthfulness, formatViolations, isPreloadViolation } from "./truthfulness.ts";
+import { makeGitWorkingTree } from "./test-git-tree.ts";
+import { WIRE_EXIT } from "./wire-exit.ts";
 
 const TEMPLATES = join(import.meta.dirname, "templates");
+const WIRE_TS = join(import.meta.dirname, "wire.ts");
 
 function role(extra: Partial<AgentRole> = {}): AgentRole {
   return {
@@ -322,6 +326,123 @@ test("atoms: an unrenderable preload body is excluded from cost LOUDLY (basis + 
   const payload = atom.payload as Record<string, unknown>;
   assert.equal(payload["preloadCostIncomplete"], true);
   assert.match(String(payload["costBasis"]), /preload bodies NOT counted/);
+});
+
+// ── P2: the gate models THIS run's delivery, not the deliverable universe ────
+
+test("P2: a skipped skills step empties the delivered set — missing-skill names the skipped step", () => {
+  const d = def(role({ preloadSkills: ["petbox-write-economy"] }));
+  const ctx: PreloadRenderContext = {
+    templatesRoot: TEMPLATES,
+    project: "demo-proj",
+    workspace: "ws-42",
+    envVar: "K",
+    skillsStepSkippedReason: "skills component not selected (--only/--except)",
+  };
+  for (const harness of ["claude-code", "opencode"]) {
+    const plan = planApply(d, harness, harness === "claude-code" ? BOUND : {}, ctx);
+    assert.equal(plan.files.length, 0, `${harness}: this run delivers no skills, so the preload role must block`);
+    const v = plan.violations.find(isPreloadViolation);
+    assert.ok(v && v.reason === "missing-skill" && v.skill === "petbox-write-economy");
+    assert.match(v.detail ?? "", /skills step does not run \(skills component not selected/);
+    assert.match(formatViolations(plan.violations), /This run delivers no skills: its skills step does not run/);
+  }
+});
+
+test("P2(c): {{PROJECT}} with no resolved project — opencode role unrenderable, claude-code still writes", () => {
+  const d = def(role({ preloadSkills: ["proj-skill"] }));
+  const ctx: PreloadRenderContext = {
+    templatesRoot: TEMPLATES,
+    workspace: "ws-42",
+    envVar: "K",
+    bodies: new Map([["proj-skill", "For project {{PROJECT}}."]]),
+    deliveredSkillIds: new Set(["proj-skill"]),
+  };
+  const oc = planApply(d, "opencode", {}, ctx);
+  assert.equal(oc.files.length, 0);
+  const v = oc.violations.find(isPreloadViolation);
+  assert.ok(v && v.reason === "unrenderable" && v.skill === "proj-skill");
+  assert.match(v.detail ?? "", /needs \{\{PROJECT\}\} but no project is resolved/);
+  assert.ok(!formatViolations(oc.violations).includes("For project ."), "no emptily-substituted body may be written");
+  const cc = planApply(d, "claude-code", BOUND, ctx);
+  assert.equal(cc.violations.length, 0, "cc carries ids only — an unresolved project cannot block it");
+  assert.match(cc.files[0]?.content ?? "", /^skills: \[proj-skill\]$/m);
+});
+
+test("P2 doctor side: diskMaterializedSkillIds counts only skills physically on disk", () => {
+  const root = mkdtempSync(join(tmpdir(), "petbox-preload-disk-"));
+  try {
+    const presentDir = join(root, ".claude", "skills", "petbox-write-economy");
+    mkdirSync(presentDir, { recursive: true });
+    writeFileSync(join(presentDir, "SKILL.md"), "present from a previous apply", "utf8");
+    const universe = new Set(["petbox-write-economy", "petbox-methodology"]);
+    assert.deepEqual([...diskMaterializedSkillIds(root, universe)], ["petbox-write-economy"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ── P2 CLI: unregistered project / --only roles (spawn pattern of apply-skills-skip.test.ts) ──
+
+function writePreloadLayer(projectDir: string): void {
+  const dir = join(projectDir, ".petbox", "agents");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "layer.json"), JSON.stringify({ name: "project", mode: "overlay" }), "utf8");
+  writeFileSync(
+    join(dir, "petbox-worker.json"),
+    JSON.stringify({ slug: "worker", preloadSkills: ["petbox-write-economy"] }),
+    "utf8",
+  );
+}
+
+function runApplyCli(cwd: string, homeDir: string, args: string[]): { out: string; status: number | null } {
+  const res = spawnSync(process.execPath, [WIRE_TS, "apply", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, USERPROFILE: homeDir, HOME: homeDir, HOMEDRIVE: undefined, HOMEPATH: undefined },
+  });
+  return { out: (res.stdout ?? "") + (res.stderr ?? ""), status: res.status };
+}
+
+test("P2(a): custom layer preload + unregistered project — apply blocks the role, delivers no SKILL.md, names the skip", () => {
+  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-home-")));
+  const projectDir = makeGitWorkingTree(realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-proj-"))));
+  try {
+    writePreloadLayer(projectDir);
+    const { out, status } = runApplyCli(projectDir, homeDir, ["--roles=project"]);
+    assert.equal(status, WIRE_EXIT.truthfulness, `Full output:\n${out}`);
+    assert.match(out, /preloads skill 'petbox-write-economy'/);
+    assert.match(out, /skills step does not run \([^)]*not a registered project/);
+    assert.ok(
+      !existsSync(join(projectDir, ".opencode", "agent", "petbox-worker.md")),
+      "the gated role file must not be written (SKILL.md also absent — the skills step never ran)",
+    );
+    assert.ok(!existsSync(join(projectDir, ".claude", "skills", "petbox-write-economy", "SKILL.md")));
+    assert.ok(
+      existsSync(join(projectDir, ".claude", "agents", "petbox-explore.md")) ||
+        existsSync(join(projectDir, ".opencode", "agent", "petbox-explore.md")),
+      "non-preload roles still write in the same run",
+    );
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test("P2(b): apply --only roles with a preload role — violation, role not written", () => {
+  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-home-")));
+  const projectDir = makeGitWorkingTree(realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-proj-"))));
+  try {
+    writePreloadLayer(projectDir);
+    const { out, status } = runApplyCli(projectDir, homeDir, ["--roles=project", "--only", "roles"]);
+    assert.equal(status, WIRE_EXIT.truthfulness, `Full output:\n${out}`);
+    assert.match(out, /skills step does not run \(skills component not selected \(--only\/--except\)\)/);
+    assert.ok(!existsSync(join(projectDir, ".opencode", "agent", "petbox-worker.md")));
+    assert.equal(readFileSync(join(projectDir, ".petbox", "agents", "petbox-worker.json"), "utf8").includes("petbox-write-economy"), true, "fixture sanity: the layer really declares the preload");
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
 });
 
 test("planApply: a clean preload role writes on both harnesses, each in its own shape", () => {

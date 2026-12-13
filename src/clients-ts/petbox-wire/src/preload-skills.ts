@@ -40,7 +40,7 @@
 //
 // Plain TS for native node type-stripping: zero deps beyond sibling kit modules.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AtomLayer } from "./atoms.ts";
 import { normalizePreloadSkillIds, type AgentRole } from "./agent-definition.ts";
@@ -68,7 +68,43 @@ export type PreloadRenderContext = {
    * Absent = derived from `layers` (kit + materializable catalog), kit alone without layers.
    */
   readonly deliveredSkillIds?: ReadonlySet<string> | undefined;
+  /**
+   * Why THIS run's skills step will not deliver any skill (phase 6 P2): the skills
+   * component was not selected, the run is --offline, the project is not registered,
+   * or the workspace probe failed. When set, the delivered set is EMPTY by definition —
+   * the gate models what this run actually delivers, not what it could deliver — and
+   * the reason rides into every missing-skill violation's detail.
+   */
+  readonly skillsStepSkippedReason?: string | undefined;
 };
+
+/** The detail sentence every missing-skill violation carries when the skills step is skipped. */
+export function preloadSkillsStepDetail(reason: string): string {
+  return (
+    `This run delivers no skills: its skills step does not run (${reason}), so a preloaded ` +
+    `body would not exist at spawn — the role is blocked rather than written with a preload ` +
+    `promise this run never keeps.`
+  );
+}
+
+/**
+ * Doctor's delivered set (phase 6 P2): the deliverable universe (kit, or a profile's
+ * selection) INTERSECTED with what is physically materialized in this project. Doctor
+ * diagnoses the state on disk: a skill a previous apply delivered makes preload work
+ * at spawn, so it counts; one absent on disk does not, whatever a future apply could
+ * deliver. (Apply is stricter — `skillsStepSkippedReason` above: only THIS run's
+ * delivery counts there.)
+ */
+export function diskMaterializedSkillIds(
+  root: string,
+  universe: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const id of universe) {
+    if (existsSync(join(root, ".claude", "skills", id, "SKILL.md"))) out.add(id);
+  }
+  return out;
+}
 
 export class PreloadSkillRenderError extends Error {
   readonly skillId: string;
@@ -95,6 +131,10 @@ export function preloadSkillIds(role: AgentRole): string[] {
  * (catalog skills materialize only under a profile, catalog-skills.ts / wire.ts).
  */
 export function deliveredPreloadSkillIds(ctx: PreloadRenderContext = {}): ReadonlySet<string> {
+  // Phase 6 P2: a run whose skills step does not execute delivers NOTHING, whatever the
+  // universe would have been — the explicit set/profile set only says what COULD be
+  // delivered, and the gate must model this run.
+  if (ctx.skillsStepSkippedReason !== undefined) return new Set();
   if (ctx.deliveredSkillIds !== undefined) return ctx.deliveredSkillIds;
   const ids = new Set(PROJECT_SKILLS.map((s) => s.dir));
   if (ctx.layers !== undefined) {
@@ -179,6 +219,17 @@ export function preloadNeedsWorkspace(
  */
 export function loadPreloadSkillBody(id: string, ctx: PreloadRenderContext = {}): string {
   const { raw, ensureManagedMarker } = rawPreloadSkillBody(id, ctx);
+  // Phase 6 P2: {{PROJECT}} gets the same honesty rule as {{WORKSPACE}} below — an
+  // unresolved project must never silently bake an empty project name into an inlined
+  // body. (The skills-step gate usually blocks such a run earlier; this covers the
+  // paths that reach rendering without it, e.g. user-scope roles.)
+  if (raw.includes("{{PROJECT}}") && !(ctx.project !== undefined && ctx.project.trim())) {
+    throw new PreloadSkillRenderError(
+      id,
+      `preload skill '${id}' needs {{PROJECT}} but no project is resolved in this context ` +
+        `(unregistered project / user scope) — refusing to inline a body with an empty project`,
+    );
+  }
   if (raw.includes("{{WORKSPACE}}") && ctx.workspace === undefined) {
     throw new PreloadSkillRenderError(
       id,

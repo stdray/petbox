@@ -146,7 +146,7 @@ import {
 } from "./atom-profile.ts";
 import { buildCatalogSkillReports, catalogSkillMaterializations, renderableSkillIds } from "./catalog-skills.ts";
 import {
-  preloadNeedsWorkspace,
+  diskMaterializedSkillIds,
   preloadSkillIds,
   type PreloadRenderContext,
 } from "./preload-skills.ts";
@@ -263,7 +263,7 @@ import {
   type ModelValidity,
 } from "./model-validity.ts";
 import { buildTelemetryOtlpEnv } from "./telemetry-settings.ts";
-import { checkTruthfulness, formatViolations } from "./truthfulness.ts";
+import { checkTruthfulness, formatViolations, kitDeliveredSkillIds } from "./truthfulness.ts";
 const DEFAULT_BASE_URL = "https://petbox.3po.su";
 
 // ---- loopback sandbox (petbox-wire's OWN test suite only) ------------------
@@ -1023,11 +1023,22 @@ async function runDoctor(argv: string[]): Promise<void> {
   for (const harness of HARNESS_IDS) {
     // Same gate apply uses: capabilities + the LOCAL model binding for this harness, so a
     // roles.json holding an id this harness cannot resolve fails here too (not at runtime).
+    // Phase 6 P2 (doctor side): doctor diagnoses what is on disk NOW — a preload skill
+    // counts as delivered only when its SKILL.md is physically materialized in this
+    // project (a previous apply may have put it there), intersected with the
+    // deliverable universe (the --profile selection, else the kit). Absent on disk =
+    // missing, even though a future online apply could deliver it.
     const violations = checkTruthfulness(
       definition,
       harness,
       resolveAgentRoles(roles, harness),
-      doctorDeliveredSkillIds,
+      diskMaterializedSkillIds(skillCheckRoot, doctorDeliveredSkillIds ?? kitDeliveredSkillIds()),
+      {
+        preloadMissingDetail:
+          "Doctor counts a preload skill as delivered only when its SKILL.md is materialized on " +
+          "disk in this project (a previous apply may have delivered it); apply is stricter and " +
+          "requires this run's own skills step to deliver it.",
+      },
     );
     if (violations.length === 0) {
       log(`doctor: ${harness} — OK`);
@@ -1164,10 +1175,14 @@ function preloadContextForApply(opts: {
   readonly project?: string | undefined;
   readonly workspace?: string | undefined;
   readonly envVar?: string | undefined;
+  readonly skillsStepSkippedReason?: string | undefined;
 }): PreloadRenderContext {
   const base: PreloadRenderContext = {
     templatesRoot: join(HERE, "templates"),
-    project: opts.project ?? "",
+    // Unresolved project stays undefined (phase 6 P2) — never "": an inlined body
+    // carrying {{PROJECT}} must fail loudly instead of baking in an empty name.
+    project: opts.project,
+    skillsStepSkippedReason: opts.skillsStepSkippedReason,
     workspace: opts.workspace,
     envVar: opts.envVar ?? "PETBOX_API_KEY",
   };
@@ -1513,30 +1528,51 @@ async function performApply(opts: {
       }
     }
   } else {
-    // Phase 6: preload context + (only when a preloaded body actually needs it) the
-    // workspace probe, run NOW because opencode renders bodies into role files here —
+    // Phase 6: preload context + the workspace probe (when any role preloads — P2:
+    // the probe also decides whether the skills step can deliver at all), run NOW
+    // because opencode renders bodies into role files here —
     // the skills step's later probe could not supply them retroactively. The probe
     // result is reused by the skills step below (one network call, as before). When the
     // probe fails, `workspace` stays undefined: claude-code roles (frontmatter only)
     // still write, opencode roles whose body needs {{WORKSPACE}} are blocked loudly by
     // planApply's unrenderable-preload violation — never an emptied substitution.
+    // Phase 6 P2: the preload gate must model what THIS run delivers. If the skills
+    // step will not execute in this run — component not selected, --offline, or the
+    // project is not registered — no skill is delivered by this run, so every preload
+    // id is missing (loudly, with this reason attached). A workspace-probe failure
+    // below lands in the same bucket: the skills step cannot write without it either.
+    const skillsStepSkipReason = !selectedComponents.has("skills")
+      ? "skills component not selected (--only/--except)"
+      : opts.offline
+        ? "--offline (the skills refresh needs a live workspace probe)"
+        : resolvedForSkills === null
+          ? `${root} is not a registered project; run \`wire\` here first`
+          : undefined;
     applyPreloadCtx = preloadContextForApply({
       atomProfile: opts.atomProfile,
       definition,
       roles: rolesData,
-      project: resolvedForSkills?.project ?? "",
+      project: resolvedForSkills?.project ?? undefined,
       envVar: resolvedForSkills?.envVar ?? "PETBOX_API_KEY",
+      skillsStepSkippedReason: skillsStepSkipReason,
     });
+    // Probe early whenever a role preloads (not only when a body needs {{WORKSPACE}}):
+    // whether the skills step can deliver at all is decided by this probe, and the
+    // preload gate above needs that answer BEFORE roles render. The skills step below
+    // reuses this same probe result — still exactly one network call.
     if (
       !opts.offline &&
       resolvedForSkills !== null &&
-      definition.roles.some(
-        (r) => preloadSkillIds(r).length > 0 && preloadNeedsWorkspace(r, applyPreloadCtx),
-      )
+      definition.roles.some((r) => preloadSkillIds(r).length > 0)
     ) {
       skillsWorkspaceProbe = await probeWorkspace(resolvedForSkills.baseUrl, resolvedForSkills.apiKey);
       if (skillsWorkspaceProbe.ok) {
         applyPreloadCtx = { ...applyPreloadCtx, workspace: skillsWorkspaceProbe.workspace };
+      } else if (applyPreloadCtx.skillsStepSkippedReason === undefined) {
+        applyPreloadCtx = {
+          ...applyPreloadCtx,
+          skillsStepSkippedReason: `workspace probe for the skills refresh failed: ${describeWorkspaceProbeFailure(skillsWorkspaceProbe)}`,
+        };
       }
     }
     for (const harness of HARNESS_IDS) {
