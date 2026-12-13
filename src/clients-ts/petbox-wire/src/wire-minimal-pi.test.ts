@@ -156,6 +156,7 @@ test("bare wire (no --harness): exit 2 naming the valid harnesses, NOTHING writt
       assert.match(w.run.out, /--harness is required/);
       assert.match(w.run.out, /valid harnesses: claude-code, opencode, pi/);
       assert.match(w.run.out, /petbox-profile-adoption/, "the error names the adoption skill");
+      assert.match(w.run.out, /next: in your harness say «давай настроим профиль» \(skill: petbox-profile-adoption\)/, "the no-harness refusal carries the next-step hint");
       // Nothing written: no registry, no key store, no MCP, no hooks, no delivery.
       assert.equal(existsSync(join(w.homeDir, ".petbox", "projects.json")), false, "no registry entry");
       assert.equal(existsSync(join(w.homeDir, ".petbox", "keys.json")), false, "no key persisted");
@@ -207,6 +208,12 @@ test("wire --harness pi without --force: exit 2 listing the author-config requir
     assert.equal(existsSync(join(forced.projectDir, ".mcp.json")), false, "no claude-code MCP");
     assert.equal(existsSync(join(forced.projectDir, ".claude", "agents")), false, "no claude-code roles");
     assert.equal(existsSync(join(forced.projectDir, ".opencode", "opencode.json")), false, "no opencode MCP");
+    // Owner addition: compact final summary — per-harness delivered/skipped with reasons.
+    assert.match(forced.run.out, /wire: summary harnesses=\[pi\]/, "wire summary header names the selected harnesses");
+    assert.match(forced.run.out, /wire: summary harness=pi mcp=delivered roles=delivered skills=delivered/, "pi delivered on every surface");
+    assert.match(forced.run.out, /wire: summary harness=claude-code skipped reason=not-selected/, "cc skipped as not-selected");
+    assert.match(forced.run.out, /wire: summary harness=opencode skipped reason=not-selected/, "opencode skipped as not-selected");
+    assert.match(forced.run.out, /wire: summary next: in your harness say «давай настроим профиль»/, "wire summary closes with the next-step hint");
   } finally {
     forced.cleanup();
   }
@@ -350,6 +357,10 @@ test("apply --harness pi --roles=project --offline: only pi role files land", as
     assert.equal(existsSync(join(projectDir, ".opencode", "agent")), false, "no oc roles");
     assert.match(out, /harnesses=\[pi\]/);
     assert.match(out, /pi target warning/);
+    assert.match(out, /apply: summary harnesses=\[pi\]/, "apply summary header");
+    assert.match(out, /apply: summary harness=pi mcp=skipped\(reason=component-not-selected\) roles=delivered skills=delivered/, "apply summary per-harness line");
+    assert.match(out, /apply: summary harness=claude-code skipped reason=not-selected/, "apply summary names the skipped harness");
+    assert.match(out, /apply: summary next: in your harness say «давай настроим профиль»/, "apply summary closes with the next-step hint");
     const piFile = readFileSync(join(projectDir, ".pi", "agents", "petbox-worker.md"), "utf8");
     assert.match(piFile, /petbox-wire pi target/, "generated pi file carries the warning header");
   } finally {

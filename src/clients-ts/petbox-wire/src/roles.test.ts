@@ -727,6 +727,97 @@ test("CLI model set/unset/reset without --agent (and without --all-agents): exit
   }
 });
 
+// Fix D1 (reviewer BLOCK, card wire-harness-required-pi-force): the derived refresh after a
+// roles.json write must render ONLY the harness scope the calling command named — never all
+// three — and pi role files only with --force (the binding write itself is never gated).
+function runModelCli(home: string, argv: string[]) {
+  return spawnSync(process.execPath, [join(import.meta.dirname, "wire.ts"), ...argv], {
+    encoding: "utf8",
+    env: { ...process.env, HOME: home, USERPROFILE: home, HOMEDRIVE: undefined, HOMEPATH: undefined },
+  });
+}
+
+test("D1(a): model set --agent claude-code on a fresh machine refreshes ONLY claude-code user files (no pi, no opencode)", () => {
+  const home = freshHome();
+  try {
+    const res = runModelCli(home, ["model", "set", "worker", "sonnet", "--agent", "claude-code"]);
+    const out = (res.stdout ?? "") + (res.stderr ?? "");
+    assert.equal(res.status, 0, `model set cc must succeed. Output:\n${out}`);
+    assert.ok(existsSync(join(home, ".claude", "agents", "petbox-worker.md")), "cc user role file rendered");
+    assert.equal(existsSync(join(home, ".pi", "agent", "agents")), false, "pi user files must NOT be rendered by a cc-only scope");
+    assert.equal(existsSync(join(home, ".config", "opencode", "agents")), false, "opencode user files must NOT be rendered by a cc-only scope");
+    assert.match(out, /model set: summary — harnesses=\[claude-code\] delivered=\[claude-code\]/, `summary line must name the refreshed harness. Output:\n${out}`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("D1(b): model set --agent pi without --force writes the BINDING but REFUSES pi role files (requirements listed)", () => {
+  const home = freshHome();
+  try {
+    const res = runModelCli(home, ["model", "set", "worker", "router/worker-auto", "--agent", "pi"]);
+    const out = (res.stdout ?? "") + (res.stderr ?? "");
+    assert.equal(res.status, 0, `the binding write itself is not gated. Output:\n${out}`);
+    const stored = JSON.parse(readFileSync(rolesPath(home), "utf8"));
+    assert.equal(
+      stored.profiles.default.agents.pi.roles.worker.model,
+      "router/worker-auto",
+      "binding landed in roles.json exactly as before",
+    );
+    assert.equal(existsSync(join(home, ".pi", "agent", "agents")), false, "no pi role files without --force");
+    assert.match(out, /pi role-file refresh REFUSED/, `Output:\n${out}`);
+    assert.match(out, /tintinweb pi-subagents/, `requirements must be listed. Output:\n${out}`);
+    assert.match(out, /apply --harness pi --force/, `the refusal must name the way through. Output:\n${out}`);
+    assert.match(out, /model set: summary — harnesses=\[pi\] delivered=\[\] skipped=\[pi\]/, `summary must show pi skipped. Output:\n${out}`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("D1(c): model set --agent pi --force delivers pi role files", () => {
+  const home = freshHome();
+  try {
+    const res = runModelCli(home, ["model", "set", "worker", "router/worker-auto", "--agent", "pi", "--force"]);
+    const out = (res.stdout ?? "") + (res.stderr ?? "");
+    assert.equal(res.status, 0, `forced pi model set must succeed. Output:\n${out}`);
+    assert.ok(existsSync(join(home, ".pi", "agent", "agents", "petbox-worker.md")), "pi user role file rendered with --force");
+    assert.doesNotMatch(out, /pi role-file refresh REFUSED/);
+    assert.match(out, /model set: summary — harnesses=\[pi\] delivered=\[pi\]/, `summary must show pi delivered. Output:\n${out}`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("D1(d): profile use refreshes only the activated profile's bound agents; pi only with --force", () => {
+  const home = freshHome();
+  try {
+    const seed: RolesFile = {
+      formatVersion: ROLES_FORMAT_VERSION,
+      activeProfile: "default",
+      profiles: {
+        default: { agents: { "claude-code": { roles: { worker: makeRoleBinding("claude-code", "sonnet") } } } },
+        pious: { agents: { pi: { roles: { worker: makeRoleBinding("pi", "router/worker-auto") } } } },
+      },
+    };
+    saveRoles(seed, home);
+    const plain = runModelCli(home, ["profile", "use", "pious"]);
+    const out1 = (plain.stdout ?? "") + (plain.stderr ?? "");
+    assert.equal(plain.status, 0, `profile use must succeed. Output:\n${out1}`);
+    assert.equal(JSON.parse(readFileSync(rolesPath(home), "utf8")).activeProfile, "pious", "profile switch landed");
+    assert.equal(existsSync(join(home, ".pi", "agent", "agents")), false, "no pi files without --force");
+    assert.equal(existsSync(join(home, ".claude", "agents")), false, "no cc files — cc is not bound in the activated profile");
+    assert.match(out1, /profile use: pi role-file refresh REFUSED/, `Output:\n${out1}`);
+    assert.match(out1, /profile use: summary — harnesses=\[pi\] delivered=\[\] skipped=\[pi\]/, `Output:\n${out1}`);
+    const forced = runModelCli(home, ["profile", "use", "pious", "--force"]);
+    const out2 = (forced.stdout ?? "") + (forced.stderr ?? "");
+    assert.equal(forced.status, 0, `forced profile use must succeed. Output:\n${out2}`);
+    assert.ok(existsSync(join(home, ".pi", "agent", "agents", "petbox-worker.md")), "pi files delivered with --force");
+    assert.match(out2, /profile use: summary — harnesses=\[pi\] delivered=\[pi\]/, `Output:\n${out2}`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("saveRoles: a second withdrawal save never clobbers the original .bak (.bak-withdrawn instead); a plain save keeps the normal cycle", () => {
   const home = freshHome();
   try {
