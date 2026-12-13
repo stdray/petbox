@@ -144,7 +144,7 @@ import {
   type AtomProfile,
   type ProtocolMode,
 } from "./atom-profile.ts";
-import { catalogSkillMaterializations, renderableSkillIds } from "./catalog-skills.ts";
+import { buildCatalogSkillReports, catalogSkillMaterializations, renderableSkillIds } from "./catalog-skills.ts";
 import { pullCatalog, CatalogPullError } from "./catalog-pull.ts";
 import { userProfileCollision } from "./role-dir-collision.ts";
 import { cleanupLegacyArtifact, writeArtifact } from "./apply-write.ts";
@@ -872,6 +872,34 @@ async function runDoctor(argv: string[]): Promise<void> {
         probe.workspace,
         resolvedForSkillCheck.envVar,
       );
+      // Catalog skills (phase 5, reviewer P2-2): buildSkillReports iterates PROJECT_SKILLS, so a
+      // materialized CATALOG skill was invisible to this check — doctor said "every materialized
+      // copy matches" while a catalog skill sat stale. Same primitives, compared against the
+      // catalog payload apply would write today. A present-but-broken catalog layer cannot be
+      // compared at all: named loudly here, never folded into the drift/blocked tallies (the
+      // atom-profile section owns the hard verdict on a broken layer).
+      try {
+        reports.push(
+          ...buildCatalogSkillReports(
+            skillCheckRoot,
+            buildAtomLayers({
+              definition,
+              templatesRoot: join(HERE, "templates"),
+              roles,
+              project: resolvedForSkillCheck.project,
+              envVar: resolvedForSkillCheck.envVar,
+              homeDir: homedir(),
+            }),
+            resolvedForSkillCheck.project,
+            probe.workspace,
+            resolvedForSkillCheck.envVar,
+          ),
+        );
+      } catch (e) {
+        console.error(
+          `doctor: catalog skill check — a catalog layer could not be read, so catalog skills were not compared: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
       // Foreign (BLOCKED) and drifted are different defects with different remedies — name them
       // separately, never fold them into one "mismatch" count (task requirement).
       const blocked = reports.filter((r) => r.state === "foreign");

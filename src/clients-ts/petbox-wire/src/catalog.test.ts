@@ -372,11 +372,51 @@ test("CLI: catalog pull clones; apply --profile materializes the catalog skill i
     const skillMd = readFileSync(skillMdPath, "utf8");
     assert.match(skillMd, /# petbox: managed/);
     assert.match(skillMd, /catalog-proj/);
+
+    // Reviewer P2-2: doctor must SEE catalog skills. Move the catalog payload on after
+    // materialization: the materialized copy is now stale relative to its catalog source, and
+    // doctor has to say so instead of "every materialized copy matches".
+    const cacheSkill = join(home, ".petbox", "catalogs", "public", "skills", "acme-catalog-skill", "SKILL.md");
+    writeFileSync(cacheSkill, `${readFileSync(cacheSkill, "utf8")}\nThe catalog moved on.\n`, "utf8");
+    const doctor = await runWire(["doctor"], home, project);
+    assert.match(doctor.out, /DRIFTED from the current template/);
+    assert.match(doctor.out, /acme-catalog-skill/, "the drift line names the catalog skill, not just a count");
   } finally {
     await server.close();
     rmSync(home, { recursive: true, force: true });
     rmSync(srcRoot, { recursive: true, force: true });
     rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test("a cache directory inside ANOTHER git working tree refuses the pull and leaves that repo alone", () => {
+  // Reviewer P2-1: `--is-inside-work-tree` is true for any path inside any checkout, so a cache
+  // directory nested in a foreign repository used to reach the update path — `remote set-url` +
+  // `pull` against somebody else's repo. Only a directory that IS its own toplevel is a cache.
+  const home = freshDir("petbox-wire-catalog-home-");
+  const srcRoot = freshDir("petbox-wire-catalog-src-");
+  const src = makeCatalogRepo(join(srcRoot, "repo"));
+  const parent = makeGitWorkingTree(freshDir("petbox-wire-catalog-parent-"));
+  try {
+    writeFileSync(join(parent, "README.md"), "# somebody else's repo\n", "utf8");
+    commitAll(parent, "parent repo");
+    const nested = join(parent, "cache");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(nested, "local-note.txt"), "not ours\n", "utf8");
+
+    assert.throws(
+      () => pullCatalog({ source: src, homeDir: home, env: { PETBOX_CATALOG_DIR: nested } }),
+      (e: unknown) =>
+        e instanceof CatalogPullError && /is not a git repository root/.test(e.message) && e.message.includes(nested),
+    );
+    // The foreign repository is untouched: no remote added, no index/HEAD movement, no clone.
+    assert.equal(execFileSync("git", ["-C", parent, "remote"], { encoding: "utf8" }).trim(), "");
+    assert.equal(readFileSync(join(nested, "local-note.txt"), "utf8"), "not ours\n");
+    assert.ok(!existsSync(join(nested, ".git")), "nothing was cloned into the nested directory");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(srcRoot, { recursive: true, force: true });
+    rmSync(parent, { recursive: true, force: true });
   }
 });
 

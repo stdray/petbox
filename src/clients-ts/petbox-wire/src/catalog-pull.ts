@@ -24,7 +24,7 @@
 // git clone sources; the tests use a temp git repo as the remote).
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { atomLayerDirs, loadCatalogAtoms, type AtomSourceId } from "./atoms.ts";
@@ -71,6 +71,33 @@ function gitErrorText(err: unknown): string {
   return text || (err instanceof Error ? err.message : String(err));
 }
 
+/** `realpath` when it exists, else the plain absolute path — comparison only, never a write. */
+function absPath(p: string): string {
+  const abs = resolve(p);
+  let real: string;
+  try {
+    real = realpathSync.native(abs);
+  } catch {
+    real = abs;
+  }
+  // Windows paths are case-insensitive and git prints `C:/…` where node prints `C:\…`.
+  return process.platform === "win32" ? real.toLowerCase().replace(/[\\/]+$/, "") : real.replace(/\/+$/, "");
+}
+
+/**
+ * The toplevel git considers `dir` to be in, or null when `dir` is not inside any working tree.
+ *
+ * WHY the toplevel and not `--is-inside-work-tree` (reviewer P2-1): that flag answers "is this
+ * path inside SOME repository", which is TRUE for a cache directory that lives inside an
+ * unrelated checkout (a dotfiles repo, a project tree, another catalog's worktree). Treating such
+ * a directory as OUR cache would let the update path run `remote set-url` + `pull` against
+ * somebody else's repository. A cache is only a cache when it is the ROOT of its own working tree.
+ */
+function gitToplevel(dir: string): string | null {
+  const out = gitOutOrNull(["rev-parse", "--show-toplevel"], dir)?.trim();
+  return out && out.length > 0 ? out : null;
+}
+
 /** Validate a catalog tree with the resolver's own loader; rethrow as CatalogPullError. */
 function validateCatalog(dir: string, sourceId: AtomSourceId): number {
   try {
@@ -97,7 +124,20 @@ export function pullCatalog(opts: {
   const dir = target === "overlay" ? dirs.overlayDir : dirs.publicDir;
 
   const exists = existsSync(dir);
-  const isGitTree = exists && (gitOutOrNull(["rev-parse", "--is-inside-work-tree"], dir)?.trim() === "true");
+  const enclosingRoot = exists ? gitToplevel(dir) : null;
+  const ownRoot = enclosingRoot !== null && absPath(enclosingRoot) === absPath(dir);
+  if (enclosingRoot !== null && !ownRoot) {
+    // The directory exists and git resolves it to a DIFFERENT toplevel: it is inside somebody
+    // else's working tree. Never touch that repository — not its remote, not its index.
+    throw new CatalogPullError(
+      dir,
+      `catalog pull: ${dir} is not a git repository root — it sits inside the working tree of ${enclosingRoot}. ` +
+        `A catalog cache must be its own checkout: pulling here would run git operations against ` +
+        `that other repository. Point PETBOX_${target === "overlay" ? "OVERLAY" : "CATALOG"}_DIR at a ` +
+        `directory outside it (or remove ${dir} and let pull create the cache).`,
+    );
+  }
+  const isGitTree = ownRoot;
 
   if (exists && !isGitTree) {
     let entries: string[] = [];

@@ -32,10 +32,20 @@
 //
 // Plain TS for native node type-stripping: zero deps beyond sibling kit modules.
 
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Atom, AtomLayer } from "./atoms.ts";
-import { PROJECT_SKILLS, type SkillTemplateSpec } from "./skill-files.ts";
+import {
+  checkSkillAssetFile,
+  checkSkillFile,
+  ensureManagedMarkerInSkillAsset,
+  ensureManagedMarkerInSkillBody,
+  PROJECT_SKILLS,
+  renderSkillTemplate,
+  SKILL_SURFACES,
+  type SkillFileReport,
+  type SkillTemplateSpec,
+} from "./skill-files.ts";
 import type { SkillDigestMode } from "./origin-marker.ts";
 
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -115,6 +125,61 @@ export function catalogSkillMaterialization(atom: Atom): CatalogSkillMaterializa
     ...(extraFiles.length > 0 ? { extraFiles } : {}),
   };
   return { id: atom.id, templatesRoot: dirname(skillDir), spec };
+}
+
+/**
+ * Drift reports for the CATALOG skills materialized under `root` (reviewer P2-2).
+ *
+ * `doctor`'s skill-drift check iterates PROJECT_SKILLS (the kit's own templates), so a catalog
+ * skill never entered its universe: doctor said "every materialized copy matches" while a
+ * catalog skill sat there stale — exactly the silent-downgrade the drift check exists to prevent.
+ * This is the catalog counterpart of skill-files.ts's buildSkillReports and is deliberately built
+ * on the SAME primitives (checkSkillFile/checkSkillAssetFile), so the two can only differ in
+ * WHICH source they compare against, never in how a match is decided.
+ *
+ * The expected body is what `apply --profile` would write for that atom today: the catalog's
+ * committed SKILL.md, rendered through the same {{PROJECT}}/{{WORKSPACE}}/{{ENV_VAR}}
+ * substitution, with the managed marker guaranteed (SkillTemplateSpec.ensureManagedMarker). A
+ * catalog that moved on (or a hand-edited materialized copy) therefore shows up as DRIFTED.
+ * `workspace` undefined (offline) keeps a {{WORKSPACE}}-bearing skill at "unknown", same contract
+ * as the kit path. Returns [] when the layers hold no materializable catalog skill.
+ */
+export function buildCatalogSkillReports(
+  root: string,
+  layers: readonly AtomLayer[],
+  project: string,
+  workspace: string | undefined,
+  envVar: string,
+): SkillFileReport[] {
+  const reports: SkillFileReport[] = [];
+  for (const mat of catalogSkillMaterializations(layers)) {
+    const canRender = workspace !== undefined || !mat.spec.needsWorkspace;
+    let rendered: string | undefined;
+    if (canRender) {
+      try {
+        const tpl = readFileSync(join(mat.templatesRoot, mat.spec.dir, "SKILL.md"), "utf8");
+        rendered = ensureManagedMarkerInSkillBody(renderSkillTemplate(tpl, project, workspace ?? "", envVar));
+      } catch {
+        rendered = undefined; // unreadable catalog payload — reported as "unknown", never as a match
+      }
+    }
+    for (const surface of SKILL_SURFACES) {
+      reports.push(checkSkillFile(join(root, ...surface, mat.spec.dir, "SKILL.md"), rendered));
+      for (const assetName of mat.spec.extraFiles ?? []) {
+        let assetRendered: string | undefined;
+        if (canRender) {
+          try {
+            const assetTpl = readFileSync(join(mat.templatesRoot, mat.spec.dir, assetName), "utf8");
+            assetRendered = ensureManagedMarkerInSkillAsset(renderSkillTemplate(assetTpl, project, workspace ?? "", envVar));
+          } catch {
+            assetRendered = undefined;
+          }
+        }
+        reports.push(checkSkillAssetFile(join(root, ...surface, mat.spec.dir, assetName), assetRendered));
+      }
+    }
+  }
+  return reports;
 }
 
 /**
