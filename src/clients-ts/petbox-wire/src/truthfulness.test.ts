@@ -23,6 +23,7 @@ import {
   checkTruthfulness,
   formatViolations,
   isModelViolation,
+  isPreloadViolation,
   isUnboundViolation,
   modelShapeWarning,
   type ModelViolation,
@@ -119,6 +120,8 @@ test("gate still fires: role needing undeclared cap on a harness that lacks it",
   // violation kind is the missing-capability one — assert that explicitly rather than
   // reading `.capability` off the union type (that field does not exist on ModelViolation).
   assert.ok(!isModelViolation(violation), "expected a capability violation, not a model one");
+  assert.ok(!isPreloadViolation(violation), "expected a capability violation, not a preload one");
+  assert.ok("capability" in violation);
   assert.equal(violation.capability, "dynamic_model_at_spawn");
   assert.equal(violation.harness, "opencode");
 });

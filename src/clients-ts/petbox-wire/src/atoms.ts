@@ -88,6 +88,7 @@ import { resolveAgentRoles, type RolesFile } from "./roles.ts";
 // PROJECT_SKILLS is the one skill registry; importing it (not re-listing dirs) is what keeps
 // the atom registry from drifting off the templates the kit actually delivers.
 import { PROJECT_SKILLS } from "./skill-files.ts";
+import { preloadSkillIds, type PreloadRenderContext } from "./preload-skills.ts";
 
 export type AtomKind = "role" | "skill" | "chain" | "binding" | "protocol" | "delivery" | "mcp";
 
@@ -274,6 +275,12 @@ export type KitAtomContext = {
   readonly project?: string;
   readonly envVar?: string;
   readonly kitVersion?: string;
+  /** Resolved workspace for preload-body substitution in role costs (phase 6); undefined = unresolved. */
+  readonly workspace?: string;
+  /** Atom layers for catalog preload bodies in role costs (phase 6). */
+  readonly preloadLayers?: readonly AtomLayer[];
+  /** Raw preload bodies by skill id, overriding file sources in role costs (phase 6). */
+  readonly preloadBodies?: ReadonlyMap<string, string>;
 };
 
 /**
@@ -319,6 +326,42 @@ export function buildKitAtoms(ctx: KitAtomContext): Atom[] {
   const atoms: Atom[] = [];
 
   for (const role of ctx.definition.roles) {
+    const preloadIds = preloadSkillIds(role);
+    const ccChars = renderAgentMarkdown(role).length;
+    // Phase 6 cost honesty: the SINGLE role-atom cost is the opencode render when the
+    // role preloads — that file carries the inlined bodies, so it is the dearer (and
+    // the one a reader must not under-price). The claude-code file carries only the
+    // `skills:` frontmatter list; the harness injects the bodies at spawn, outside
+    // the file, so they are NOT in the cc char count. `costBasis`/`costPerHarness` in
+    // the payload say exactly that, per role — an Atom has no basis field of its own.
+    // A preload body this context cannot render (catalog id without layers, unresolved
+    // workspace) is EXCLUDED from the cost but named in the basis + flagged, never
+    // silently dropped.
+    let cost = estimateTokens(ccChars);
+    let costBasis: string | undefined;
+    let preloadCostIncomplete = false;
+    if (preloadIds.length > 0) {
+      const preloadCtx: PreloadRenderContext = {
+        templatesRoot: ctx.templatesRoot,
+        project: ctx.project ?? ctx.definition.name,
+        workspace: ctx.workspace,
+        envVar: ctx.envVar ?? "PETBOX_API_KEY",
+        layers: ctx.preloadLayers,
+        bodies: ctx.preloadBodies,
+      };
+      try {
+        const ocChars = renderAgentMarkdown(role, undefined, { harness: "opencode", preloadCtx }).length;
+        cost = estimateTokens(ocChars);
+        costBasis =
+          `opencode render inlines ${preloadIds.length} preloaded skill bod(ies) (${ocChars} chars incl. bodies) — atom cost is this render; ` +
+          `claude-code file is ${ccChars} chars (skills: frontmatter only, harness injects bodies at spawn — not counted in the cc file)`;
+      } catch (err) {
+        preloadCostIncomplete = true;
+        costBasis =
+          `preload bodies NOT counted — opencode inline render failed in this atom context (${err instanceof Error ? err.message : String(err)}); ` +
+          `cost is the claude-code file only (${ccChars} chars, skills: frontmatter only)`;
+      }
+    }
     atoms.push({
       id: role.slug,
       kind: "role",
@@ -329,9 +372,12 @@ export function buildKitAtoms(ctx: KitAtomContext): Atom[] {
         ...(role.spawn !== undefined ? { spawn: role.spawn } : {}),
         ...(role.escalation !== undefined ? { escalation: role.escalation } : {}),
         ...(role.notes !== undefined ? { notes: role.notes } : {}),
+        ...(role.preloadSkills !== undefined ? { preloadSkills: [...role.preloadSkills] } : {}),
+        ...(costBasis !== undefined ? { costBasis } : {}),
+        ...(preloadCostIncomplete ? { preloadCostIncomplete: true } : {}),
       },
-      cost: estimateTokens(renderAgentMarkdown(role).length),
-      depends_on: [],
+      cost,
+      depends_on: preloadIds.map((id) => `skill:${id}`),
       provenance: "kit:default-agents.json (definition cascade)",
       source: "kit",
     });

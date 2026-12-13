@@ -41,9 +41,34 @@ import {
   checkRoleTruthfulness,
   formatViolations,
   modelShapeWarning,
+  type PreloadViolation,
   type TruthfulnessViolation,
   type UnboundViolation,
 } from "./truthfulness.ts";
+import {
+  deliveredPreloadSkillIds,
+  preloadSkillIds,
+  preloadSkillSections,
+  PreloadSkillRenderError,
+  type PreloadRenderContext,
+  type PreloadedSkillSection,
+} from "./preload-skills.ts";
+
+export type { PreloadRenderContext } from "./preload-skills.ts";
+
+/**
+ * Render options for renderAgentMarkdown (phase 6). `harness` absent = claude-code
+ * semantics (the historical default of this function's frontmatter): a preload list
+ * renders as frontmatter `skills:`. `harness: "opencode"` renders NO such frontmatter
+ * (opencode has no preload mechanism to read it) and instead inlines the rendered
+ * skill bodies into the role body — see preload-skills.ts for why composition happens
+ * at apply time rather than in a runtime hook.
+ */
+export type RenderAgentOptions = {
+  readonly harness?: string;
+  readonly preloadCtx?: PreloadRenderContext | undefined;
+  readonly preloadSections?: readonly PreloadedSkillSection[];
+};
 
 export type PlannedFile = {
   readonly relativePath: string;
@@ -117,8 +142,11 @@ export function expectedArtifactBasenames(
   return new Set(definition.roles.map((role) => artifactBasename(harness, role)));
 }
 
-/** Shared role body (spawn / escalation / caps / notes). No protocol inject here. */
-export function buildRoleBody(role: AgentRole): string {
+/** Shared role body (spawn / escalation / caps / notes). No protocol inject here. `preloaded` (opencode only, phase 6) appends one `# Preloaded Skill: <id>` section per skill at the very end of the body. */
+export function buildRoleBody(
+  role: AgentRole,
+  preloaded?: readonly PreloadedSkillSection[],
+): string {
   const lines: string[] = [];
   lines.push(`# ${emittedRoleName(role)}`);
   lines.push("");
@@ -180,6 +208,15 @@ export function buildRoleBody(role: AgentRole): string {
     lines.push("");
   }
 
+  if (preloaded !== undefined && preloaded.length > 0) {
+    for (const section of preloaded) {
+      lines.push(`# Preloaded Skill: ${section.id}`);
+      lines.push("");
+      lines.push(section.body.trimEnd());
+      lines.push("");
+    }
+  }
+
   return lines.join("\n");
 }
 
@@ -197,30 +234,53 @@ export function buildRoleBody(role: AgentRole): string {
  * frontmatter keys through to the LLM provider, so a bare `petbox:` key leaked into every
  * request body and strict gateways rejected it (work: wire-marker-comment-line-everywhere).
  */
-export function renderAgentMarkdown(role: AgentRole, model?: string): string {
+export function renderAgentMarkdown(
+  role: AgentRole,
+  model?: string,
+  opts: RenderAgentOptions = {},
+): string {
   const frontLines: string[] = [`name: ${emittedRoleName(role)}`];
   if (model && model.trim()) {
     frontLines.push(`model: ${model.trim()}`);
   }
   frontLines.push(`description: PetBox ${role.tier} role (${emittedRoleName(role)})`);
+  const preloadIds = preloadSkillIds(role);
+  const isOpencode = opts.harness === "opencode";
+  // Claude Code frontmatter preload (phase 6): the id list ONLY — the harness loads
+  // each SKILL.md itself at spawn. Emitted only when the list is non-empty, so a role
+  // without preloadSkills renders byte-for-byte as before this field existed.
+  if (!isOpencode && preloadIds.length > 0) {
+    frontLines.push(`skills: [${preloadIds.join(", ")}]`);
+  }
   frontLines.push(PETBOX_MARKER_HASH_LINE);
 
-  const body = buildRoleBody(role);
+  // opencode (phase 6): no frontmatter mechanism — the bodies are composed into the
+  // role body at render (apply) time. Throws PreloadSkillRenderError on a body that
+  // cannot be rendered honestly; planApply converts that to a per-role violation.
+  const sections =
+    isOpencode && preloadIds.length > 0
+      ? (opts.preloadSections ?? preloadSkillSections(role, opts.preloadCtx ?? {}))
+      : undefined;
+  const body = buildRoleBody(role, sections);
   return `---\n${frontLines.join("\n")}\n---\n\n${body.endsWith("\n") ? body : body + "\n"}`;
 }
 
-/** @deprecated alias — prefer renderAgentMarkdown */
-export function renderOpencodeAgentMarkdown(role: AgentRole, model?: string): string {
-  return renderAgentMarkdown(role, model);
+/** @deprecated alias — prefer renderAgentMarkdown with `{ harness: "opencode" }` */
+export function renderOpencodeAgentMarkdown(
+  role: AgentRole,
+  model?: string,
+  opts: RenderAgentOptions = {},
+): string {
+  return renderAgentMarkdown(role, model, { ...opts, harness: "opencode" });
 }
 
 function renderForHarness(
   harness: HarnessId,
   role: AgentRole,
   model: string | undefined,
+  preloadCtx?: PreloadRenderContext,
 ): string {
-  void harness;
-  return renderAgentMarkdown(role, model);
+  return renderAgentMarkdown(role, model, { harness, preloadCtx });
 }
 
 /**
@@ -232,6 +292,7 @@ export function planApply(
   definition: AgentDefinition,
   harness: string,
   roleModels: Readonly<Record<string, string>> = {},
+  preloadCtx?: PreloadRenderContext,
 ): ApplyPlan {
   if (!isKnownHarness(harness)) {
     return {
@@ -255,11 +316,13 @@ export function planApply(
   const skippedRoles: string[] = [];
   const warnings: string[] = [];
 
+  const deliveredSkills = deliveredPreloadSkillIds(preloadCtx ?? {});
   for (const role of definition.roles) {
     const model = roleModels[role.slug];
     // Gate BEFORE render: a role bound to a "foreign"-shaped model id is blocked, exactly like
     // a missing capability — never write an id that belongs to a different harness's config.
-    const roleViolations = checkRoleTruthfulness(role, harness, model);
+    // The phase-6 preload gate rides the same check (missing delivered id / cc >32).
+    const roleViolations = checkRoleTruthfulness(role, harness, model, deliveredSkills);
     if (roleViolations.length > 0) {
       violations.push(...roleViolations);
       skippedRoles.push(role.slug);
@@ -299,10 +362,27 @@ export function planApply(
     // Pre-namespacing name — same file this role used to emit before petbox-namespaced-agent-names.
     // The writer uses this to find + remove an owned leftover (never a foreign file at that path).
     const legacyFileName = `${role.slug}.md`;
+    let content: string;
+    try {
+      content = renderForHarness(harness, role, model, preloadCtx);
+    } catch (err) {
+      if (!(err instanceof PreloadSkillRenderError)) throw err;
+      const unrenderable: PreloadViolation = {
+        kind: "preload",
+        role: role.slug,
+        harness,
+        reason: "unrenderable",
+        skill: err.skillId,
+        detail: err.message,
+      };
+      violations.push(unrenderable);
+      skippedRoles.push(role.slug);
+      continue;
+    }
     files.push({
       relativePath: join(dir, fileName).replace(/\\/g, "/"),
       legacyRelativePath: join(dir, legacyFileName).replace(/\\/g, "/"),
-      content: renderForHarness(harness, role, model),
+      content,
     });
   }
 
@@ -313,8 +393,9 @@ export function planApply(
 export function planOpencodeApply(
   definition: AgentDefinition,
   roleModels: Readonly<Record<string, string>> = {},
+  preloadCtx?: PreloadRenderContext,
 ): ApplyPlan {
-  return planApply(definition, "opencode", roleModels);
+  return planApply(definition, "opencode", roleModels, preloadCtx);
 }
 
 /** Loud multi-line error for CLI when roles are blocked by the gate. */

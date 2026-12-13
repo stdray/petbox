@@ -58,6 +58,7 @@ import {
   extractSkillTrigger,
   PROJECT_SKILLS,
 } from "./skill-files.ts";
+import { preloadSkillIds, type PreloadRenderContext } from "./preload-skills.ts";
 
 export type DeliveryComponentId = "roles" | "skills" | "protocol" | "mcp" | "gitignore";
 
@@ -221,19 +222,62 @@ export type ComponentPrice = {
   readonly perHarnessTokens?: Readonly<Partial<Record<HarnessId, number>>>;
 };
 
-/** roles: rendered file chars, summed over every role × every harness copy. */
-export function rolesPrice(definition: AgentDefinition): ComponentPrice {
-  let chars = 0;
-  for (const harness of HARNESS_IDS) {
-    void harness; // render is harness-independent today (apply-artifacts.ts) — counted per copy anyway
-    for (const role of definition.roles) chars += renderAgentMarkdown(role).length;
+/**
+ * roles: rendered file chars, summed over every role × every harness copy.
+ * Phase 6: the two copies now DIFFER for a role with preloadSkills — claude-code's file
+ * carries the `skills:` frontmatter only (the harness injects the bodies at spawn,
+ * outside the file), opencode's inlines the rendered bodies. The basis says which is
+ * which and how many chars each side is; a body this pricing context cannot render
+ * (catalog id without layers, unresolved workspace) is excluded AND named in the basis
+ * — doctor/preview never under-price silently. Roles without preloadSkills keep the
+ * pre-phase-6 basis/tokens byte-for-byte.
+ */
+export function rolesPrice(
+  definition: AgentDefinition,
+  preloadCtx?: PreloadRenderContext,
+): ComponentPrice {
+  const anyPreload = definition.roles.some((r) => preloadSkillIds(r).length > 0);
+  if (!anyPreload) {
+    let chars = 0;
+    for (const harness of HARNESS_IDS) {
+      void harness;
+      for (const role of definition.roles) chars += renderAgentMarkdown(role).length;
+    }
+    return {
+      id: "roles",
+      tokens: estimateTokens(chars),
+      basis:
+        `${chars} chars of rendered agent files ` +
+        `(${definition.roles.length} role(s) × ${HARNESS_IDS.length} harness copies)`,
+    };
   }
+  let ccChars = 0;
+  let ocChars = 0;
+  const unpriced: string[] = [];
+  for (const role of definition.roles) {
+    ccChars += renderAgentMarkdown(role).length;
+    if (preloadSkillIds(role).length === 0) {
+      ocChars += renderAgentMarkdown(role, undefined, { harness: "opencode", preloadCtx }).length;
+      continue;
+    }
+    try {
+      ocChars += renderAgentMarkdown(role, undefined, { harness: "opencode", preloadCtx }).length;
+    } catch (err) {
+      ocChars += renderAgentMarkdown(role).length;
+      unpriced.push(`${role.slug} (${err instanceof Error ? err.message : String(err)})`);
+    }
+  }
+  const chars = ccChars + ocChars;
   return {
     id: "roles",
     tokens: estimateTokens(chars),
     basis:
-      `${chars} chars of rendered agent files ` +
-      `(${definition.roles.length} role(s) × ${HARNESS_IDS.length} harness copies)`,
+      `${chars} chars of rendered agent files (${definition.roles.length} role(s) × ${HARNESS_IDS.length} harness copies): ` +
+      `claude-code ${ccChars} chars (preload = skills: frontmatter only; harness injects bodies at spawn, not in the file) + ` +
+      `opencode ${ocChars} chars (preloaded skill bodies inlined at apply)` +
+      (unpriced.length > 0
+        ? ` — WARNING ${unpriced.length} role(s)' preloaded bodies NOT counted (unrenderable in this pricing context): ${unpriced.join("; ")}`
+        : ""),
   };
 }
 
@@ -349,9 +393,20 @@ export function componentPrices(ctx: {
   readonly templatesRoot: string;
   readonly project: string;
   readonly envVar: string;
+  /** Phase 6: resolved workspace + catalog layers for honest preload pricing. */
+  readonly workspace?: string | undefined;
+  readonly preloadLayers?: PreloadRenderContext["layers"];
+  readonly preloadBodies?: ReadonlyMap<string, string> | undefined;
 }): readonly ComponentPrice[] {
   return [
-    rolesPrice(ctx.definition),
+    rolesPrice(ctx.definition, {
+      templatesRoot: ctx.templatesRoot,
+      project: ctx.project,
+      workspace: ctx.workspace,
+      envVar: ctx.envVar,
+      layers: ctx.preloadLayers,
+      bodies: ctx.preloadBodies,
+    }),
     skillsPrice(ctx.templatesRoot),
     protocolPrice(ctx.definition, ctx.project),
     mcpPrice(ctx.envVar),

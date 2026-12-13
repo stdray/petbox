@@ -24,9 +24,13 @@
 //
 // Plain TS for native node type-stripping: zero deps.
 
-import type { AgentDefinition, AgentRole } from "./agent-definition.ts";
+import { normalizePreloadSkillIds, type AgentDefinition, type AgentRole } from "./agent-definition.ts";
 import { harnessCapabilities } from "./harness-capabilities.ts";
 import { allowedModels, classifyModel } from "./harness-models.ts";
+import { PROJECT_SKILLS } from "./skill-files.ts";
+
+/** Claude Code preloads at most the first 32 `skills:` names (role-preload-skills). */
+export const CC_PRELOAD_SKILL_LIMIT = 32;
 
 export type CapabilityViolation = {
   readonly role: string;
@@ -64,14 +68,80 @@ export type UnboundViolation = {
   readonly harness: string;
 };
 
-export type TruthfulnessViolation = CapabilityViolation | ModelViolation | UnboundViolation;
+/**
+ * A role's `preloadSkills` (phase 6, preload-skills.ts) cannot be honoured on this harness:
+ *   - `missing-skill` — the id is not among the skills THIS apply delivers (kit set by default;
+ *     a profile apply's selected kit+catalog set when the caller passes one). Writing the role
+ *     would promise a body at spawn that will not be there — cc would look for a SKILL.md the
+ *     apply never delivered, opencode would inline nothing. The whole role is blocked.
+ *   - `claude-code-limit` — more than 32 ids on claude-code: the harness injects only the first
+ *     32 names, so the rest would be a silent truncation dressed as a preload list. Loud, never
+ *     trimmed. (opencode inlines every body into the file, so no such limit applies there.)
+ *   - `unrenderable` — the id IS delivered but its body cannot be rendered honestly in the
+ *     apply context (unreadable template, or {{WORKSPACE}} unresolved). Produced by planApply,
+ *     which alone knows the render context; the pure checks below produce the first two.
+ */
+export type PreloadViolation = {
+  readonly kind: "preload";
+  readonly role: string;
+  readonly harness: string;
+  readonly reason: "missing-skill" | "claude-code-limit" | "unrenderable";
+  readonly skill?: string;
+  readonly preloadCount?: number;
+  readonly detail?: string;
+};
+
+export type TruthfulnessViolation =
+  | CapabilityViolation
+  | ModelViolation
+  | UnboundViolation
+  | PreloadViolation;
+
+export function isPreloadViolation(v: TruthfulnessViolation): v is PreloadViolation {
+  return "kind" in v && v.kind === "preload";
+}
 
 export function isModelViolation(v: TruthfulnessViolation): v is ModelViolation {
   return "model" in v;
 }
 
 export function isUnboundViolation(v: TruthfulnessViolation): v is UnboundViolation {
-  return !("model" in v) && !("capability" in v);
+  return !("model" in v) && !("capability" in v) && !isPreloadViolation(v);
+}
+
+/** The no-profile delivered skill set: the kit's own skills (phase 6 gate default). */
+export function kitDeliveredSkillIds(): ReadonlySet<string> {
+  return new Set(PROJECT_SKILLS.map((s) => s.dir));
+}
+
+/**
+ * Pure preload gate for one role + harness against a delivered-id set (default: kit).
+ * A role with no preloadSkills (or an empty list) has no preload violations — the
+ * byte-parity case every existing definition lives in.
+ */
+export function checkPreloadViolations(
+  role: AgentRole,
+  harness: string,
+  deliveredSkillIds: ReadonlySet<string> = kitDeliveredSkillIds(),
+): readonly PreloadViolation[] {
+  const ids = role.preloadSkills === undefined ? [] : normalizePreloadSkillIds(role.preloadSkills);
+  if (ids.length === 0) return [];
+  const out: PreloadViolation[] = [];
+  if (harness === "claude-code" && ids.length > CC_PRELOAD_SKILL_LIMIT) {
+    out.push({
+      kind: "preload",
+      role: role.slug,
+      harness,
+      reason: "claude-code-limit",
+      preloadCount: ids.length,
+    });
+  }
+  for (const skill of ids) {
+    if (!deliveredSkillIds.has(skill)) {
+      out.push({ kind: "preload", role: role.slug, harness, reason: "missing-skill", skill });
+    }
+  }
+  return out;
 }
 
 /**
@@ -149,15 +219,17 @@ export function checkRoleTruthfulness(
   role: AgentRole,
   harness: string,
   model?: string,
-): readonly (CapabilityViolation | ModelViolation)[] {
+  deliveredSkillIds?: ReadonlySet<string>,
+): readonly (CapabilityViolation | ModelViolation | PreloadViolation)[] {
   const caps = harnessCapabilities(harness);
-  const out: (CapabilityViolation | ModelViolation)[] = [];
+  const out: (CapabilityViolation | ModelViolation | PreloadViolation)[] = [];
   for (const capability of effectiveRequiredCapabilities(role)) {
     if (!caps.has(capability)) {
       out.push({ role: role.slug, capability, harness });
     }
   }
   out.push(...checkRoleModelTruthfulness(role, harness, model));
+  out.push(...checkPreloadViolations(role, harness, deliveredSkillIds));
   return out;
 }
 
@@ -169,10 +241,11 @@ export function checkTruthfulness(
   definition: AgentDefinition,
   harness: string,
   roleModels: Readonly<Record<string, string>> = {},
-): readonly (CapabilityViolation | ModelViolation)[] {
-  const out: (CapabilityViolation | ModelViolation)[] = [];
+  deliveredSkillIds?: ReadonlySet<string>,
+): readonly (CapabilityViolation | ModelViolation | PreloadViolation)[] {
+  const out: (CapabilityViolation | ModelViolation | PreloadViolation)[] = [];
   for (const role of definition.roles) {
-    out.push(...checkRoleTruthfulness(role, harness, roleModels[role.slug]));
+    out.push(...checkRoleTruthfulness(role, harness, roleModels[role.slug], deliveredSkillIds));
   }
   return out;
 }
@@ -182,6 +255,29 @@ export function formatViolations(violations: readonly TruthfulnessViolation[]): 
   if (violations.length === 0) return "";
   return violations
     .map((v) => {
+      if (isPreloadViolation(v)) {
+        if (v.reason === "claude-code-limit") {
+          return (
+            `  role '${v.role}' preloads ${v.preloadCount} skill(s) on harness '${v.harness}', but ` +
+            `claude-code injects at most the first ${CC_PRELOAD_SKILL_LIMIT} skills: names — the rest would be ` +
+            `silently dropped by the harness, so the role is not written. Trim preloadSkills to ` +
+            `${CC_PRELOAD_SKILL_LIMIT} or fewer (or split the role).`
+          );
+        }
+        if (v.reason === "unrenderable") {
+          return (
+            `  role '${v.role}' preloads skill '${v.skill}' on harness '${v.harness}', but its body cannot be ` +
+            `rendered in this apply context: ${v.detail ?? "unknown render failure"} — the role is not written ` +
+            `rather than written with a body silently emptied or invented.`
+          );
+        }
+        return (
+          `  role '${v.role}' preloads skill '${v.skill}' on harness '${v.harness}', but that skill is not among ` +
+          `the skills this apply delivers (kit skills, plus catalog skills materialized for this profile) — ` +
+          `the role is not written, because at spawn its preloaded body would not exist. Deliver the skill ` +
+          `(select it in the atom profile / add it to a catalog layer), or drop it from preloadSkills.`
+        );
+      }
       if (isModelViolation(v)) {
         return (
           `  role '${v.role}' is bound to model '${v.model}', which looks like ANOTHER harness's ` +

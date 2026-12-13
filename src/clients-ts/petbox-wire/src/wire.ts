@@ -145,6 +145,11 @@ import {
   type ProtocolMode,
 } from "./atom-profile.ts";
 import { buildCatalogSkillReports, catalogSkillMaterializations, renderableSkillIds } from "./catalog-skills.ts";
+import {
+  preloadNeedsWorkspace,
+  preloadSkillIds,
+  type PreloadRenderContext,
+} from "./preload-skills.ts";
 import { pullCatalog, CatalogPullError } from "./catalog-pull.ts";
 import { userProfileCollision } from "./role-dir-collision.ts";
 import { cleanupLegacyArtifact, writeArtifact } from "./apply-write.ts";
@@ -186,6 +191,7 @@ import {
   SKILL_SURFACES,
   writeSkillFiles,
   type SkillWriteResult,
+  type WorkspaceProbeResult,
 } from "./skill-files.ts";
 import {
   BANNER_BUDGET_WARN_FRACTION,
@@ -808,6 +814,9 @@ async function runDoctor(argv: string[]): Promise<void> {
   // A present-but-broken catalog layer throws AtomSourceError → hard failure below, same as a
   // broken definition layer; an absent layer is no opinion and never reaches this catch.
   let doctorAtomHardError = false;
+  // Phase 6: preload gate set for the truthfulness loop below — set inside the
+  // --profile section when a profile is in play, else undefined (= kit set).
+  let doctorDeliveredSkillIds: ReadonlySet<string> | undefined;
   if (doctorProfileName !== undefined) {
     try {
       const atomProfile = loadAtomProfile(doctorProfileName, homedir(), {
@@ -821,6 +830,7 @@ async function runDoctor(argv: string[]): Promise<void> {
         envVar: resolvedForSkillCheck?.envVar ?? "PETBOX_API_KEY",
         homeDir: homedir(),
       });
+      doctorDeliveredSkillIds = profileDeliveredPreloadSkillIds(atomProfile, layers);
       const resolution = resolveAtomProfile(atomProfile, layers, {
         roles: new Set(definition.roles.map((r) => r.slug)),
         skills: renderableSkillIds(layers),
@@ -1017,6 +1027,7 @@ async function runDoctor(argv: string[]): Promise<void> {
       definition,
       harness,
       resolveAgentRoles(roles, harness),
+      doctorDeliveredSkillIds,
     );
     if (violations.length === 0) {
       log(`doctor: ${harness} — OK`);
@@ -1119,6 +1130,62 @@ type ApplyRunResult = {
 // that simply omits `workspace` (older server). doctor's skill-drift check (below) shares this
 // SAME probe — moved out of this file so it stopped being a second ~12-line copy alongside
 // status.ts's own (see skill-files.ts's header on that dedup).
+
+/**
+ * Delivered skill ids for the phase-6 preload gate under an atom profile: exactly the
+ * skills THIS apply delivers — the profile's selected kit skills plus its selected
+ * materializable catalog skills. A profile with no `atoms.skills` selection delivers
+ * the full kit set (and materializes no catalog skills — the skills step above only
+ * materializes catalog skills under an explicit selection), so the gate set is the kit.
+ */
+function profileDeliveredPreloadSkillIds(
+  profile: AtomProfile,
+  layers: readonly AtomLayer[],
+): ReadonlySet<string> {
+  const wanted = profile.atoms.skills;
+  if (wanted === undefined) return new Set(PROJECT_SKILLS.map((s) => s.dir));
+  const wantedSet = new Set(wanted);
+  const ids = new Set<string>();
+  for (const spec of PROJECT_SKILLS) if (wantedSet.has(spec.dir)) ids.add(spec.dir);
+  for (const mat of catalogSkillMaterializations(layers, wantedSet)) ids.add(mat.id);
+  return ids;
+}
+
+/**
+ * Preload render context for one apply pass (phase 6): templates root + substitution
+ * values, plus — only under a profile WITH a skills selection — the atom layers (for
+ * catalog bodies) and the profile-filtered delivered set. Without a profile the
+ * delivered set stays the kit's, which is also what a no-profile apply delivers.
+ */
+function preloadContextForApply(opts: {
+  readonly atomProfile?: AtomProfile | undefined;
+  readonly definition: AgentDefinition;
+  readonly roles: RolesFile;
+  readonly project?: string | undefined;
+  readonly workspace?: string | undefined;
+  readonly envVar?: string | undefined;
+}): PreloadRenderContext {
+  const base: PreloadRenderContext = {
+    templatesRoot: join(HERE, "templates"),
+    project: opts.project ?? "",
+    workspace: opts.workspace,
+    envVar: opts.envVar ?? "PETBOX_API_KEY",
+  };
+  if (opts.atomProfile === undefined || opts.atomProfile.atoms.skills === undefined) return base;
+  const layers = buildAtomLayers({
+    definition: opts.definition,
+    templatesRoot: join(HERE, "templates"),
+    roles: opts.roles,
+    project: opts.project ?? opts.definition.name,
+    envVar: opts.envVar ?? "PETBOX_API_KEY",
+    homeDir: homedir(),
+  });
+  return {
+    ...base,
+    layers,
+    deliveredSkillIds: profileDeliveredPreloadSkillIds(opts.atomProfile, layers),
+  };
+}
 
 /**
  * Atom-profile gate for one apply pass (work: wire-atoms-profiles, phase 4). Runs INSIDE the
@@ -1395,6 +1462,12 @@ async function performApply(opts: {
   // render at all, only the removal of the copies it still holds. See the option's doc comment.
   // Component selection gates the WHOLE step, sweep included: --except roles means "do not
   // touch role artifacts", not "sweep them without rendering".
+  // Hoisted from the skills step below: the phase-6 preload render needs the resolved
+  // project (its {{PROJECT}}/{{ENV_VAR}} values) BEFORE roles render, and the skills
+  // step needs the same resolution — one lookup, both consumers.
+  const resolvedForSkills = resolveProject(root);
+  let applyPreloadCtx: PreloadRenderContext | undefined;
+  let skillsWorkspaceProbe: WorkspaceProbeResult | undefined;
   if (!selectedComponents.has("roles")) {
     log(`${opts.label}: roles — not selected (--only/--except), skipped.`);
   } else if (roleScope === "user") {
@@ -1440,9 +1513,35 @@ async function performApply(opts: {
       }
     }
   } else {
+    // Phase 6: preload context + (only when a preloaded body actually needs it) the
+    // workspace probe, run NOW because opencode renders bodies into role files here —
+    // the skills step's later probe could not supply them retroactively. The probe
+    // result is reused by the skills step below (one network call, as before). When the
+    // probe fails, `workspace` stays undefined: claude-code roles (frontmatter only)
+    // still write, opencode roles whose body needs {{WORKSPACE}} are blocked loudly by
+    // planApply's unrenderable-preload violation — never an emptied substitution.
+    applyPreloadCtx = preloadContextForApply({
+      atomProfile: opts.atomProfile,
+      definition,
+      roles: rolesData,
+      project: resolvedForSkills?.project ?? "",
+      envVar: resolvedForSkills?.envVar ?? "PETBOX_API_KEY",
+    });
+    if (
+      !opts.offline &&
+      resolvedForSkills !== null &&
+      definition.roles.some(
+        (r) => preloadSkillIds(r).length > 0 && preloadNeedsWorkspace(r, applyPreloadCtx),
+      )
+    ) {
+      skillsWorkspaceProbe = await probeWorkspace(resolvedForSkills.baseUrl, resolvedForSkills.apiKey);
+      if (skillsWorkspaceProbe.ok) {
+        applyPreloadCtx = { ...applyPreloadCtx, workspace: skillsWorkspaceProbe.workspace };
+      }
+    }
     for (const harness of HARNESS_IDS) {
       const roleModels = resolveAgentRoles(rolesData, harness);
-      const plan = planApply(definition, harness, roleModels);
+      const plan = planApply(definition, harness, roleModels, applyPreloadCtx);
 
       let writtenThisHarness = 0;
       let clobberedThisHarness = false;
@@ -1547,7 +1646,7 @@ async function performApply(opts: {
   // (WIRE_EXIT is unchanged — this is a visibility fix, not a new exit code, per the card's
   // explicit boundary).
   let skillsSkip: { readonly intentional: boolean; readonly reason: string } | undefined;
-  const resolvedForSkills = resolveProject(root);
+  // (resolvedForSkills was resolved before the roles step — see the hoist there.)
   if (!selectedComponents.has("skills")) {
     // Intentional: the operator asked for a selection without skills. Recorded in the
     // summary as an intentional skip so a reader can tell "not selected" from "ran".
@@ -1562,7 +1661,7 @@ async function performApply(opts: {
     skillsSkip = { intentional: true, reason };
     log(`${opts.label}: skills — skipped (${reason}).`);
   } else {
-    const probe = await probeWorkspace(resolvedForSkills.baseUrl, resolvedForSkills.apiKey);
+    const probe = skillsWorkspaceProbe ?? (await probeWorkspace(resolvedForSkills.baseUrl, resolvedForSkills.apiKey));
     if (!probe.ok) {
       // Shared taxonomy + wording (skill-files.ts's describeWorkspaceProbeFailure) — same helper
       // doctor's skill-drift check uses, so a real HTTP error is never called "network/timeout"
@@ -1736,6 +1835,9 @@ async function performApply(opts: {
       templatesRoot: join(HERE, "templates"),
       project: resolvedForSkills?.project ?? definition.name,
       envVar: resolvedForSkills?.envVar ?? "PETBOX_API_KEY",
+      workspace: applyPreloadCtx?.workspace,
+      preloadLayers: applyPreloadCtx?.layers,
+      preloadBodies: applyPreloadCtx?.bodies,
     });
     // componentPrices returns one price per registry id by construction; the fallback
     // keeps this total (no `!` — naming the miss beats asserting it away).
@@ -2420,11 +2522,21 @@ async function applyUserRoles(opts: {
   // The sweep is unconditional here and in performApply alike: a file cascade is never a
   // degraded partial replica the way a network resolve could be (see the function doc comment).
 
+  // Phase 6 user scope: machine-wide roles have no project/workspace to substitute
+  // into an inlined opencode body — project/envVar fall back to the kit defaults and
+  // workspace stays unresolved, so a {{WORKSPACE}}-needing preload blocks the opencode
+  // role loudly (unrenderable violation) while claude-code's frontmatter still writes.
+  // Delivered set = kit (or the profile's selection, when one is in play).
+  const userPreloadCtx = preloadContextForApply({
+    atomProfile: opts.atomProfile,
+    definition,
+    roles: rolesData,
+  });
   for (const harness of HARNESS_IDS) {
     const dir = userAgentFilesRoot(harness, homedir());
     log(`${opts.label}: [${harness}] user-scope agent dir = ${dir}`);
     const roleModels = resolveAgentRoles(rolesData, harness);
-    const plan = planApply(definition, harness, roleModels);
+    const plan = planApply(definition, harness, roleModels, userPreloadCtx);
 
     let writtenThisHarness = 0;
     let clobberedThisHarness = false;
@@ -2500,7 +2612,7 @@ async function applyUserRoles(opts: {
       .map((a) => a.path.replace(/\\/g, "/"));
     const cc = rolePaths.filter((p) => p.includes("/.claude/agents/")).length;
     const oc = rolePaths.filter((p) => p.includes("/.config/opencode/agents/")).length;
-    const price = rolesPrice(definition);
+    const price = rolesPrice(definition, userPreloadCtx);
     log(
       `${opts.label}: component preview (dry run — nothing written): roles: ${rolePaths.length} file outcome(s) ` +
       `(claude-code=${cc}, opencode=${oc}) ~${price.tokens} tok (${price.basis})`,

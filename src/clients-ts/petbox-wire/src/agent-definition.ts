@@ -32,6 +32,17 @@ export type AgentRole = {
   readonly spawn?: RoleSpawn;
   readonly escalation?: RoleEscalation;
   /**
+   * Optional skill ids whose BODIES enter this role's context at start (work:
+   * role-preload-skills, phase 6 — mechanism only: the shipped default roster declares
+   * none). Claude Code preloads via frontmatter `skills:`; opencode has no such
+   * frontmatter mechanism, so apply inlines the rendered bodies into the role file
+   * (see preload-skills.ts). Absent and `[]` render byte-for-byte as before this
+   * field existed; `[]` in a cascade layer is also how a lower layer's list is
+   * CLEARED (layer-cascade.ts PATCHABLE_FIELDS). Ids are skill-directory ids — the
+   * same shape catalog-skills.ts accepts for a catalog skill atom.
+   */
+  readonly preloadSkills?: ReadonlyArray<string>;
+  /**
    * Optional free-text notes rendered into per-role artifacts.
    * Used for harness-aware caveats (e.g. explore model inheritance) without
    * putting lies into the shared protocol block.
@@ -232,6 +243,14 @@ export function rejectModelFields(value: unknown, path = "$"): void {
   }
 }
 
+/** Skill-id shape — the one format every delivered skill id follows (kit dirs and catalog atoms alike). */
+export const SKILL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** De-duplicate preserving first occurrence order — the normal form preloadSkills is kept in. */
+export function normalizePreloadSkillIds(ids: ReadonlyArray<string>): string[] {
+  return [...new Set(ids)];
+}
+
 /** Light structural check; throws on invalid shape (loud, never silent). */
 export function validateAgentDefinition(def: AgentDefinition): void {
   if (!def || typeof def !== "object") throw new Error("agent definition is required");
@@ -248,6 +267,23 @@ export function validateAgentDefinition(def: AgentDefinition): void {
     }
     if (!Array.isArray(role.requiredCapabilities)) {
       throw new Error(`role '${role.slug}': requiredCapabilities is required (may be empty)`);
+    }
+    if (role.preloadSkills !== undefined) {
+      if (!Array.isArray(role.preloadSkills)) {
+        throw new Error(`role '${role.slug}': preloadSkills must be an array of skill ids when present`);
+      }
+      role.preloadSkills.forEach((id: unknown, i: number) => {
+        if (typeof id !== "string" || !SKILL_ID_RE.test(id) || id.includes("..")) {
+          throw new Error(
+            `role '${role.slug}': preloadSkills[${i}] ${JSON.stringify(id)} is not a skill id ` +
+              `(expected ${SKILL_ID_RE} without "..")`,
+          );
+        }
+      });
+      // De-duplicated in place: validate is the one normalization point every load path
+      // (default roster, cascade result via wire.ts) already funnels through, so renderers
+      // never see a duplicate (which would double-charge opencode inline bodies).
+      (role as { preloadSkills: string[] }).preloadSkills = normalizePreloadSkillIds(role.preloadSkills);
     }
   }
 }

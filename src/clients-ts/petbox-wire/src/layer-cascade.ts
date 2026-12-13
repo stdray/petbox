@@ -45,7 +45,13 @@
 
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentDefinition, AgentRole, RoleEscalation, RoleSpawn } from "./agent-definition.ts";
+import {
+  normalizePreloadSkillIds,
+  type AgentDefinition,
+  type AgentRole,
+  type RoleEscalation,
+  type RoleSpawn,
+} from "./agent-definition.ts";
 import { findDanglingTargets, formatDanglingTargets } from "./definition-integrity.ts";
 
 /** Declared roster policy of one layer. */
@@ -74,10 +80,18 @@ export type RolePatch = {
   readonly requiredCapabilities?: ReadonlyArray<string>;
   readonly spawn?: RoleSpawn;
   readonly escalation?: RoleEscalation;
+  /** Skill ids preloaded at role start (phase 6). `[]` CLEARS a lower layer's list — the cascade's supported empty value (null stays unused, per the header). */
+  readonly preloadSkills?: ReadonlyArray<string>;
 };
 
 /** Fields a `.json` patch may override. Prose is separate (its own files) — see `notes`. */
-export const PATCHABLE_FIELDS = ["tier", "requiredCapabilities", "spawn", "escalation"] as const;
+export const PATCHABLE_FIELDS = [
+  "tier",
+  "requiredCapabilities",
+  "spawn",
+  "escalation",
+  "preloadSkills",
+] as const;
 export type PatchableField = (typeof PATCHABLE_FIELDS)[number];
 /** Everything provenance is tracked for: the patchable fields plus the role's prose. */
 export type ProvenanceField = PatchableField | "notes";
@@ -386,6 +400,7 @@ type WorkingRole = {
   requiredCapabilities?: ReadonlyArray<string>;
   spawn?: RoleSpawn;
   escalation?: RoleEscalation;
+  preloadSkills?: ReadonlyArray<string>;
   notes: string;
   provenance: Partial<Record<ProvenanceField, string>>;
   addenda: Addendum[];
@@ -468,6 +483,10 @@ export function resolveDefinitionLayers(
         provenance.escalation = base.name;
         fields.push("escalation");
       }
+      if (role.preloadSkills !== undefined) {
+        provenance.preloadSkills = base.name;
+        fields.push("preloadSkills");
+      }
       if (role.notes !== undefined && role.notes !== "") {
         provenance.notes = base.name;
         fields.push("notes");
@@ -478,6 +497,9 @@ export function resolveDefinitionLayers(
         requiredCapabilities: role.requiredCapabilities,
         ...(role.spawn !== undefined ? { spawn: role.spawn } : {}),
         ...(role.escalation !== undefined ? { escalation: role.escalation } : {}),
+        ...(role.preloadSkills !== undefined
+          ? { preloadSkills: normalizePreloadSkillIds(role.preloadSkills) }
+          : {}),
         notes: role.notes ?? "",
         provenance,
         addenda: [],
@@ -568,6 +590,10 @@ export function resolveDefinitionLayers(
           provenance.escalation = name;
           fields.push("escalation");
         }
+        if (patch.preloadSkills !== undefined) {
+          provenance.preloadSkills = name;
+          fields.push("preloadSkills");
+        }
         if (entry.prose !== undefined) {
           provenance.notes = name;
           fields.push("notes");
@@ -580,6 +606,9 @@ export function resolveDefinitionLayers(
             : {}),
           ...(patch.spawn !== undefined ? { spawn: patch.spawn } : {}),
           ...(patch.escalation !== undefined ? { escalation: patch.escalation } : {}),
+          ...(patch.preloadSkills !== undefined
+            ? { preloadSkills: normalizePreloadSkillIds(patch.preloadSkills) }
+            : {}),
           notes: entry.prose ?? "",
           provenance,
           addenda: entry.append !== undefined ? [{ layer: name, text: entry.append }] : [],
@@ -600,8 +629,15 @@ export function resolveDefinitionLayers(
       const patch = entry.patch;
       if (patch) {
         for (const field of PATCHABLE_FIELDS) {
-          const incoming = patch[field];
-          if (incoming === undefined) continue;
+          const rawIncoming = patch[field];
+          if (rawIncoming === undefined) continue;
+          // preloadSkills is kept in its deduped normal form at every assignment, so a
+          // layer cannot smuggle duplicates past provenance into the resolved role (and
+          // an explicit [] lands here as a real value — that is the CLEAR operation).
+          const incoming =
+            field === "preloadSkills" && Array.isArray(rawIncoming)
+              ? normalizePreloadSkillIds(rawIncoming)
+              : rawIncoming;
           if (sameValue(prev[field], incoming)) {
             diagnostics.push({
               code: "W3",
@@ -673,6 +709,7 @@ export function resolveDefinitionLayers(
       requiredCapabilities: r.requiredCapabilities as ReadonlyArray<string>,
       ...(r.spawn !== undefined ? { spawn: r.spawn } : {}),
       ...(r.escalation !== undefined ? { escalation: r.escalation } : {}),
+      ...(r.preloadSkills !== undefined ? { preloadSkills: r.preloadSkills } : {}),
       ...(notes ? { notes } : {}),
     });
   }
