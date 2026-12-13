@@ -13,9 +13,13 @@
 // of those tests is about root resolution (apply-root.test.ts owns that axis), and the guard's own
 // behaviour on a non-git directory is asserted directly by apply-scatter-guard.test.ts.
 //
-// `git init -q` only — no commit, no remote, no config beyond what `git rev-parse
-// --show-toplevel` needs to answer. An empty repository with no commits still has a toplevel,
-// which is the single fact resolveApplyRoot asks for. Two existing tests (apply-root.test.ts,
+// `git init -q` plus a LOCAL test identity — no commit, no remote. An empty repository with no
+// commits still has a toplevel, which is the single fact resolveApplyRoot asks for. The identity
+// is repo-local (never --global) so a tree built here is also commit-ready on a clean runner
+// with no global user.name/email: catalog.test.ts commits into a tree from this helper
+// (commitAll on a foreign parent repo) and failed there with "Author identity unknown"
+// (status 128) while passing on machines with a global identity. Same local-config pattern as
+// apply-root.test.ts and npm-wire-drift.test.ts. Two existing tests (apply-root.test.ts,
 // normalize-default.test.ts) already shell out to git this way, so the dependency is not new.
 //
 // Plain TS for native node type-stripping: zero deps.
@@ -32,5 +36,7 @@ import { execFileSync } from "node:child_process";
  */
 export function makeGitWorkingTree(dir: string): string {
   execFileSync("git", ["init", "-q"], { cwd: dir, stdio: ["ignore", "ignore", "pipe"] });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: ["ignore", "ignore", "pipe"] });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir, stdio: ["ignore", "ignore", "pipe"] });
   return dir;
 }
