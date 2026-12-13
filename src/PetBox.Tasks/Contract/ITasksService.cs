@@ -70,6 +70,17 @@ public interface ITasksService : ISearchService<TaskSearchHit, TaskNodeFilter, T
 	// SetOriginSessionsAsync), reused rather than reinvented. Optional and structurally
 	// incomplete by design (see spec body): null/empty records nothing and never errors.
 	Task<long> RecordObservationRecurrenceAsync(string projectKey, string nodeId, bool currentlyFixed, string? sessionId = null, CancellationToken ct = default);
+	// Attach a `seen` observation to an EXISTING obligation node (slug or 32-hex NodeId,
+	// resolved project-wide) instead of creating a new one — the attach half of
+	// tasks_observation_promote (work observation-promote-to-existing-obligation). Refused
+	// BEFORE any write: the observation itself, a node on a system board, or a node already
+	// in a terminal-cancel status under ITS OWN board's runtime. An open obligation moves
+	// the observation seen -> promoted (the existing terminal hook then applies as usual);
+	// an already terminal-ok obligation moves it promoted -> fixed in the same call and
+	// stamps FixedByNodeId/FixedAt — never parked at `promoted`. A pre-existing
+	// observation_obligation edge (e.g. made earlier via relations_create) is completed,
+	// not duplicated. Returns both nodes' details after the move.
+	Task<ObservationObligationAttachView> AttachObservationObligationAsync(string projectKey, string observation, string existingObligation, string? sessionId = null, CancellationToken ct = default);
 
 	// --- observation dedupe queue + off-write merge (work chore-dedupe-off-write) ---
 	// The semantic leg and its judge are no longer on the write path: a create with no EXACT

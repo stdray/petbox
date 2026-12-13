@@ -211,17 +211,23 @@ still dedupes on score alone at 0.92 with no judge.
 This only fires on a purely-creating batch (every node at `version:0`, no deletes) — don't
 mix creates with edits in the same call.
 
-**Promotion onto any board the caller names**, via the one tool, `tasks_observation_promote`: a
-`seen` observation becomes a node on an EXPLICIT, EXISTING board (`targetBoard`) — never
-inferred, and no name allowlist, so a loose project whose only board is `classic`/`simple`
-promotes onto it rather than being unable to promote at all. Still refused: the system
-`observations` board itself (an observation cannot be its own obligation) and a board the
-project does not have. `type` follows the TARGET board's own workflow — classic/simple
-materializes `task`, ideas `idea`, while a `work` board still requires `feature|bug|chore`.
-Promotion creates an `observation_obligation` relation
-(visible in `relations` from both sides) and moves the observation to `promoted` — **the
-observation does not disappear**; it stays addressable, unlike an intake item that gets
-consumed by triage.
+**Promotion onto any board the caller names**, via the one tool, `tasks_observation_promote`,
+in exactly one mode per call. CREATE mode (`targetBoard`): a `seen` observation becomes a node
+on an EXPLICIT, EXISTING board — never inferred, and no name allowlist, so a loose project
+whose only board is `classic`/`simple` promotes onto it rather than being unable to promote
+at all. Still refused: the system `observations` board itself (an observation cannot be its
+own obligation) and a board the project does not have. `type` follows the TARGET board's own
+workflow — classic/simple materializes `task`, ideas `idea`, while a `work` board still
+requires `feature|bug|chore`. ATTACH mode (`existingObligation`, a slug or NodeId resolved
+project-wide): the observation links to that EXISTING node instead of creating one —
+create-mode parameters alongside it are refused, as are both-modes/neither-mode calls, the
+observation itself, any node on a system board, and a node already terminal-cancel under its
+own board's workflow (refused before any write, no dangling edge). An open existing node
+promotes the observation as in create mode; an already terminal-ok one moves it straight to
+`fixed` in the same call, stamped with that node as fixer. Either way promotion creates (or
+completes) an `observation_obligation` relation (visible in `relations` from both sides) and
+moves the observation to `promoted`/`fixed` — **the observation does not disappear**; it stays
+addressable, unlike an intake item that gets consumed by triage.
 
 **Fix-pinning is automatic, not agent-driven.** When the linked obligation (the promoted
 task or idea) reaches a terminal-**ok** status, the observation auto-flips to `fixed`
