@@ -157,6 +157,12 @@ test("bare wire (no --harness): exit 2 naming the valid harnesses, NOTHING writt
       assert.match(w.run.out, /valid harnesses: claude-code, opencode, pi/);
       assert.match(w.run.out, /petbox-profile-adoption/, "the error names the adoption skill");
       assert.match(w.run.out, /next: in your harness say «давай настроим профиль» \(skill: petbox-profile-adoption\)/, "the no-harness refusal carries the next-step hint");
+      // UX fix: the refusal is SHORT — the error is the LAST stderr line, no usage dump.
+      const errLines = w.run.stderr.split("\n").filter((l) => l.trim().length > 0);
+      assert.ok(errLines.length < 15, `refusal must be short (<15 stderr lines), got ${errLines.length}:\n${w.run.stderr}`);
+      assert.match(errLines[errLines.length - 1] ?? "", /--harness is required/, "the error is the LAST stderr line");
+      assert.match(errLines[errLines.length - 1] ?? "", /full help: petbox-wire --help/, "the last line points at --help");
+      assert.doesNotMatch(w.run.stderr, /npx petbox-wire profile derive|model reset  Give one role/, "no full-usage banner on an expected refusal");
       // Nothing written: no registry, no key store, no MCP, no hooks, no delivery.
       assert.equal(existsSync(join(w.homeDir, ".petbox", "projects.json")), false, "no registry entry");
       assert.equal(existsSync(join(w.homeDir, ".petbox", "keys.json")), false, "no key persisted");
@@ -180,6 +186,12 @@ test("wire --harness pi without --force: exit 2 listing the author-config requir
     assert.equal(refused.run.status, WIRE_EXIT.usage, `ungated pi wire must exit 2. Full output:\n${refused.run.out}`);
     assert.match(refused.run.out, /pi delivery REFUSED/);
     assert.match(refused.run.out, /--force/);
+    // UX fix: pi refusal is the short form too — requirements listed, error last.
+    const piErrLines = refused.run.stderr.split("\n").filter((l) => l.trim().length > 0);
+    assert.ok(piErrLines.length < 15, `pi refusal must stay short, got ${piErrLines.length} lines:\n${refused.run.stderr}`);
+    assert.match(piErrLines[piErrLines.length - 1] ?? "", /--force/, "pi refusal ends with the --force instruction");
+    assert.match(piErrLines[piErrLines.length - 1] ?? "", /full help: petbox-wire --help/, "pi refusal ends with the help pointer");
+    assert.doesNotMatch(refused.run.stderr, /npx petbox-wire profile derive/, "no usage banner on the pi refusal");
     for (const warning of PI_TARGET_WARNINGS) {
       assert.ok(refused.run.out.includes(warning), `refusal must list the requirement: ${warning}`);
     }
@@ -369,6 +381,40 @@ test("apply --harness pi --roles=project --offline: only pi role files land", as
   }
 });
 
+// ---- UX: full usage only on explicit request -------------------------------------------------
+
+test("two-level help: --help/-h/bare `help`/no args print the SHORT command list; help <topic> and <command> --help print only that topic, paragraphs separated", async () => {
+  const env = sandboxEnv(freshDir("petbox-help-home-"));
+  for (const argv of [["--help"], ["-h"], ["help"], []]) {
+    const res = spawnSync(process.execPath, [WIRE_TS, ...argv], { encoding: "utf8", env });
+    const label = argv.length === 0 ? "(no args)" : argv.join(" ");
+    assert.equal(res.status, 0, `${label} must exit 0. Output:\n${res.stdout}${res.stderr}`);
+    assert.match(res.stdout, /commands:/, `${label}: short help lists commands`);
+    assert.match(res.stdout, /wire\s+connect a project \(requires --harness\)/, `${label}: one line per command`);
+    assert.match(res.stdout, /details: petbox-wire help <command>/, `${label}: points at per-topic help`);
+    assert.doesNotMatch(res.stdout, /inside a git working tree/, `${label}: NO long paragraphs in the short help`);
+    assert.doesNotMatch(res.stdout, /model reset  Give one role/, `${label}: no detailed sections in the short help`);
+    assert.equal(res.stderr.trim(), "", `${label} prints nothing to stderr`);
+  }
+  // Detailed topic: only apply's text, with blank lines between paragraphs.
+  for (const argv of [["help", "apply"], ["apply", "--help"], ["apply", "-h"]]) {
+    const res = spawnSync(process.execPath, [WIRE_TS, ...argv], { encoding: "utf8", env });
+    assert.equal(res.status, 0, `${argv.join(" ")} must exit 0. Output:\n${res.stdout}${res.stderr}`);
+    assert.match(res.stdout, /usage: petbox-wire apply --harness <list>/, `${argv.join(" ")}: apply usage line`);
+    assert.match(res.stdout, /inside a git working tree/, `${argv.join(" ")}: the apply long text is present`);
+    assert.match(res.stdout, /pi warnings included\.\n\n\s+Exit codes:/, `${argv.join(" ")}: paragraphs are separated by a blank line (--harness paragraph -> Exit codes paragraph)`);
+    assert.doesNotMatch(res.stdout, /model reset  Give one role/, `${argv.join(" ")}: other topics' detail must not leak in`);
+    assert.equal(res.stderr.trim(), "", `${argv.join(" ")} prints nothing to stderr`);
+  }
+  // Unknown topic: short error, exit 2, error last.
+  const bad = spawnSync(process.execPath, [WIRE_TS, "help", "bogus"], { encoding: "utf8", env });
+  assert.equal(bad.status, WIRE_EXIT.usage, `help bogus must exit 2. Output:\n${bad.stdout}${bad.stderr}`);
+  const badLines = (bad.stderr ?? "").split("\n").filter((l) => l.trim().length > 0);
+  assert.ok(badLines.length < 15, `unknown-topic refusal stays short: ${badLines.length} lines`);
+  assert.match(badLines[badLines.length - 1] ?? "", /unknown topic 'bogus'/, "error is the last stderr line");
+  assert.match(bad.stdout, /^$/, "nothing on stdout");
+});
+
 // ---- B2: apply --harness is REQUIRED + the pi gate (card wire-harness-required-pi-force) -----
 
 test("apply without --harness: exit 2 naming the valid harnesses, nothing written (profile does not satisfy it)", async () => {
@@ -387,6 +433,10 @@ test("apply without --harness: exit 2 naming the valid harnesses, nothing writte
       const out = (res.stdout ?? "") + (res.stderr ?? "");
       assert.equal(res.status, WIRE_EXIT.usage, `apply without --harness must exit 2. Output:\n${out}`);
       assert.match(out, /apply: --harness is required/);
+      const applyErrLines = (res.stderr ?? "").split("\n").filter((l) => l.trim().length > 0);
+      assert.ok(applyErrLines.length < 15, `apply refusal must be short, got ${applyErrLines.length}:\n${res.stderr}`);
+      assert.match(applyErrLines[applyErrLines.length - 1] ?? "", /--harness is required/, "apply error is the LAST stderr line");
+      assert.doesNotMatch(res.stderr ?? "", /npx petbox-wire profile derive/, "no usage banner on the apply refusal");
       assert.match(out, /valid harnesses: claude-code, opencode, pi/);
       assert.equal(existsSync(join(projectDir, ".claude", "agents")), false, "no roles written");
       assert.equal(existsSync(join(projectDir, ".pi", "agents")), false, "no pi roles written");
