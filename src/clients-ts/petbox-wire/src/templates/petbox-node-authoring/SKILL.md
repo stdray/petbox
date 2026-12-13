@@ -6,7 +6,9 @@ description: >-
   a diagram. The formatting conventions, the callout syntax, and the actual test for whether a
   diagram earns its place all live in the skill body — open it before writing, don't answer from
   this description alone. Ships a zero-dependency validator to self-check a draft body before you
-  write it.
+  write it. The same authoring rules also cover a standalone explainer/cheatsheet PAGE (Profile P,
+  section (f)) rendered to one HTML file — use it when the ask is "make a page/explainer" rather
+  than a board artifact.
 # petbox: managed
 petbox-digest: auto
 ---
@@ -181,6 +183,15 @@ one self-contained HTML file. Both scripts ship next to this SKILL.md:
 
 - check: `node validate-body.mjs --page <draft.md>` (structural requirements per doc kind)
 - render: `node page-render.mjs <draft.md> -o <page.html>`
+
+**Pipeline (mandatory):** when the ask is a page, THE DELIVERABLE is the rendered HTML page shown
+to the user — not a draft, not a markdown code block. In order, every time: (1) write the draft with
+`doc:` frontmatter; (2) `node validate-body.mjs --page <draft.md>` — disposition EVERY error and
+warning explicitly (fix it or say why it stands); (3) `node page-render.mjs <draft.md> -o <page.html>`;
+(4) render-and-look: open the page and look (both themes where supported), name ≥1 defect or state
+per item why none applies, fix by restructuring and re-render; (5) show the user the result — file
+path and the opened page/screenshot. Skipping validation or the look step to save a turn is
+non-compliance, not a shortcut; the user must never have to restate these steps.
 
 Choose by destination, not by length: content the board must keep, link to, and comment on is
 a node body (sections (a)–(e) above); a page is for a self-contained explainer nobody will
