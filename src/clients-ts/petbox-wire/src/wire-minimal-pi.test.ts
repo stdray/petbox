@@ -146,7 +146,8 @@ async function scenario(
 // ---- A: bare wire is a usage ERROR (card wire-harness-required-pi-force) -------------------
 // The old minimal default is GONE: a bare wire (and a --profile-only wire — a profile is
 // not a harness choice) exits 2 in arg parsing, before any network step or write. The
-// message names the valid harnesses and the adoption skill.
+// message names the valid harnesses, the --harness format and a copy-pasteable example —
+// and carries NO `next:` hint (a refusal is one short error line; owner addition).
 
 test("bare wire (no --harness): exit 2 naming the valid harnesses, NOTHING written; --profile alone does not satisfy it either", async () => {
   for (const extraArgs of [[], ["--profile", "whatever"]]) {
@@ -155,8 +156,10 @@ test("bare wire (no --harness): exit 2 naming the valid harnesses, NOTHING writt
       assert.equal(w.run.status, WIRE_EXIT.usage, `bare wire must exit 2. Full output:\n${w.run.out}`);
       assert.match(w.run.out, /--harness is required/);
       assert.match(w.run.out, /valid harnesses: claude-code, opencode, pi/);
-      assert.match(w.run.out, /petbox-profile-adoption/, "the error names the adoption skill");
-      assert.match(w.run.out, /next: in your harness say «давай настроим профиль» \(skill: petbox-profile-adoption\)/, "the no-harness refusal carries the next-step hint");
+      assert.doesNotMatch(w.run.out, /next: in your harness say/, "the no-harness refusal carries NO next-step hint (owner addition: next: before an error is noise)");
+      assert.doesNotMatch(w.run.out, /petbox-profile-adoption/, "the refusal does not point at the adoption skill either — one error line only");
+      assert.match(w.run.out, /comma-separated or repeat the flag/, "the refusal spells out the --harness format");
+      assert.match(w.run.out, /example: petbox-wire \. llama-tooling --harness claude-code,opencode --env PETBOX_LLAMA_TOOLING_API_KEY/, "the refusal ends with a copy-pasteable wire example");
       // UX fix: the refusal is SHORT — the error is the LAST stderr line, no usage dump.
       const errLines = w.run.stderr.split("\n").filter((l) => l.trim().length > 0);
       assert.ok(errLines.length < 15, `refusal must be short (<15 stderr lines), got ${errLines.length}:\n${w.run.stderr}`);
@@ -225,7 +228,7 @@ test("wire --harness pi without --force: exit 2 listing the author-config requir
     assert.match(forced.run.out, /wire: summary harness=pi mcp=delivered roles=delivered skills=delivered/, "pi delivered on every surface");
     assert.match(forced.run.out, /wire: summary harness=claude-code skipped reason=not-selected/, "cc skipped as not-selected");
     assert.match(forced.run.out, /wire: summary harness=opencode skipped reason=not-selected/, "opencode skipped as not-selected");
-    assert.match(forced.run.out, /wire: summary next: in your harness say «давай настроим профиль»/, "wire summary closes with the next-step hint");
+    assert.match(forced.run.out, /wire: summary next: in your harness say "let's set up a profile"/, "wire summary closes with the next-step hint (English-only CLI chrome)");
   } finally {
     forced.cleanup();
   }
@@ -336,6 +339,10 @@ test("unknown harness: exit 2 naming the valid harnesses (bare wire and apply)",
     });
     assert.equal(res.status, WIRE_EXIT.usage, `unknown harness must exit 2. Output:\n${res.stdout}${res.stderr}`);
     assert.match(res.stderr + res.stdout, /valid harnesses: claude-code, opencode, pi/);
+    assert.match(res.stderr + res.stdout, /comma-separated or repeat the flag/, "unknown-harness error spells out the format");
+    assert.match(res.stderr + res.stdout, /example: petbox-wire \. llama-tooling --harness claude-code,opencode/, "unknown-harness error ends with the wire example");
+    const bogusLines = (res.stderr ?? "").split("\n").filter((l) => l.trim().length > 0);
+    assert.ok(bogusLines.length <= 2, `garbage harness token refusal stays short, got ${bogusLines.length} stderr lines:\n${res.stderr}`);
 
     const res2 = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "bogus"], {
       cwd: projectDir,
@@ -344,10 +351,54 @@ test("unknown harness: exit 2 naming the valid harnesses (bare wire and apply)",
     });
     assert.equal(res2.status, WIRE_EXIT.usage, `apply unknown harness must exit 2. Output:\n${res2.stdout}${res2.stderr}`);
     assert.match(res2.stderr + res2.stdout, /valid harnesses: claude-code, opencode, pi/);
+    assert.match(res2.stderr + res2.stdout, /example: petbox-wire apply --harness opencode --profile laptop-opencode/, "apply unknown-harness error ends with the apply example");
   } finally {
     await fake.close();
     rmSync(homeDir, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+// ---- A2: --harness separators (owner addition) ------------------------------------------------
+// Comma AND whitespace are separators: `--harness "claude-code opencode"`, the mixed
+// `claude-code, opencode`, repeated flags — and the live PowerShell case, where
+// `--harness pi,opencode` reaches a native process as ONE argument `pi opencode`
+// (PowerShell's comma is its array operator). Garbage tokens still exit 2, short.
+
+test("--harness separators: space-separated, comma+space, repeated flag and the PowerShell 'pi opencode' single argument all parse", async () => {
+  const cases: ReadonlyArray<{ args: string[]; label: string; harnesses: string }> = [
+    { args: ["--harness", "claude-code opencode"], label: "space-separated single argument", harnesses: "claude-code,opencode" },
+    { args: ["--harness", "claude-code, opencode"], label: "mixed comma+space", harnesses: "claude-code,opencode" },
+    { args: ["--harness", "claude-code", "--harness", "opencode"], label: "repeated flag", harnesses: "claude-code,opencode" },
+    { args: ["--harness", "pi opencode", "--force"], label: "PowerShell single argument 'pi opencode'", harnesses: "pi,opencode" },
+  ];
+  for (const c of cases) {
+    const w = await scenario(c.args, ({ homeDir }) => pinProjectScope(homeDir));
+    try {
+      assert.equal(w.run.status, WIRE_EXIT.ok, `${c.label}: wire must exit 0. Full output:\n${w.run.out}`);
+      assert.ok(
+        w.run.out.includes(`wire: summary harnesses=[${c.harnesses}]`),
+        `${c.label}: summary must show harnesses=[${c.harnesses}]. Output:\n${w.run.out}`,
+      );
+    } finally {
+      w.cleanup();
+    }
+  }
+  // Garbage tokens (space-separated junk included) still refuse exit 2, short, with example.
+  const homeDir = freshDir("petbox-sep-garbage-home-");
+  try {
+    const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "bogus token"], {
+      encoding: "utf8",
+      env: sandboxEnv(homeDir),
+    });
+    const out = (res.stdout ?? "") + (res.stderr ?? "");
+    assert.equal(res.status, WIRE_EXIT.usage, `garbage harness tokens must exit 2. Output:\n${out}`);
+    assert.match(out, /unknown harness\(es\): 'bogus', 'token'/, "space-split garbage tokens are each named");
+    assert.match(out, /example: petbox-wire apply --harness opencode --profile laptop-opencode/, "garbage refusal ends with the example");
+    const lines = (res.stderr ?? "").split("\n").filter((l) => l.trim().length > 0);
+    assert.ok(lines.length <= 2, `garbage refusal stays short, got ${lines.length} stderr lines:\n${res.stderr}`);
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
   }
 });
 
@@ -372,7 +423,7 @@ test("apply --harness pi --roles=project --offline: only pi role files land", as
     assert.match(out, /apply: summary harnesses=\[pi\]/, "apply summary header");
     assert.match(out, /apply: summary harness=pi mcp=skipped\(reason=component-not-selected\) roles=delivered skills=delivered/, "apply summary per-harness line");
     assert.match(out, /apply: summary harness=claude-code skipped reason=not-selected/, "apply summary names the skipped harness");
-    assert.match(out, /apply: summary next: in your harness say «давай настроим профиль»/, "apply summary closes with the next-step hint");
+    assert.match(out, /apply: summary next: in your harness say "let's set up a profile"/, "apply summary closes with the next-step hint (English-only CLI chrome)");
     const piFile = readFileSync(join(projectDir, ".pi", "agents", "petbox-worker.md"), "utf8");
     assert.match(piFile, /petbox-wire pi target/, "generated pi file carries the warning header");
   } finally {
@@ -401,10 +452,21 @@ test("two-level help: --help/-h/bare `help`/no args print the SHORT command list
     const res = spawnSync(process.execPath, [WIRE_TS, ...argv], { encoding: "utf8", env });
     assert.equal(res.status, 0, `${argv.join(" ")} must exit 0. Output:\n${res.stdout}${res.stderr}`);
     assert.match(res.stdout, /usage: petbox-wire apply --harness <list>/, `${argv.join(" ")}: apply usage line`);
+    assert.match(res.stdout, /comma-separated or repeat the flag/, `${argv.join(" ")}: apply help spells out the --harness format`);
+    assert.match(res.stdout, /--harness "claude-code,opencode"/, `${argv.join(" ")}: apply help shows the quoted PowerShell form`);
+    assert.match(res.stdout, /example: petbox-wire apply --harness opencode --profile laptop-opencode/, `${argv.join(" ")}: apply help carries the example`);
     assert.match(res.stdout, /inside a git working tree/, `${argv.join(" ")}: the apply long text is present`);
     assert.match(res.stdout, /pi warnings included\.\n\n\s+Exit codes:/, `${argv.join(" ")}: paragraphs are separated by a blank line (--harness paragraph -> Exit codes paragraph)`);
     assert.doesNotMatch(res.stdout, /model reset  Give one role/, `${argv.join(" ")}: other topics' detail must not leak in`);
     assert.equal(res.stderr.trim(), "", `${argv.join(" ")} prints nothing to stderr`);
+  }
+  // Wire topic: same --harness format + example treatment as apply.
+  {
+    const res = spawnSync(process.execPath, [WIRE_TS, "help", "wire"], { encoding: "utf8", env });
+    assert.equal(res.status, 0, `help wire must exit 0. Output:\n${res.stdout}${res.stderr}`);
+    assert.match(res.stdout, /comma-separated or repeat the flag/, "wire help spells out the --harness format");
+    assert.match(res.stdout, /--harness "claude-code,opencode"/, "wire help shows the quoted PowerShell form");
+    assert.match(res.stdout, /example: petbox-wire \. llama-tooling --harness claude-code,opencode --env PETBOX_LLAMA_TOOLING_API_KEY/, "wire help carries the example");
   }
   // Unknown topic: short error, exit 2, error last.
   const bad = spawnSync(process.execPath, [WIRE_TS, "help", "bogus"], { encoding: "utf8", env });
@@ -433,6 +495,9 @@ test("apply without --harness: exit 2 naming the valid harnesses, nothing writte
       const out = (res.stdout ?? "") + (res.stderr ?? "");
       assert.equal(res.status, WIRE_EXIT.usage, `apply without --harness must exit 2. Output:\n${out}`);
       assert.match(out, /apply: --harness is required/);
+      assert.doesNotMatch(out, /next: in your harness say/, "apply no-harness refusal carries NO next-step hint");
+      assert.match(out, /example: petbox-wire apply --harness opencode --profile laptop-opencode/, "apply refusal ends with the apply example");
+      assert.match(out, /comma-separated or repeat the flag/, "apply refusal spells out the --harness format");
       const applyErrLines = (res.stderr ?? "").split("\n").filter((l) => l.trim().length > 0);
       assert.ok(applyErrLines.length < 15, `apply refusal must be short, got ${applyErrLines.length}:\n${res.stderr}`);
       assert.match(applyErrLines[applyErrLines.length - 1] ?? "", /--harness is required/, "apply error is the LAST stderr line");

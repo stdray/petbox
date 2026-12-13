@@ -5,7 +5,7 @@ description: >-
   delivery components to adopt, with a preview of what each atom costs and where it lands.
   Use when the owner asks to slim down, customize or share what petbox-wire delivers, mentions
   atoms/profiles/catalogs/overlay, wants a reviewed subset instead of the full kit, or says
-  in plain words «давай настроим профиль, что у нас вообще есть» on a machine where PetBox is
+  in plain words «let's set up a profile, what do we actually have» on a machine where PetBox is
   already wired but no profiles exist yet (the guided main flow, §0). This
   skill only SELECTS and VALIDATES a profile; the mechanisms it drives are `profile save/show`,
   `doctor --profile`, `apply --profile --dry-run` and (on the owner's explicit confirm) a real
@@ -22,7 +22,7 @@ An atom PROFILE (`~/.petbox/profiles/<name>.json`) is a named selection of atoms
 preferences. Your job in this skill is to walk the owner through that selection with a preview
 BEFORE anything is saved or applied — never to apply first and explain after.
 
-## 0. Main flow — «давай настроим профиль, что у нас вообще есть» (guided, owner confirms in plain words)
+## 0. Main flow — «let's set up a profile, what do we actually have» (guided, owner confirms in plain words)
 
 The owner does **not** memorize commands in this flow — you run them. The owner only answers
 proposals in ordinary words («давай», «не надо», «а что это даст?»). Before EVERY mutating

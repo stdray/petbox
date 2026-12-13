@@ -364,21 +364,40 @@ type Args = {
   skillsScope?: SkillsScope;
 };
 
+/** The `--harness` value format, spelled out in every harness error and help topic:
+ * comma-separated or repeat the flag (owner addition). Spaces are separators too —
+ * PowerShell turns `--harness pi,opencode` into ONE argument `pi opencode` (the comma
+ * is its array operator), which must parse as two harnesses, not an unknown id. */
+const HARNESS_FORMAT_HINT =
+  'comma-separated or repeat the flag (spaces work too; in PowerShell quote it: --harness "claude-code,opencode")';
+
+/** The canonical `--harness` example closing every harness error (owner addition): a
+ * full command line per command, so the fix is copy-pasteable, not just described. */
+function harnessExample(flagLabel: string): string {
+  return flagLabel === "apply"
+    ? "example: petbox-wire apply --harness opencode --profile laptop-opencode"
+    : "example: petbox-wire . llama-tooling --harness claude-code,opencode --env PETBOX_LLAMA_TOOLING_API_KEY";
+}
+
 /**
- * Parse one `--harness` value (comma list, repeatable flags accumulate at the caller).
- * Unknown id → usage exit 2 naming the valid harnesses — the brief's contract. Returns
- * the parsed ids or exits; never returns an empty list as success.
+ * Parse one `--harness` value (comma/whitespace separated, repeatable flags accumulate
+ * at the caller). Split on /[,\s]+/ so `pi opencode` (one argument, e.g. what PowerShell
+ * hands a native process for `--harness pi,opencode`) parses as [pi, opencode]. Unknown
+ * id → usage exit 2 naming the valid harnesses, the format and an example. Returns the
+ * parsed ids or exits; never returns an empty list as success.
  */
 function parseHarnessList(value: string | undefined, flagLabel: string): HarnessId[] {
   if (value === undefined || value.trim() === "") {
-    usageError(`${flagLabel}: --harness requires a harness list (valid harnesses: ${HARNESS_IDS.join(", ")})`);
+    usageError(
+      `${flagLabel}: --harness requires a harness list (${HARNESS_FORMAT_HINT}; valid harnesses: ${HARNESS_IDS.join(", ")}) — ${harnessExample(flagLabel)}`,
+    );
   }
-  const tokens = value.split(",").map((t) => t.trim()).filter(Boolean);
+  const tokens = value.split(/[,\s]+/).filter(Boolean);
   const unknown = tokens.filter((t) => !isKnownHarness(t));
   if (tokens.length === 0 || unknown.length > 0) {
     usageError(
       `${flagLabel}: unknown harness(es): ${unknown.map((t) => `'${t}'`).join(", ") || "(empty list)"} ` +
-        `(valid harnesses: ${HARNESS_IDS.join(", ")})`,
+        `(valid harnesses: ${HARNESS_IDS.join(", ")}; ${HARNESS_FORMAT_HINT}) — ${harnessExample(flagLabel)}`,
     );
   }
   return tokens as HarnessId[];
@@ -413,11 +432,12 @@ function logPiTargetWarnings(label: string): void {
  * is NOT gated (`apply --only mcp --harness pi`); callers invoke this before any
  * write/network step, after the component selection is final.
  */
-/** The next-step hint closing every wire/apply summary (owner addition): after any wiring
- * run — delivered or refused for a missing --harness — the operator should be pointed at
- * the profile-adoption skill as the way to shape what was delivered. */
+/** The next-step hint closing every SUCCESSFUL wire/apply summary (owner addition):
+ * after a wiring run the operator is pointed at the profile-adoption skill as the way
+ * to shape what was delivered. Refusals never print it — a refusal is one short error
+ * line (owner addition: `next:` before an error is noise). CLI chrome is English-only. */
 const NEXT_PROFILE_ADOPTION_HINT =
-  "next: in your harness say «давай настроим профиль» (skill: petbox-profile-adoption) — it inventories what exists and proposes chains/skills/overlay";
+  'next: in your harness say "let\'s set up a profile" (skill: petbox-profile-adoption) — it inventories what exists and proposes chains/skills/overlay';
 
 function refusePiDeliveryWithoutForce(label: string): never {
   usageError(
@@ -533,9 +553,11 @@ function fullUsageText(): string {
     "       npx petbox-wire --help\n" +
     "\n" +
     "Wire a project to PetBox: global hooks, MCP configs and skills. --harness <list> is REQUIRED on\n" +
-    "every delivery-mutating command — `wire`, `apply` and `profile apply` alike (claude-code|opencode|pi,\n" +
-    "comma list), EVEN when --profile is given: a profile is not a harness choice. Missing or unknown\n" +
+    "every delivery-mutating command — `wire`, `apply` and `profile apply` alike (claude-code|opencode|pi;\n" +
+    "comma-separated or repeat the flag — spaces work too, so in PowerShell quote it:\n" +
+    "--harness \"claude-code,opencode\"), EVEN when --profile is given: a profile is not a harness choice. Missing or unknown\n" +
     "harness exits 2 with the valid list BEFORE anything is written or fetched. The selected harnesses\n" +
+    "example: petbox-wire . llama-tooling --harness claude-code,opencode --env PETBOX_LLAMA_TOOLING_API_KEY\n" +
     "are this run's whole scope: MCP registration AND roles/skills/gitignore delivery go only to them;\n" +
     "--profile together with --harness intersects the profile's selection with the harness list, as in\n" +
     "apply. pi is a wire target WITH CAVEATS: naming pi in --harness makes\n" +
@@ -585,7 +607,9 @@ function fullUsageText(): string {
     "             a concrete model id. Clean roles written; dirty skipped and reported.\n" +
     "             --harness <list> is REQUIRED here too (same rule as wire; --profile does not\n" +
     "             satisfy it): absent or unknown exits 2 before anything is written, naming the\n" +
-    "             valid harnesses. Naming pi in --harness while roles or\n" +
+    "             valid harnesses (comma-separated or repeat the flag — spaces work too, so in\n" +
+    "             PowerShell quote it: --harness \"claude-code,opencode\").\n" +
+    "             example: petbox-wire apply --harness opencode --profile laptop-opencode. Naming pi in --harness while roles or\n" +
     "             skills are among the selected components gates the run: without --force/-f it is\n" +
     "             refused (exit 2, the author-config requirements listed — tintinweb pi-subagents;\n" +
     "             agent-rules am-* prose; petbox-pi banner/canon; skills.mjs deltas wire does not\n" +
@@ -962,10 +986,10 @@ function parseArgs(argv: string[]): Args {
   // harness choice); combine --profile <name> --harness <list> instead. An unknown harness
   // already exited 2 in parseHarnessList above, on the same terms.
   if (harnessList === undefined) {
-    console.error(NEXT_PROFILE_ADOPTION_HINT);
     usageError(
       `wire: --harness is required (valid harnesses: ${HARNESS_IDS.join(", ")}) — pass --harness <list> ` +
-        `and optionally --profile <name> alongside it (the profile alone does not choose a harness). Nothing was written`,
+        `(${HARNESS_FORMAT_HINT}) and optionally --profile <name> alongside it (the profile alone does not choose a harness). ` +
+        `Nothing was written — ${harnessExample("wire")}`,
     );
   }
   // Pi gate: a wire run always delivers roles+skills (step 7 + step 11), so pi named in
@@ -2647,10 +2671,10 @@ async function runApply(argv: string[]): Promise<void> {
   // keys sync, seeding or write. --profile does NOT satisfy it — a profile is not a harness
   // choice; pass both. An unknown harness already exited 2 in parseHarnessList above.
   if (harnessList === undefined) {
-    console.error(NEXT_PROFILE_ADOPTION_HINT);
     usageError(
       `apply: --harness is required (valid harnesses: ${HARNESS_IDS.join(", ")}) — pass --harness <list> ` +
-        `(e.g. --harness claude-code,opencode) and optionally --profile <name> alongside it (the profile alone does not choose a harness). Nothing was written`,
+        `(${HARNESS_FORMAT_HINT}; e.g. --harness claude-code,opencode) and optionally --profile <name> alongside it ` +
+        `(the profile alone does not choose a harness). Nothing was written — ${harnessExample("apply")}`,
     );
   }
   // Component selection (delivery-components.ts): no flags = the apply defaults, i.e.
