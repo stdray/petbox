@@ -35,6 +35,36 @@ Delivery commands (`wire`, `apply`, `profile apply`) now REQUIRE an explicit `--
 `--force` (the pi author-config confirmation); say both plainly when you propose a delivery step. On a clean machine (project already wired, no profiles yet) walk
 these three phases in order; §1–§7 below are the reference mechanics each phase uses.
 
+**Refresh the catalogs BEFORE any profile inventory — always.** A pulled catalog is only a
+cache of its last pull, so a `profile list` taken before refreshing reports the past, not
+what this machine can actually adopt now. Before the `profile list` step (§0.1, §1) you
+MUST refresh every catalog layer already configured on this machine, using only the
+existing `catalog pull`: `npx petbox-wire catalog pull <public-url>` when a public
+catalog has been pulled before (layer present as its own git checkout:
+`$PETBOX_CATALOG_DIR`, default `~/.petbox/catalogs/public`), and
+`npx petbox-wire catalog pull <overlay-url> --overlay` when an overlay is configured
+(`$PETBOX_OVERLAY_DIR`, default `~/.petbox/overlay`) — `<public-url>`/`<overlay-url>` is
+each layer's already-configured source (that checkout's origin), never a URL you invent
+or re-derive. Pull is idempotent (fast-forward only; a dirty cache is refused, never
+overwritten) and prints the validated atom count and `HEAD <short>` — quote that HEAD,
+do not re-measure it. Only after the refresh(es) run `profile list`. The owner's request
+to start this flow (or a refresh trigger, below) IS the confirm for this refresh pull:
+announce it in one line, but do not bundle it into another proposal's confirm (§0.2). If
+a refresh pull refuses (dirty tree, broken catalog), report the exact path and reason
+and treat that layer as the present-but-broken case in §0.1 — never inventory around it
+silently. If a catalog has NEVER been pulled (layer absent), there is nothing to
+refresh: never invent a source — propose the first pull exactly as §0.2.2 does, with the
+owner confirming the exact source.
+
+The trigger phrases «обнови список профилей» («обнови/актуализируй список», «проверь
+новые профили», and their plain synonyms) mean exactly this refresh, not a bare re-list:
+(1) snapshot `profile list` as the before-baseline, (2) run the configured-layer refresh
+pulls above, (3) run `profile list` again, and (4) report briefly what is new — profile
+names present after but not before (per source: `local`/`overlay`/`public`), names that
+disappeared, and the `HEAD <short>` each pull printed; if nothing changed, say «нового
+нет» with those HEADs. Never report a pre-refresh list as current, and never end at the
+pulls without the after-list and the delta.
+
 ### 0.1 Inventory — show what this machine already has
 
 Run, and present a plain-language summary (counts and names, not raw dumps):
@@ -43,7 +73,11 @@ Run, and present a plain-language summary (counts and names, not raw dumps):
 npx petbox-wire doctor
 npx petbox-wire roles                  # current role→model bindings, per harness/profile
 npx petbox-wire roles --list-models    # model ids each harness source can name HERE
-npx petbox-wire profile list           # local / overlay / public-catalog profiles
+# FIRST refresh the catalogs already configured on this machine (§0) — profile list
+# taken before the refresh is stale, not an inventory:
+npx petbox-wire catalog pull <public-url>            # only if a public catalog was pulled before
+npx petbox-wire catalog pull <overlay-url> --overlay # only if an overlay is configured
+npx petbox-wire profile list           # local / overlay / public-catalog profiles (AFTER the refresh)
 ```
 
 - **Bindings**: from `roles`/`doctor` — which role is bound to what on each harness, which
@@ -55,7 +89,8 @@ npx petbox-wire profile list           # local / overlay / public-catalog profil
   also read it AS A FILE and fold its aliases into the summary: name, per-harness mapping,
   and any `harnesses`/`free` marks (a `free` alias marked `harnesses: ["opencode"]` exists
   only inside opencode — surface it as such).
-- **Catalogs already pulled**: `profile list` labels (`local`/`overlay`/`public`) plus the
+- **Catalogs already pulled**: the refresh pulls above (quote each printed `HEAD`), then
+  `profile list` labels (`local`/`overlay`/`public`) plus the
   layer directories themselves (`$PETBOX_CATALOG_DIR` default `~/.petbox/catalogs/public`,
   `$PETBOX_OVERLAY_DIR` default `~/.petbox/overlay`): present = pulled (name its
   `profiles/` examples and skill count from `profile show`), absent = no opinion, normal on
@@ -155,7 +190,10 @@ the two when you talk to the owner). When the owner asks «покажи спис
 `profile list` and present it as the inventory: every atom profile with its source
 (`local` = `~/.petbox/profiles/`, `overlay`, or `public` = a pulled catalog's `profiles/`
 example such as petbox-atoms' `full`/`minimal`) and its path, then the roles.json binding
-profiles separately. For a one-line summary of any listed profile, run
+profiles separately. But «покажи список профилей» is a bare listing, while «обнови список
+профилей» (and synonyms) is the §0 refresh trigger: snapshot-before, refresh pulls,
+list-after, and a short delta report — never present the pre-refresh list as current.
+For a one-line summary of any listed profile, run
 `npx petbox-wire profile show <name>` and quote its resolution summary — do not summarize a
 profile from its filename. `doctor` prints the delivery-component registry with the
 honest token prices for roles / skills / protocol (per harness: claude-code pays its
