@@ -123,6 +123,27 @@ import {
   rolesPrice,
   type DeliveryComponentId,
 } from "./delivery-components.ts";
+import {
+  atomLayerDirs,
+  atomProfilesDir,
+  buildAtomLayers,
+  type AtomLayer,
+} from "./atoms.ts";
+import {
+  applyProfileComponentGate,
+  assertAtomProfileName,
+  bindingPreferenceDiffs,
+  defaultAtomProfile,
+  formatAtomProfileReport,
+  listAtomProfiles,
+  loadAtomProfile,
+  modelSetHint,
+  resolveAtomProfile,
+  saveAtomProfile,
+  PROTOCOL_MODES,
+  type AtomProfile,
+  type ProtocolMode,
+} from "./atom-profile.ts";
 import { userProfileCollision } from "./role-dir-collision.ts";
 import { cleanupLegacyArtifact, writeArtifact } from "./apply-write.ts";
 import { upsertGitignoreBlock } from "./gitignore-block.ts";
@@ -312,13 +333,15 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "       npx petbox-wire apply [--offline] [--all [--dry-run]]\n" +
     "                             [--roles=project|user] [--adopt <abs path>]...\n" +
     "                             [--only <comp[,comp]>] [--except <comp[,comp]>]\n" +
+    "                             [--profile <atom-profile-name>]\n" +
     "       npx petbox-wire status [--offline] [--all]\n" +
-    "       npx petbox-wire doctor [--offline]\n" +
+    "       npx petbox-wire doctor [--offline] [--profile <atom-profile-name>]\n" +
     "       npx petbox-wire layers [dir...]\n" +
     "       npx petbox-wire roles\n" +
     "       npx petbox-wire roles --check-models\n" +
     "       npx petbox-wire roles export\n" +
-    "       npx petbox-wire profile use <name>\n" +
+    "       npx petbox-wire profile use <name>          (roles.json model-binding profile)\n" +
+    "       npx petbox-wire profile list|show <name>|save <name>|export <name>|apply <name>  (atom profiles)\n" +
     "       npx petbox-wire model set <role|--all-roles> <model> [--agent <id>|--all-agents]\n" +
     "                                 [--profile <name>|--all-profiles] [--allow-unknown-model]\n" +
     "       npx petbox-wire model unset <role|--all-roles> [--agent <id>|--all-agents]\n" +
@@ -473,6 +496,33 @@ function usage(exitCode: number = WIRE_EXIT.usage): never {
     "             new machine). Offline.\n" +
     "profile use  Set activeProfile in ~/.petbox/roles.json (creates an empty profile shell if missing).\n" +
     "             Offline. Re-run apply to rebuild artifacts after changing the active profile.\n" +
+    "profile list List ATOM profiles (~/.petbox/profiles/<name>.json, overlay fallback) and, separately,\n" +
+    "             the roles.json MODEL-binding profiles. Offline.\n" +
+    "profile show <name>\n" +
+    "             Print an atom profile's resolution report (per atom: resolved/substituted/\n" +
+    "             missing-optional/missing-required with source+version). Exit 1 when a required\n" +
+    "             atom is missing or a catalog layer is broken. Offline.\n" +
+    "profile save <name> [--roles a,b] [--skills x,y] [--protocol full|pointer-only|off]\n" +
+    "             Save the current selection (default: every kit role/skill) as an atom profile,\n" +
+    "             snapshotting roles.json bindings as PREFERENCES (--no-bindings to skip). Offline.\n" +
+    "profile export <name>\n" +
+    "             Print the atom profile JSON to stdout. Offline.\n" +
+    "profile apply <name> [apply flags]\n" +
+    "             Activate an atom profile: exactly `apply --profile <name>` plus any further\n" +
+    "             apply flags. (Atom-profile ACTIVATION lives here and in apply --profile;\n" +
+    "             `profile use` above keeps its roles.json meaning — see atom-profile.ts.)\n" +
+    "apply --profile <name>\n" +
+    "             Deliver only the atom profile's selection: roles/skills filtered inside their\n" +
+    "             components, protocol mode and delivery/mcp lists gating those components. A\n" +
+    "             missing REQUIRED atom refuses the run (exit 1, nothing written by the pass); a\n" +
+    "             missing optional one warns and continues. Binding preferences are REPORTED\n" +
+    "             against roles.json, never written — adopt one via `model set`. Atom layers:\n" +
+    "             kit < $PETBOX_CATALOG_DIR (default ~/.petbox/catalogs/public) < $PETBOX_OVERLAY_DIR\n" +
+    "             (default ~/.petbox/overlay) < $PETBOX_ATOMS_DIR (default ~/.petbox/atoms) + roles.json;\n" +
+    "             an absent layer has no opinion, a present-but-broken one fails loudly.\n" +
+    "doctor --profile <name>\n" +
+    "             Also print the atom profile's resolution report; missing-required atoms fail\n" +
+    "             doctor with exit 1.\n" +
     "model set    Bind one role to a model for --agent (default: claude-code; aliases: cc/claude,\n" +
     "             opencode). Validated against harness-models.ts's\n" +
     "             three-tier policy — known/unknown write (unknown warns); a recognizably foreign\n" +
@@ -610,12 +660,27 @@ function isModelCommand(argv: string[]): boolean {
 // workspace identity, so it remains informational and network-gated.
 async function runDoctor(argv: string[]): Promise<void> {
   let offline = false;
+  let doctorProfileName: string | undefined;
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a === undefined) continue; // unreachable: i < argv.length is the loop condition
     if (a === "--help" || a === "-h") usage(0);
     else if (a === "--offline") offline = true;
-    else {
+    else if (a === "--profile") {
+      const v = argv[++i];
+      if (!v || v.trim() === "") {
+        console.error("doctor: --profile requires an atom profile name (see: petbox-wire profile list)");
+        usage(WIRE_EXIT.usage);
+      }
+      doctorProfileName = v.trim();
+    } else if (a.startsWith("--profile=")) {
+      const v = a.slice("--profile=".length).trim();
+      if (!v) {
+        console.error("doctor: --profile requires an atom profile name (see: petbox-wire profile list)");
+        usage(WIRE_EXIT.usage);
+      }
+      doctorProfileName = v;
+    } else {
       console.error(`doctor: unexpected argument: ${a}`);
       usage(WIRE_EXIT.usage);
     }
@@ -715,6 +780,55 @@ async function runDoctor(argv: string[]): Promise<void> {
     envVar: resolvedForSkillCheck?.envVar ?? "PETBOX_API_KEY",
   })) {
     log(`doctor: ${formatComponentLine(price)}`);
+  }
+  // Atom-profile resolution report (phase 4): `doctor --profile <name>` resolves the named
+  // profile against the same layers apply uses and prints the per-atom verdict. Unlike the
+  // informational sections above, a missing REQUIRED atom gates doctor's exit (hard, 1) —
+  // doctor exists to say whether apply would succeed, and apply refuses on exactly this.
+  // A present-but-broken catalog layer throws AtomSourceError → hard failure below, same as a
+  // broken definition layer; an absent layer is no opinion and never reaches this catch.
+  let doctorAtomHardError = false;
+  if (doctorProfileName !== undefined) {
+    try {
+      const atomProfile = loadAtomProfile(doctorProfileName, homedir(), {
+        overlayDir: atomLayerDirs(homedir()).overlayDir,
+      });
+      const layers = buildAtomLayers({
+        definition,
+        templatesRoot: join(HERE, "templates"),
+        roles,
+        project: resolvedForSkillCheck?.project ?? definition.name,
+        envVar: resolvedForSkillCheck?.envVar ?? "PETBOX_API_KEY",
+        homeDir: homedir(),
+      });
+      const resolution = resolveAtomProfile(atomProfile, layers, {
+        roles: new Set(definition.roles.map((r) => r.slug)),
+        skills: new Set(PROJECT_SKILLS.map((s) => s.dir)),
+      });
+      for (const line of formatAtomProfileReport(atomProfile, resolution)) {
+        log(`doctor: ${line}`);
+      }
+      for (const diff of bindingPreferenceDiffs(atomProfile, roles)) {
+        if (diff.kind === "chain") {
+          log(`doctor: binding preference ${diff.key} = ${diff.preference} — chain execution is phase 7; recorded, not applied.`);
+        } else {
+          console.error(
+            `doctor: binding preference ${diff.key}: profile wants '${diff.preference}', roles.json has ` +
+              `${diff.current !== null ? `'${diff.current}'` : "(unbound)"} — NOT written by apply; adopt with: ${modelSetHint(diff)}`,
+          );
+        }
+      }
+      if (resolution.missingRequired.length > 0) {
+        doctorAtomHardError = true;
+        console.error(
+          `doctor: atom profile "${atomProfile.name}" — ${resolution.missingRequired.length} required atom(s) missing; apply --profile would refuse.`,
+        );
+      }
+    } catch (e) {
+      console.error(`doctor: hard failure — ${e instanceof Error ? e.message : String(e)}`);
+      exitWith(WIRE_EXIT.hard);
+      return;
+    }
   }
   if (offline) {
     log("doctor: skill check skipped (--offline).");
@@ -871,7 +985,11 @@ async function runDoctor(argv: string[]): Promise<void> {
   // asked doctor to skip, which is exactly what WIRE_EXIT.incomplete (4) is for. It still ranks
   // below a truthfulness block in classifyApplyExit's priority (hard > truthfulness > incomplete
   // > ok), so a harness violation is never masked by this.
-  const code = classifyApplyExit({ hadTruthfulnessBlock, unintendedIncomplete: unresolvedEnvRefIncomplete });
+  const code = classifyApplyExit({
+    hardError: doctorAtomHardError,
+    hadTruthfulnessBlock,
+    unintendedIncomplete: unresolvedEnvRefIncomplete,
+  });
   if (code === WIRE_EXIT.ok) {
     log("doctor: all known harnesses OK.");
     // Exit cleanly instead of tearing the process down mid-close (bug surfaced by this task's
@@ -883,6 +1001,14 @@ async function runDoctor(argv: string[]): Promise<void> {
     // guarantees no keep-alive socket lingers, but does not make its OS-level teardown
     // instantaneous). exitWith (wire-exit.ts) is the one sanctioned spelling of that fix.
     exitWith(WIRE_EXIT.ok);
+    return;
+  }
+  if (code === WIRE_EXIT.hard) {
+    console.error(
+      `doctor: FAILED — the atom profile named via --profile does not resolve (a required atom is ` +
+        `missing, or a catalog layer is broken — see above) (exit ${WIRE_EXIT.hard}).`,
+    );
+    exitWith(WIRE_EXIT.hard);
     return;
   }
   if (code === WIRE_EXIT.truthfulness) {
@@ -946,6 +1072,86 @@ type ApplyRunResult = {
 // SAME probe — moved out of this file so it stopped being a second ~12-line copy alongside
 // status.ts's own (see skill-files.ts's header on that dedup).
 
+/**
+ * Atom-profile gate for one apply pass (work: wire-atoms-profiles, phase 4). Runs INSIDE the
+ * caller's resolve try — BEFORE the first artifact is touched — so its throw lands in the same
+ * hard-failure catch as a broken definition layer: exit 1, nothing written by this pass.
+ * Resolves the profile against the precedence-ordered layers (atoms.ts), prints the per-atom
+ * report, warns on missing-optional atoms and on binding-preference divergences (reported with
+ * the exact `model set` command, NEVER written — roles.json stays the machine truth), then
+ * returns the profile-FILTERED definition. The dangling-target gate runs on the FULL definition
+ * before this; a selected role whose spawn/escalation target the profile excluded renders its
+ * (now dangling) prose and gets a warning line here — the operator chose that selection.
+ * Deselected roles fall out of the orphan sweep too (sweep runs against the returned
+ * definition), so a profile apply is a desired-state render for role artifacts; roles.json
+ * bindings for deselected roles are untouched either way.
+ */
+function applyAtomProfileGate(opts: {
+  readonly label: string;
+  readonly profile: AtomProfile;
+  readonly definition: AgentDefinition;
+  readonly rolesData: RolesFile;
+}): AgentDefinition {
+  const layers: AtomLayer[] = buildAtomLayers({
+    definition: opts.definition,
+    templatesRoot: join(HERE, "templates"),
+    roles: opts.rolesData,
+    project: opts.definition.name,
+    homeDir: homedir(),
+  });
+  const resolution = resolveAtomProfile(opts.profile, layers, {
+    roles: new Set(opts.definition.roles.map((r) => r.slug)),
+    skills: new Set(PROJECT_SKILLS.map((s) => s.dir)),
+  });
+  for (const line of formatAtomProfileReport(opts.profile, resolution)) {
+    log(`${opts.label}: ${line}`);
+  }
+  for (const miss of resolution.missingOptional) {
+    console.error(
+      `${opts.label}: warn — optional atom ${miss.kind}:${miss.id} is missing (${miss.note ?? "present in no layer"}); continuing.`,
+    );
+  }
+  for (const diff of bindingPreferenceDiffs(opts.profile, opts.rolesData)) {
+    if (diff.kind === "chain") {
+      log(
+        `${opts.label}: binding preference ${diff.key} = ${diff.preference} — chain execution is ` +
+          `phase 7; recorded as a preference, not applied.`,
+      );
+    } else {
+      console.error(
+        `${opts.label}: binding preference ${diff.key}: profile wants '${diff.preference}', roles.json has ` +
+          `${diff.current !== null ? `'${diff.current}'` : "(unbound)"} — NOT written (roles.json stays the ` +
+          `machine truth). Adopt it with: ${modelSetHint(diff)}`,
+      );
+    }
+  }
+  if (resolution.missingRequired.length > 0) {
+    throw new Error(
+      `atom profile "${opts.profile.name}": ${resolution.missingRequired.length} required atom(s) missing:\n` +
+        resolution.missingRequired.map((r) => `  - ${r.kind}:${r.id} — ${r.note ?? "missing"}`).join("\n") +
+        `\nNothing was written by this pass (${opts.label}). Fix the profile or supply the atom in a catalog layer.`,
+    );
+  }
+  const wanted = opts.profile.atoms.roles;
+  if (wanted === undefined) return opts.definition;
+  const wantedSet = new Set(wanted);
+  for (const role of opts.definition.roles) {
+    if (!wantedSet.has(role.slug)) continue;
+    const targets = [...(role.spawn?.allowedRoles ?? []), ...(role.escalation?.targets ?? [])];
+    const excluded = targets.filter((t) => !wantedSet.has(t));
+    if (excluded.length > 0) {
+      console.error(
+        `${opts.label}: warn — role ${role.slug} references ${excluded.map((t) => `'${t}'`).join(", ")} ` +
+          `which profile "${opts.profile.name}" does not select; its rendered prose will name a role this apply does not deliver.`,
+      );
+    }
+  }
+  return {
+    ...opts.definition,
+    roles: opts.definition.roles.filter((r) => wantedSet.has(r.slug)),
+  };
+}
+
 async function performApply(opts: {
   offline: boolean;
   label: string;
@@ -978,6 +1184,13 @@ async function performApply(opts: {
    * even when selected: it is a machine-global step run once by runApply, never per project.
    */
   components?: ReadonlySet<DeliveryComponentId>;
+  /**
+   * Atom profile (phase 4, atom-profile.ts). When present, the pass resolves it after the
+   * definition load (applyAtomProfileGate): a missing required atom refuses the pass before
+   * any write; roles/skills are filtered to the profile's selection inside their components.
+   * Absent = today's unfiltered apply, byte-for-byte.
+   */
+  atomProfile?: AtomProfile;
 }): Promise<ApplyRunResult> {
   const cwd = opts.cwd ?? process.cwd();
   const dryRun = opts.dryRun ?? false;
@@ -1070,6 +1283,14 @@ async function performApply(opts: {
     // strict: a corrupt roles.json must hard-fail apply, not silently compile as "no bindings"
     // (wire-silent-failures-invisible — the 2026-07-12 "worker rides on Opus" incident shape).
     rolesData = loadRoles(homedir(), { strict: true });
+    if (opts.atomProfile !== undefined) {
+      definition = applyAtomProfileGate({
+        label: opts.label,
+        profile: opts.atomProfile,
+        definition,
+        rolesData,
+      });
+    }
   } catch (e) {
     console.error(`${opts.label}: hard failure — ${e instanceof Error ? e.message : String(e)}`);
     return {
@@ -1310,13 +1531,19 @@ async function performApply(opts: {
         );
       }
     } else {
+      const wantedSkills = opts.atomProfile?.atoms.skills;
+      const wantedSkillSet = wantedSkills !== undefined ? new Set(wantedSkills) : undefined;
+      const skillSpecs =
+        wantedSkillSet !== undefined
+          ? PROJECT_SKILLS.filter((s) => wantedSkillSet.has(s.dir))
+          : PROJECT_SKILLS;
       const skillOutcomes = writeSkillFiles(
         root,
         join(HERE, "templates"),
         resolvedForSkills.project,
         probe.workspace,
         resolvedForSkills.envVar,
-        PROJECT_SKILLS,
+        skillSpecs,
         { dryRun, adopt: (p: string) => (adopt.consider(p), adopt.has(p)) },
       );
       if (reportSkillOutcomes(emit, skillOutcomes)) clobberBlocked = true;
@@ -1554,6 +1781,7 @@ async function runApply(argv: string[]): Promise<void> {
   const adoptPaths: string[] = [];
   let onlyComponents: DeliveryComponentId[] | undefined;
   let exceptComponents: DeliveryComponentId[] | undefined;
+  let profileName: string | undefined;
   const readComponentFlag = (flag: string, value: string | undefined): DeliveryComponentId[] => {
     if (value === undefined || value.trim() === "") {
       console.error(`apply: ${flag} requires a component list (one of ${DELIVERY_COMPONENT_IDS.join(", ")})`);
@@ -1595,6 +1823,20 @@ async function runApply(argv: string[]): Promise<void> {
       exceptComponents = [...(exceptComponents ?? []), ...readComponentFlag("--except", argv[++i])];
     } else if (a.startsWith("--except=")) {
       exceptComponents = [...(exceptComponents ?? []), ...readComponentFlag("--except", a.slice("--except=".length))];
+    } else if (a === "--profile") {
+      const v = argv[++i];
+      if (!v || v.trim() === "") {
+        console.error("apply: --profile requires an atom profile name (see: petbox-wire profile list)");
+        usage(WIRE_EXIT.usage);
+      }
+      profileName = v.trim();
+    } else if (a.startsWith("--profile=")) {
+      const v = a.slice("--profile=".length).trim();
+      if (!v) {
+        console.error("apply: --profile requires an atom profile name (see: petbox-wire profile list)");
+        usage(WIRE_EXIT.usage);
+      }
+      profileName = v;
     } else if (a === "--adopt") {
       // Repeatable, and ABSOLUTE only. A relative path would be resolved against whatever cwd
       // apply happens to run in, which under `--all` is not the directory the file lives in —
@@ -1628,13 +1870,45 @@ async function runApply(argv: string[]): Promise<void> {
     console.error(`apply: ${selection.message}`);
     usage(WIRE_EXIT.usage);
   }
-  const selectedComponents = new Set(selection.selected);
+  let selectedComponents: ReadonlySet<DeliveryComponentId> = new Set(selection.selected);
   log(
     `apply: components=[${selection.selected.join(",")}]` +
       (onlyComponents === undefined && exceptComponents === undefined
         ? " (no --only/--except — the apply defaults, unchanged behavior)"
         : ""),
   );
+
+  // Atom profile (phase 4): load + gate the component selection BEFORE anything is seeded or
+  // written. The profile can only NARROW the CLI selection (delivery list, protocol mode,
+  // mcp list — atom-profile.ts's applyProfileComponentGate); the per-atom resolution gate
+  // (missing-required refusal) runs inside performApply/applyUserRoles, where the definition
+  // and roles.json are already loaded. A profile that does not exist / does not parse is a
+  // usage error (2): the operator named it on the command line, there is nothing to apply.
+  let atomProfile: AtomProfile | undefined;
+  if (profileName !== undefined) {
+    try {
+      atomProfile = loadAtomProfile(profileName, homedir(), {
+        overlayDir: atomLayerDirs(homedir()).overlayDir,
+      });
+    } catch (e) {
+      console.error(`apply: ${e instanceof Error ? e.message : String(e)}`);
+      usage(WIRE_EXIT.usage);
+    }
+    const gate = applyProfileComponentGate(atomProfile, selectedComponents);
+    for (const note of gate.notes) log(`apply: ${note}`);
+    if (gate.selected.size === 0) {
+      console.error(
+        `apply: atom profile "${atomProfile.name}" gates every selected component out ` +
+          `(delivery/protocol/mcp selection leaves nothing) — nothing would be delivered; refusing.`,
+      );
+      usage(WIRE_EXIT.usage);
+    }
+    selectedComponents = gate.selected;
+    log(
+      `apply: atom profile "${atomProfile.name}" v${atomProfile.version} — components gated to ` +
+        `[${[...gate.selected].join(",")}] (CLI selection intersected with the profile).`,
+    );
+  }
 
   // --dry-run outside --all is legal (previews the single cwd project) but --all without
   // --dry-run on the FULL registry is the exact trap the card names: a mass write into other
@@ -1702,20 +1976,41 @@ async function runApply(argv: string[]): Promise<void> {
   }
 
   if (all) {
-    const protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
-    const code = await runApplyAll({ offline, dryRun, roleScope, adopt, components: selectedComponents });
+    const code = await runApplyAll({
+      offline,
+      dryRun,
+      roleScope,
+      adopt,
+      components: selectedComponents,
+      ...(atomProfile !== undefined ? { atomProfile } : {}),
+    });
+    // With an atom profile, a hard refusal (missing required atom) must not leave the
+    // machine-global protocol component delivered behind it — run it only after a pass that
+    // did not hard-fail. Without a profile the historical order (protocol first) is kept.
+    let protocolCode: number = WIRE_EXIT.ok;
+    if (atomProfile === undefined) {
+      protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+    } else if (code !== WIRE_EXIT.hard) {
+      protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+    } else {
+      log("apply: protocol component skipped — the atom-profile pass hard-failed (see above); nothing profile-gated was delivered.");
+    }
     exitWith(strongestExitCode(code, protocolCode, reportUnmatchedAdopt(adopt)));
     return;
   }
 
   if (roleScope === "user") {
-    const protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+    // Without an atom profile the protocol component runs first, as before; with one it runs
+    // after both passes and only if neither hard-failed (see the --all branch's comment).
+    let protocolCode: number =
+      atomProfile === undefined ? runApplyProtocolComponent(selectedComponents, dryRun) : WIRE_EXIT.ok;
     let userRoles: ApplyRunResult;
     if (selectedComponents.has("roles")) {
       userRoles = await applyUserRoles({
         dryRun,
         adopt,
         label: "apply [roles:user]",
+        ...(atomProfile !== undefined ? { atomProfile } : {}),
       });
     } else {
       log("apply [roles:user]: roles — not selected (--only/--except), user-profile render skipped.");
@@ -1734,15 +2029,39 @@ async function runApply(argv: string[]): Promise<void> {
       roleScope,
       adopt,
       components: selectedComponents,
+      ...(atomProfile !== undefined ? { atomProfile } : {}),
       label: "apply",
     });
+    if (atomProfile !== undefined) {
+      if (userRoles.code !== WIRE_EXIT.hard && result.code !== WIRE_EXIT.hard) {
+        protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+      } else {
+        log("apply: protocol component skipped — an atom-profile pass hard-failed (see above); nothing profile-gated was delivered.");
+      }
+    }
     reportSplitRunOutcome("apply", userRoles, result, dryRun);
     exitWith(strongestExitCode(userRoles.code, result.code, protocolCode, reportUnmatchedAdopt(adopt)));
     return;
   }
 
-  const protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
-  const result = await performApply({ offline, dryRun, roleScope, adopt, components: selectedComponents, label: "apply" });
+  let protocolCode: number =
+    atomProfile === undefined ? runApplyProtocolComponent(selectedComponents, dryRun) : WIRE_EXIT.ok;
+  const result = await performApply({
+    offline,
+    dryRun,
+    roleScope,
+    adopt,
+    components: selectedComponents,
+    ...(atomProfile !== undefined ? { atomProfile } : {}),
+    label: "apply",
+  });
+  if (atomProfile !== undefined) {
+    if (result.code !== WIRE_EXIT.hard) {
+      protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+    } else {
+      log("apply: protocol component skipped — the atom-profile pass hard-failed (see above); nothing profile-gated was delivered.");
+    }
+  }
   // Same libuv race doctor/status hit (Assertion failed: !(handle->flags & UV_HANDLE_CLOSING),
   // src\win\async.c): performApply's workspace probe is a live network round-trip (the definition
   // resolve alongside it used to be a second one; it reads files now), and a hard process.exit()
@@ -1839,6 +2158,7 @@ async function runApplyAll(opts: {
   readonly roleScope: RoleScope;
   readonly adopt: AdoptSet;
   readonly components: ReadonlySet<DeliveryComponentId>;
+  readonly atomProfile?: AtomProfile;
 }): Promise<number> {
   const entries = readRegistry();
   const label = opts.dryRun ? "apply --all --dry-run" : "apply --all";
@@ -1853,6 +2173,7 @@ async function runApplyAll(opts: {
       dryRun: opts.dryRun,
       adopt: opts.adopt,
       label: `${label} [roles:user]`,
+      ...(opts.atomProfile !== undefined ? { atomProfile: opts.atomProfile } : {}),
     });
     userRoleCodes.push(userRoles.code);
   }
@@ -1920,6 +2241,8 @@ async function applyUserRoles(opts: {
   readonly dryRun: boolean;
   readonly adopt: AdoptSet;
   readonly label: string;
+  /** Atom profile (phase 4): same gate as performApply, against the machine-wide definition. */
+  readonly atomProfile?: AtomProfile;
 }): Promise<ApplyRunResult> {
   const ledger: ApplyLedger = createLedger();
   const emit = (action: ApplyAction): void => {
@@ -1962,6 +2285,14 @@ async function applyUserRoles(opts: {
       );
     }
     rolesData = loadRoles(homedir(), { strict: true });
+    if (opts.atomProfile !== undefined) {
+      definition = applyAtomProfileGate({
+        label: opts.label,
+        profile: opts.atomProfile,
+        definition,
+        rolesData,
+      });
+    }
   } catch (e) {
     console.error(`${opts.label}: hard failure — ${e instanceof Error ? e.message : String(e)}`);
     return {
@@ -2090,6 +2421,7 @@ async function applyToRegistryEntry(
     readonly roleScope: RoleScope;
     readonly adopt: AdoptSet;
     readonly components: ReadonlySet<DeliveryComponentId>;
+    readonly atomProfile?: AtomProfile;
   },
 ): Promise<RegistryApplyRow> {
   const dir = entry.prefix;
@@ -2113,6 +2445,7 @@ async function applyToRegistryEntry(
       roleScope: opts.roleScope,
       adopt: opts.adopt,
       components: opts.components,
+      ...(opts.atomProfile !== undefined ? { atomProfile: opts.atomProfile } : {}),
       cwd: dir,
       label: `apply[${entry.project}]`,
     });
@@ -2245,12 +2578,239 @@ async function runRolesCheckModels(): Promise<void> {
   );
 }
 
+// Atom-profile verbs (phase 4): list / show / save / export / apply. `use` below keeps its
+// shipped roles.json meaning (set activeProfile) — atom-profile ACTIVATION is `profile
+// apply <name>` ≡ `apply --profile <name>`; see atom-profile.ts's header for the fork.
+// Argument-shape errors exit 2 via usage(); a named profile/catalog that is missing or
+// broken is an operational failure (exit 1 via exitWith) — the operator asked for a real
+// thing and the machine answered badly, which is not a usage slip.
+async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void> {
+  const overlayDir = atomLayerDirs(homedir()).overlayDir;
+  const unexpected = (from: number): boolean => {
+    for (let i = from; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === undefined) continue;
+      if (a === "--help" || a === "-h") usage(0);
+      console.error(`profile ${sub}: unexpected argument: ${a}`);
+      usage();
+    }
+    return true;
+  };
+  if (sub === "list") {
+    unexpected(2);
+    const profiles = listAtomProfiles(homedir(), { overlayDir });
+    if (profiles.length === 0) {
+      log(
+        `profile: no atom profiles in ${atomProfilesDir(homedir())}` +
+          ` (overlay fallback ${join(overlayDir, "profiles")} also empty) — ` +
+          `save one with: petbox-wire profile save <name>`,
+      );
+    }
+    for (const p of profiles) {
+      log(`profile: ${p.name} — atom profile (${p.source}, ${p.path})`);
+    }
+    const roles = loadRoles();
+    const bindingProfiles = Object.keys(roles.profiles);
+    log(
+      `profile: roles.json binding profiles (model sets, managed by "profile use" — NOT atom ` +
+        `profiles): ${bindingProfiles.length > 0 ? bindingProfiles.join(", ") : "(none)"}; ` +
+        `activeProfile=${roles.activeProfile} (${rolesPath()})`,
+    );
+    return;
+  }
+  const name = argv[2];
+  if (!name || name.startsWith("-")) {
+    console.error(`profile ${sub}: requires a non-empty <name>`);
+    usage();
+  }
+  if (sub === "apply") {
+    await runApply(["apply", "--profile", name, ...argv.slice(3)]);
+    return;
+  }
+  const loadOrExit = (): AtomProfile | undefined => {
+    try {
+      return loadAtomProfile(name, homedir(), { overlayDir });
+    } catch (e) {
+      console.error(`profile ${sub}: ${e instanceof Error ? e.message : String(e)}`);
+      exitWith(WIRE_EXIT.hard);
+      return undefined;
+    }
+  };
+  // The definition `show`/`save` resolve against: the same local cascade apply compiles
+  // (base < user < project, from cwd's root). A broken layer is a hard failure here too.
+  const definitionOrExit = (): AgentDefinition | undefined => {
+    try {
+      const local = resolveLocalDefinition({ root: resolveApplyRoot(process.cwd()).root });
+      if (local.errors.length > 0) {
+        throw new Error(
+          `the definition layer cascade reported ${local.errors.length} error(s):\n` +
+            formatDefinitionErrors(local.errors),
+        );
+      }
+      validateAgentDefinition(local.definition);
+      return local.definition;
+    } catch (e) {
+      console.error(`profile ${sub}: hard failure — ${e instanceof Error ? e.message : String(e)}`);
+      exitWith(WIRE_EXIT.hard);
+      return undefined;
+    }
+  };
+  const resolveForShow = (profile: AtomProfile, definition: AgentDefinition) => {
+    const roles = loadRoles();
+    const layers = buildAtomLayers({
+      definition,
+      templatesRoot: join(HERE, "templates"),
+      roles,
+      project: definition.name,
+      homeDir: homedir(),
+    });
+    const resolution = resolveAtomProfile(profile, layers, {
+      roles: new Set(definition.roles.map((r) => r.slug)),
+      skills: new Set(PROJECT_SKILLS.map((s) => s.dir)),
+    });
+    return { roles, resolution };
+  };
+
+  if (sub === "export") {
+    unexpected(3);
+    const profile = loadOrExit();
+    if (!profile) return;
+    console.log(JSON.stringify(profile, null, 2));
+    return;
+  }
+  if (sub === "show") {
+    unexpected(3);
+    const profile = loadOrExit();
+    if (!profile) return;
+    const definition = definitionOrExit();
+    if (!definition) return;
+    let resolved: ReturnType<typeof resolveForShow>;
+    try {
+      resolved = resolveForShow(profile, definition);
+    } catch (e) {
+      console.error(`profile show: hard failure — ${e instanceof Error ? e.message : String(e)}`);
+      exitWith(WIRE_EXIT.hard);
+      return;
+    }
+    for (const line of formatAtomProfileReport(profile, resolved.resolution)) {
+      log(`profile: ${line}`);
+    }
+    for (const diff of bindingPreferenceDiffs(profile, resolved.roles)) {
+      if (diff.kind === "chain") {
+        log(`profile: binding preference ${diff.key} = ${diff.preference} — chain execution is phase 7; recorded, not applied.`);
+      } else {
+        console.error(
+          `profile: binding preference ${diff.key}: profile wants '${diff.preference}', roles.json has ` +
+            `${diff.current !== null ? `'${diff.current}'` : "(unbound)"} — NOT written; adopt with: ${modelSetHint(diff)}`,
+        );
+      }
+    }
+    if (resolved.resolution.missingRequired.length > 0) {
+      exitWith(WIRE_EXIT.hard);
+    }
+    return;
+  }
+  // save
+  let rolesSubset: string[] | undefined;
+  let skillsSubset: string[] | undefined;
+  let protocolMode: ProtocolMode | undefined;
+  let noBindings = false;
+  const parseIdList = (flag: string, value: string | undefined): string[] => {
+    if (value === undefined || value.trim() === "") {
+      console.error(`profile save: ${flag} requires a comma-separated list`);
+      usage(WIRE_EXIT.usage);
+    }
+    const ids = value.split(",").map((s) => s.trim()).filter(Boolean);
+    if (ids.length === 0) {
+      console.error(`profile save: ${flag} requires a comma-separated list`);
+      usage(WIRE_EXIT.usage);
+    }
+    return ids;
+  };
+  for (let i = 3; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === undefined) continue;
+    if (a === "--help" || a === "-h") usage(0);
+    else if (a === "--roles") rolesSubset = parseIdList("--roles", argv[++i]);
+    else if (a.startsWith("--roles=")) rolesSubset = parseIdList("--roles", a.slice("--roles=".length));
+    else if (a === "--skills") skillsSubset = parseIdList("--skills", argv[++i]);
+    else if (a.startsWith("--skills=")) skillsSubset = parseIdList("--skills", a.slice("--skills=".length));
+    else if (a === "--protocol") {
+      const v = argv[++i]?.trim();
+      if (!v || !(PROTOCOL_MODES as readonly string[]).includes(v)) {
+        console.error(`profile save: --protocol must be one of ${PROTOCOL_MODES.join("|")} (got '${argv[i] ?? ""}')`);
+        usage(WIRE_EXIT.usage);
+      }
+      protocolMode = v as ProtocolMode;
+    } else if (a === "--no-bindings") noBindings = true;
+    else if (a.startsWith("--")) {
+      console.error(`profile save: unexpected argument: ${a}`);
+      usage(WIRE_EXIT.usage);
+    } else {
+      console.error(`profile save: unexpected argument: ${a}`);
+      usage(WIRE_EXIT.usage);
+    }
+  }
+  try {
+    assertAtomProfileName(name, join(atomProfilesDir(homedir()), `${name}.json`));
+  } catch (e) {
+    console.error(`profile save: ${e instanceof Error ? e.message : String(e)}`);
+    usage(WIRE_EXIT.usage);
+  }
+  const definition = definitionOrExit();
+  if (!definition) return;
+  const kitRoleIds = definition.roles.map((r) => r.slug);
+  const kitSkillIds = PROJECT_SKILLS.map((s) => s.dir);
+  if (rolesSubset !== undefined) {
+    const unknown = rolesSubset.filter((id) => !kitRoleIds.includes(id));
+    if (unknown.length > 0) {
+      console.error(`profile save: unknown role id(s): ${unknown.join(", ")} (kit roles: ${kitRoleIds.join(", ")})`);
+      usage(WIRE_EXIT.usage);
+    }
+  }
+  if (skillsSubset !== undefined) {
+    const unknown = skillsSubset.filter((id) => !kitSkillIds.includes(id));
+    if (unknown.length > 0) {
+      console.error(`profile save: unknown skill id(s): ${unknown.join(", ")} (kit skills: ${kitSkillIds.join(", ")})`);
+      usage(WIRE_EXIT.usage);
+    }
+  }
+  const profile = defaultAtomProfile(name, {
+    kitRoleIds,
+    kitSkillIds,
+    roles: loadRoles(),
+    includeBindings: !noBindings,
+    ...(rolesSubset !== undefined ? { rolesSubset } : {}),
+    ...(skillsSubset !== undefined ? { skillsSubset } : {}),
+    ...(protocolMode !== undefined ? { protocol: protocolMode } : {}),
+  });
+  let path: string;
+  try {
+    path = saveAtomProfile(profile, homedir());
+  } catch (e) {
+    console.error(`profile save: ${e instanceof Error ? e.message : String(e)}`);
+    exitWith(WIRE_EXIT.hard);
+    return;
+  }
+  log(
+    `profile: saved atom profile "${name}" -> ${path} ` +
+      `(${profile.atoms.roles?.length ?? 0} role(s), ${profile.atoms.skills?.length ?? 0} skill(s), ` +
+      `${Object.keys(profile.bindings).length} binding preference(s)${noBindings ? " — bindings skipped (--no-bindings)" : " snapshotted from roles.json (preferences only; roles.json was not changed)"})`,
+  );
+}
+
 // profile use <name> — set activeProfile; create empty shell if missing.
 async function runProfile(argv: string[]): Promise<void> {
   const sub = argv[1];
   if (sub === "--help" || sub === "-h") usage(0);
+  if (sub === "list" || sub === "show" || sub === "save" || sub === "export" || sub === "apply") {
+    await runAtomProfileCommand(sub, argv);
+    return;
+  }
   if (sub !== "use") {
-    console.error(`profile: expected "use <name>"${sub ? `, got "${sub}"` : ""}`);
+    console.error(
+      `profile: expected "use <name>" (roles.json model-binding profile) or list|show|save|export|apply <name> (atom profiles)${sub ? `, got "${sub}"` : ""}`,
+    );
     usage();
   }
   const name = argv[2];
