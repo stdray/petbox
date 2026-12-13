@@ -104,9 +104,12 @@ import { buildStaleBaseWarning } from "./worktree-base-guard.ts";
 import type { Msg } from "./transcript.ts";
 import { homedir } from "node:os";
 import {
-  chainRuntimePath,
   decideRoute,
+  hasLegacyChainRuntime,
   isRetryableChainError,
+  legacyChainRuntimePath,
+  listChainRuntimeProjectKeys,
+  selectChainRuntimeFile,
   tryLoadChainRuntime,
   type ChainRuntimeAgent,
   type ChainRuntimeCandidate,
@@ -326,7 +329,7 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
 //     opencode itself materializes, so a first-use candidate could not be delegated to.
 //
 // Mechanism (pi decideRoute parity, chains.ts): apply renders a chain-bound role's FIRST
-// resolved candidate and writes ~/.petbox/wire-chains.json; here the "prompt" hook resets a
+// resolved candidate and writes ~/.petbox/wire-chains/<projectKey>.json; here the "prompt" hook resets a
 // chain-bound session to chain[0] on a new user turn (decideRoute "user"), and the "retry" hook
 // on a candidate-local failure (isRetryableChainError) switchModels to the NEXT candidate and
 // forces {retry:true, delay:0} (decideRoute "retry"). Continuation steps keep the switched
@@ -551,20 +554,46 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
     for (const text of blocks) event.system.push({ type: "text", text });
   });
 
-  // Chain runtime (phase 7): registered ONLY when apply wrote a non-empty
-  // ~/.petbox/wire-chains.json — a machine without chain bindings sees zero new hooks.
-  // Gated on a REGISTERED project (state.resolved, same gate as every other hook here):
-  // the runtime file is machine-global, so without the gate a foreign session in an
-  // unwired directory whose agent happens to be named e.g. `worker` would still get
-  // switchModel calls from a project that never opted into PetBox chains.
-  // Load/registration failures are swallowed (best-effort, never break plugin load).
+  // Chain runtime (phase 7, per-project since card wire-chains-runtime-per-project):
+  // registered ONLY when apply wrote a non-empty runtime file for THIS project
+  // (~/.petbox/wire-chains/<projectKey>.json; user.json is the fallback when the project
+  // has no file of its own) — a machine/project without chain bindings sees zero new
+  // hooks. Gated on a REGISTERED project (state.resolved, same gate as every other hook
+  // here): without the gate a foreign session in an unwired directory whose agent happens
+  // to be named e.g. `worker` would still get switchModel calls from chains it never
+  // opted into. The legacy GLOBAL file (~/.petbox/wire-chains.json) is logged + IGNORED
+  // — never read, never silently migrated; a fresh apply writes the project's own file.
+  // And when project files exist but neither a resolved project nor a user fallback can
+  // be picked, that refusal is LOGGED loudly instead of quietly choosing one.
+  // Load/registration failures are swallowed (best-effort, never break plugin load) —
+  // the refusals above are the loud part, before any swallow.
   try {
-    const chainPath = chainRuntimePath(homedir());
-    const chainRuntime = tryLoadChainRuntime(chainPath);
+    const home = homedir();
+    if (hasLegacyChainRuntime(home)) {
+      console.error(
+        `[petbox-chains] legacy chain runtime ${legacyChainRuntimePath(home)} is IGNORED — chain files are per-project now (~/.petbox/wire-chains/<projectKey>.json; user scope: user.json). It is not read and not migrated; run apply in the project to write its file, then delete the legacy file.`,
+      );
+    }
+    const selection = selectChainRuntimeFile(state.resolved?.project ?? null, home);
+    const chainPath =
+      selection.kind === "project" || selection.kind === "user" ? selection.path : "";
+    const chainRuntime = chainPath ? tryLoadChainRuntime(chainPath) : null;
     if (process.env["PETBOX_CHAIN_DEBUG"]) {
       console.error(
-        `[petbox-chains] setup chainPath=${chainPath} registered=${state.resolved !== null} runtime=${chainRuntime ? Object.keys(chainRuntime.agents).join(",") || "(empty)" : "null"}`,
+        `[petbox-chains] setup selection=${selection.kind} chainPath=${chainPath || "-"} registered=${state.resolved !== null} runtime=${chainRuntime ? Object.keys(chainRuntime.agents).join(",") || "(empty)" : "null"}`,
       );
+    }
+    if (selection.kind === "unsafe") {
+      console.error(
+        `[petbox-chains] chain runtime REFUSED — ${selection.reason}; no chain hooks registered. Rename that registry project key (it must be usable as a single filename).`,
+      );
+    } else if (!state.resolved && selection.kind === "none") {
+      const projectKeys = listChainRuntimeProjectKeys(home);
+      if (projectKeys.length > 0) {
+        console.error(
+          `[petbox-chains] chain runtime IGNORED — cannot choose a project file for unregistered directory ${directory}: no resolved project and no user fallback, but project chain file(s) exist: ${projectKeys.join(", ")}. No hooks registered; run opencode from a registered project directory (or wire this directory first).`,
+        );
+      }
     }
     if (state.resolved && chainRuntime && Object.keys(chainRuntime.agents).length > 0) {
       await registerOpencodeChainHooks(ctx as unknown as ChainHookContext, chainRuntime);

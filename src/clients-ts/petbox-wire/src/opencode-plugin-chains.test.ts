@@ -168,23 +168,30 @@ test("prompt hook: missing session.get or unknown agent never throws and never s
   assert.equal(rec.switches.length, 0);
 });
 
-test("v2 setup gate: unregistered project gets NO prompt/retry chain hooks even with a non-empty wire-chains.json", async () => {
+test("v2 setup gate: unregistered project gets NO prompt/retry chain hooks even with non-empty per-project files (loud refusal, legacy ignored)", async () => {
   const home = mkdtempSync(join(tmpdir(), "petbox-chains-gate-home-"));
   const projectDir = mkdtempSync(join(tmpdir(), "petbox-chains-gate-proj-")); // no projects.json entry: unregistered
   const prevHome = process.env["HOME"];
   const prevUserProfile = process.env["USERPROFILE"];
   process.env["HOME"] = home;
   process.env["USERPROFILE"] = home;
+  const errorLines: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errorLines.push(args.map(String).join(" "));
+  };
   try {
-    mkdirSync(join(home, ".petbox"), { recursive: true });
-    writeFileSync(
-      join(home, ".petbox", "wire-chains.json"),
-      JSON.stringify({
-        version: 1,
-        agents: { worker: { chainId: "fast", candidates: [{ providerID: "p", id: "m1" }, { providerID: "p", id: "m2" }] } },
-      }),
-      "utf8",
-    );
+    // Per-project schema (card wire-chains-runtime-per-project): another project's file
+    // exists, there is NO user.json fallback, and the legacy global file is still lying
+    // around. An unregistered directory must register no hooks — and must SAY why
+    // (loud refusal), never quietly pick the other project's file or read the legacy one.
+    mkdirSync(join(home, ".petbox", "wire-chains"), { recursive: true });
+    const runtimeJson = JSON.stringify({
+      version: 1,
+      agents: { worker: { chainId: "fast", candidates: [{ providerID: "p", id: "m1" }, { providerID: "p", id: "m2" }] } },
+    });
+    writeFileSync(join(home, ".petbox", "wire-chains", "other-proj.json"), runtimeJson, "utf8");
+    writeFileSync(join(home, ".petbox", "wire-chains.json"), runtimeJson, "utf8"); // legacy global: ignored, not migrated
     const hookNames: string[] = [];
     const ctx: any = {
       location: { directory: projectDir },
@@ -206,7 +213,17 @@ test("v2 setup gate: unregistered project gets NO prompt/retry chain hooks even 
     assert.ok(hookNames.includes("context"), "plugin loads and registers its normal context hook");
     assert.ok(!hookNames.includes("prompt"), "no prompt chain hook in an unregistered project");
     assert.ok(!hookNames.includes("retry"), "no retry chain hook in an unregistered project");
+    const joined = errorLines.join("\n");
+    assert.ok(
+      joined.includes("cannot choose a project file") && joined.includes("other-proj"),
+      `loud cannot-choose refusal naming the ignored project file(s), got: ${joined}`,
+    );
+    assert.ok(
+      joined.includes("legacy chain runtime") && joined.includes("IGNORED"),
+      `legacy global file logged + ignored (never migrated/read), got: ${joined}`,
+    );
   } finally {
+    console.error = origError;
     if (prevHome === undefined) delete process.env["HOME"];
     else process.env["HOME"] = prevHome;
     if (prevUserProfile === undefined) delete process.env["USERPROFILE"];

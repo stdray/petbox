@@ -152,10 +152,12 @@ import {
 } from "./preload-skills.ts";
 import { pullCatalog, CatalogPullError } from "./catalog-pull.ts";
 import {
+  chainRuntimeDir,
   chainRuntimePath,
   formatChainBindingReport,
   loadModelAliases,
   resolveChainBindings,
+  USER_CHAIN_RUNTIME_KEY,
   type ChainBindingResolution,
 } from "./chains.ts";
 import { userProfileCollision } from "./role-dir-collision.ts";
@@ -1723,7 +1725,10 @@ async function performApply(opts: {
         writtenHarnesses.push(plan.harness);
       }
     }
-    writeChainRuntimeFile(definition, rolesData, opts.label, dryRun);
+    // Per-project runtime file (card wire-chains-runtime-per-project): the key is the
+    // RESOLVED registry project for this root — never guessed from the directory. A null
+    // key (unregistered root) makes writeChainRuntimeFile refuse loudly and touch nothing.
+    writeChainRuntimeFile(definition, rolesData, opts.label, dryRun, resolvedForSkills?.project ?? null);
   }
 
   // Skills (bug: skill-files-clobber-and-apply-skips): a full `wire` was the ONLY thing that ever
@@ -2718,7 +2723,9 @@ async function applyUserRoles(opts: {
     }
   }
 
-  writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun);
+  // User-scope apply has no registry project: its runtime file is user.json, and this
+  // call touches ONLY that file (never a project's).
+  writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun, USER_CHAIN_RUNTIME_KEY);
   const summaryCounts = summarize(ledger.actions);
   log(formatSummaryLine(opts.label, summaryCounts, opts.dryRun));
   if (opts.dryRun) {
@@ -4617,21 +4624,46 @@ function resolveChainsForRender(
 }
 
 /**
- * Phase 7: (re)write ~/.petbox/wire-chains.json — the opencode plugin's chain runtime
- * (chains.ts ChainRuntimeFile). Called after every apply role render (project + user
- * scope) so the file always matches roles.json + layers + aliases as of THIS run:
- * regenerated from scratch, and REMOVED when no opencode chain binding resolves (a stale
- * file would keep falling back along chains the owner unbound). On a broken source the
- * stale file is removed too (fail closed: no fallback beats a wrong fallback) and the
- * failure is printed — the render paths above already blocked the affected harness.
+ * Phase 7 / per-project (card wire-chains-runtime-per-project): (re)write
+ * ~/.petbox/wire-chains/<projectKey>.json — the opencode plugin's chain runtime
+ * (chains.ts ChainRuntimeFile) for ONE project (`user` for user-scope applies). Called
+ * after every apply role render so THIS project's file always matches roles.json +
+ * layers + aliases as of THIS run: regenerated from scratch, and REMOVED when no
+ * opencode chain binding resolves (a stale file would keep falling back along chains
+ * the owner unbound). This call NEVER touches another project's file (nor the legacy
+ * global ~/.petbox/wire-chains.json, which is no longer written): apply in project B
+ * cannot delete the fallback project A still needs — that is the point of the scheme.
+ * With no resolved project (project-scope apply in an unregistered directory) there is
+ * no file this call may honestly write or delete, so it refuses LOUDLY (owner decision:
+ * write the error instead of silently overwriting) and touches nothing. On a broken
+ * source this project's own stale file is removed too (fail closed: no fallback beats a
+ * wrong fallback) and the failure is printed — the render paths above already blocked
+ * the affected harness.
  */
 function writeChainRuntimeFile(
   definition: Parameters<typeof buildAtomLayers>[0]["definition"],
   rolesData: Parameters<typeof resolveChainBindings>[0],
   label: string,
   dryRun: boolean,
+  projectKey: string | null,
 ): void {
-  const path = chainRuntimePath(homedir());
+  if (projectKey === null) {
+    console.error(
+      `${label}: chain runtime NOT written — no resolved registry project for this directory, so there is no ` +
+        `per-project file to write (refusing to guess one, and refusing to fall back to any other project's file). ` +
+        `Wire the project first (petbox-wire <dir> <projectKey>) so apply can resolve it, or use --roles=user for the user-scope file.`,
+    );
+    return;
+  }
+  let path: string;
+  try {
+    path = chainRuntimePath(projectKey, homedir());
+  } catch (err) {
+    console.error(
+      `${label}: chain runtime NOT written — ${err instanceof Error ? err.message : String(err)}; nothing touched`,
+    );
+    return;
+  }
   let agents: Record<
     string,
     { chainId: string; triggers: string[]; candidates: Array<{ providerID: string; id: string; variant?: string }> }
@@ -4679,6 +4711,7 @@ function writeChainRuntimeFile(
     );
     return;
   }
+  mkdirSync(chainRuntimeDir(homedir()), { recursive: true });
   writeFileSync(path, `${JSON.stringify({ version: 1, agents }, null, 2)}\n`, "utf8");
   log(
     `${label}: chain runtime — wrote ${path} for agent(s): ${Object.keys(agents).join(", ")} ` +

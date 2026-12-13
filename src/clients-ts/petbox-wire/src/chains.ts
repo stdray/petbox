@@ -39,8 +39,9 @@
 //
 // RENDERING (wire.ts apply): a chain binding renders its FIRST resolved candidate — the
 // same "user → chain[0]" arm of decideRoute below. Fallback past the first candidate is
-// RUNTIME behavior, not rendering: apply writes ~/.petbox/wire-chains.json (the resolved
-// candidate lists per opencode agent) and the global opencode plugin
+// RUNTIME behavior, not rendering: apply writes ~/.petbox/wire-chains/<projectKey>.json
+// (the resolved candidate lists per opencode agent for THAT project; user-scope applies
+// write user.json) and the global opencode plugin
 // (opencode-plugin.ts) advances the chain on retryable failures via its retry hook +
 // session.switchModel. Claude Code has no equivalent runtime hook in this kit, so a
 // claude-code chain binding renders the first candidate only — reported as such, never
@@ -57,7 +58,7 @@
 //
 // Plain TS for native node type-stripping: zero deps beyond sibling kit modules.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Atom, AtomLayer } from "./atoms.ts";
@@ -194,11 +195,49 @@ export function modelAliasesPath(homeDir: string = homedir()): string {
   return join(petboxDir(homeDir), "model-aliases.json");
 }
 
-/** The opencode chain-runtime file the global plugin reads (see the header). NOT inside
- * the stable kit mirror (~/.petbox/wire) — the mirror is pruned to an exact copy of the
- * kit on every sync, so a runtime file there would be deleted as a stale orphan. */
-export function chainRuntimePath(homeDir: string = homedir()): string {
+/** Directory holding the PER-PROJECT opencode chain-runtime files (card:
+ * wire-chains-runtime-per-project). One file per registry project key, plus `user.json`
+ * for user-scope applies. NOT inside the stable kit mirror (~/.petbox/wire) — the mirror
+ * is pruned to an exact copy of the kit on every sync, so a runtime file there would be
+ * deleted as a stale orphan. */
+export function chainRuntimeDir(homeDir: string = homedir()): string {
+  return join(petboxDir(homeDir), "wire-chains");
+}
+
+/** Chain-runtime project key for user-scope applies (no registry project). */
+export const USER_CHAIN_RUNTIME_KEY = "user";
+
+/** The pre-per-project GLOBAL runtime file. No longer written by apply and no longer read
+ * by the plugin (logged + ignored there, never migrated silently); exported so the plugin
+ * can name it in that log line. */
+export function legacyChainRuntimePath(homeDir: string = homedir()): string {
   return join(petboxDir(homeDir), "wire-chains.json");
+}
+
+/** A registry project key becomes a filename stem verbatim — but only when it cannot
+ * escape the runtime directory (or name a non-file on common filesystems). Keys like
+ * `$system` are fine; anything with a path separator, a trailing-dot special, or a
+ * Windows-forbidden/control character is refused loudly instead of being sanitized into
+ * a COLLISION with another project. */
+export function isSafeChainRuntimeProjectKey(projectKey: string): boolean {
+  return (
+    projectKey.length > 0 &&
+    projectKey !== "." &&
+    projectKey !== ".." &&
+    !/[\/\\:*?"<>|\u0000-\u001f]/.test(projectKey)
+  );
+}
+
+/** The opencode chain-runtime file for ONE project key (see chainRuntimeDir). Throws on
+ * an unsafe key — callers on the apply/plugin paths surface that as a loud refusal. */
+export function chainRuntimePath(projectKey: string, homeDir: string = homedir()): string {
+  if (!isSafeChainRuntimeProjectKey(projectKey)) {
+    throw new Error(
+      `chain runtime project key ${JSON.stringify(projectKey)} cannot name a runtime file in ${chainRuntimeDir(homeDir)} ` +
+        `(empty, "."/"..", or containing a path separator or one of \\/:*?"<>| / control characters)`,
+    );
+  }
+  return join(chainRuntimeDir(homeDir), `${projectKey}.json`);
 }
 
 /**
@@ -580,9 +619,10 @@ export type ChainRuntimeAgent = {
   readonly triggers?: readonly ChainTrigger[];
 };
 
-/** ~/.petbox/wire-chains.json — written by apply (wire.ts), read ONCE at plugin load by
- * opencode-plugin.ts. Keyed by roles.json role slug; the plugin normalizes the
- * `petbox-` emitted-name prefix (agent-definition.ts emittedRoleName) when looking up. */
+/** ~/.petbox/wire-chains/<projectKey>.json — written by apply (wire.ts) for ONE project
+ * (or `user` for user-scope), read ONCE at plugin load by opencode-plugin.ts. Keyed by
+ * roles.json role slug; the plugin normalizes the `petbox-` emitted-name prefix
+ * (agent-definition.ts emittedRoleName) when looking up. */
 export type ChainRuntimeFile = {
   readonly version: 1;
   readonly agents: Readonly<Record<string, ChainRuntimeAgent>>;
@@ -622,4 +662,67 @@ export function tryLoadChainRuntime(path: string): ChainRuntimeFile | null {
   } catch {
     return null;
   }
+}
+
+/** Which runtime file (if any) the plugin may load for a session directory. Pure file
+ * existence — the plugin still owns the registered-project gate and the logging:
+ *   projectKey given, its file present → project file (NEVER another project's)
+ *   project file absent, user file present → user fallback
+ *   otherwise → none (reason says why, for the loud logs)
+ * A null projectKey (unregistered directory) can only ever select the user fallback;
+ * picking among project files there would be a guess, which is exactly what the
+ * per-project scheme exists to make impossible. */
+export type ChainRuntimeSelection =
+  | { readonly kind: "project"; readonly projectKey: string; readonly path: string }
+  | { readonly kind: "user"; readonly path: string }
+  | { readonly kind: "unsafe"; readonly projectKey: string; readonly reason: string }
+  | { readonly kind: "none"; readonly projectKey: string | null; readonly reason: string };
+
+export function selectChainRuntimeFile(
+  projectKey: string | null,
+  homeDir: string = homedir(),
+): ChainRuntimeSelection {
+  if (projectKey !== null) {
+    if (!isSafeChainRuntimeProjectKey(projectKey)) {
+      return {
+        kind: "unsafe",
+        projectKey,
+        reason: `project key ${JSON.stringify(projectKey)} cannot name a chain-runtime file`,
+      };
+    }
+    const path = chainRuntimePath(projectKey, homeDir);
+    if (existsSync(path)) return { kind: "project", projectKey, path };
+  }
+  const userPath = chainRuntimePath(USER_CHAIN_RUNTIME_KEY, homeDir);
+  if (existsSync(userPath)) return { kind: "user", path: userPath };
+  return {
+    kind: "none",
+    projectKey,
+    reason:
+      projectKey === null
+        ? "no resolved project and no user chain runtime"
+        : `no chain runtime for project "${projectKey}" and no user fallback`,
+  };
+}
+
+/** Project keys that have a runtime file (user.json excluded), sorted. Absent directory
+ * → []. Used by the plugin to LOG the cannot-choose case (project files present, but no
+ * resolved project and no user file to fall back to) instead of silently picking one. */
+export function listChainRuntimeProjectKeys(homeDir: string = homedir()): string[] {
+  try {
+    return readdirSync(chainRuntimeDir(homeDir))
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => name.slice(0, -".json".length))
+      .filter((key) => key !== USER_CHAIN_RUNTIME_KEY)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+/** True when the legacy GLOBAL runtime file still sits at ~/.petbox/wire-chains.json.
+ * The plugin logs + ignores it (no silent migration, no read); a fresh apply of a
+ * project writes that project's own file instead. */
+export function hasLegacyChainRuntime(homeDir: string = homedir()): boolean {
+  return existsSync(legacyChainRuntimePath(homeDir));
 }

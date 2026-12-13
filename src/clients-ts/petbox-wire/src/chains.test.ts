@@ -7,14 +7,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  chainRuntimeDir,
+  chainRuntimePath,
   decideRoute,
   findChainAtom,
   formatChainBindingReport,
+  hasLegacyChainRuntime,
   isRetryableChainError,
+  isSafeChainRuntimeProjectKey,
+  legacyChainRuntimePath,
+  listChainRuntimeProjectKeys,
   loadModelAliases,
   parseChainRef,
   resolveChainBindings,
   resolveChainCandidates,
+  selectChainRuntimeFile,
+  USER_CHAIN_RUNTIME_KEY,
   validateChainPayload,
   THINKING_LEVELS,
   type ChainRuntimeFile,
@@ -279,6 +287,58 @@ test("profile bindings: malformed chain ref refused at load; missing preference 
   // (protocol:protocol is also missing-required against the empty kit layer — the
   // assertion that matters is the chain's own grade.)
   assert.ok(res.missingRequired.includes(chainRes));
+});
+
+test("chain runtime paths: per-project files under wire-chains/, legacy global named for the ignore-log", () => {
+  const home = join(tmpdir(), "petbox-chains-paths-home");
+  assert.equal(chainRuntimePath("acme", home), join(home, ".petbox", "wire-chains", "acme.json"));
+  assert.equal(chainRuntimePath(USER_CHAIN_RUNTIME_KEY, home), join(chainRuntimeDir(home), "user.json"));
+  assert.equal(legacyChainRuntimePath(home), join(home, ".petbox", "wire-chains.json"));
+  // `$system`-style keys are legitimate registry keys and must stay usable verbatim.
+  assert.equal(chainRuntimePath("$system", home), join(home, ".petbox", "wire-chains", "$system.json"));
+});
+
+test("chain runtime project keys: unsafe keys are refused, never sanitized into a collision", () => {
+  for (const bad of ["", ".", "..", "../evil", "a/b", "a\\b", "a:b", "a?b", "a|b"]) {
+    assert.equal(isSafeChainRuntimeProjectKey(bad), false, JSON.stringify(bad));
+    assert.throws(() => chainRuntimePath(bad, tmpdir()), /cannot name a runtime file/, JSON.stringify(bad));
+  }
+  for (const good of ["acme", "$system", "my-proj_2", "user"]) {
+    assert.equal(isSafeChainRuntimeProjectKey(good), true, good);
+  }
+});
+
+test("selectChainRuntimeFile: project file wins, user is only the fallback, no resolved project never guesses", () => {
+  const home = mkdtempSync(join(tmpdir(), "petbox-chains-select-"));
+  try {
+    const dir = chainRuntimeDir(home);
+    mkdirSync(dir, { recursive: true });
+    // Nothing on disk: none for a project, none without one.
+    assert.equal(selectChainRuntimeFile("acme", home).kind, "none");
+    assert.equal(selectChainRuntimeFile(null, home).kind, "none");
+    assert.deepEqual(listChainRuntimeProjectKeys(home), []);
+    assert.equal(hasLegacyChainRuntime(home), false);
+    // User file only: fallback for a named project AND the only pick without one.
+    writeFileSync(join(dir, "user.json"), "{}", "utf8");
+    assert.deepEqual(selectChainRuntimeFile("acme", home), { kind: "user", path: join(dir, "user.json") });
+    assert.equal(selectChainRuntimeFile(null, home).kind, "user");
+    // Project file present: it wins over user — and only ITS project may select it.
+    writeFileSync(join(dir, "acme.json"), "{}", "utf8");
+    assert.deepEqual(selectChainRuntimeFile("acme", home), {
+      kind: "project",
+      projectKey: "acme",
+      path: join(dir, "acme.json"),
+    });
+    assert.equal(selectChainRuntimeFile("globex", home).kind, "user"); // never acme's file
+    assert.deepEqual(listChainRuntimeProjectKeys(home), ["acme"]); // user.json is not a project
+    // Unsafe key: refusal, not a sanitized guess.
+    assert.equal(selectChainRuntimeFile("../evil", home).kind, "unsafe");
+    // Legacy global presence is detectable for the plugin's log+ignore line.
+    writeFileSync(legacyChainRuntimePath(home), "{}", "utf8");
+    assert.equal(hasLegacyChainRuntime(home), true);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("parseChainRuntime: shape-checked, tolerant of hand-written files", () => {
