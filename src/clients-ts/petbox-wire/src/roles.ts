@@ -270,11 +270,34 @@ export function loadRolesMigrated(
 export function saveRoles(data: RolesFile, homeDir: string = homedir()): void {
   const path = rolesPath(homeDir);
   mkdirSync(dirname(path), { recursive: true });
+  const normalized = normalizeRoles(data);
+  // Withdrawal drops accumulated in this process (load-time drops plus any in the data just
+  // normalized): warn once on stderr and consume the counter, so the operator learns NOW that
+  // their file is being rewritten without the withdrawn harness(es) — doctor remains the
+  // place that reports it on a read-only pass, but a write must not drop bindings silently.
+  const dropped = takeDroppedWithdrawnBindings();
+  if (dropped.count > 0) {
+    process.stderr.write(
+      `petbox-wire: dropped ${dropped.count} binding(s) for withdrawn harness(es) ` +
+        `${dropped.harnesses.join(", ")} — droid/codex/qwen were removed from the wire canon ` +
+        `(2026-12-13); roles.json is rewritten without them.\n`,
+    );
+  }
   // Backup-before-write: the previous file (if any) is copied to roles.json.bak first, so a
   // bad write or a bad in-memory model can never destroy the only copy of the operator's
-  // bindings. One generation only — a .bak of a .bak would just be noise.
-  const normalized = normalizeRoles(data);
-  if (existsSync(path)) copyFileSync(path, `${path}.bak`);
+  // bindings. One generation only — a .bak of a .bak would just be noise. EXCEPT a withdrawal
+  // save: if this write drops withdrawn-harness bindings and a .bak already exists, that .bak
+  // is the recovery copy of the pre-withdrawal file and must not be clobbered by a second
+  // withdrawal save — the about-to-be-superseded file goes to roles.json.bak-withdrawn instead.
+  // A save with no withdrawal drop keeps the ordinary one-generation cycle untouched.
+  if (existsSync(path)) {
+    const bak = `${path}.bak`;
+    if (dropped.count > 0 && existsSync(bak)) {
+      copyFileSync(path, `${path}.bak-withdrawn`);
+    } else {
+      copyFileSync(path, bak);
+    }
+  }
   writeFileSync(path, JSON.stringify(normalized, null, 2) + "\n", "utf8");
 }
 
@@ -377,6 +400,17 @@ export function setRoleModel(
   const role = opts.role.trim();
   const model = opts.model.trim();
   if (!role) return { ok: false, reason: "role is required" };
+  // Withdrawn harness (canon 2026-12-13): refuse BEFORE anything is written. Without this the
+  // binding would land in memory, saveRoles→normalizeRoles would drop it by WITHDRAWN_AGENT_IDS,
+  // and the CLI would report success for a write that never reached the file — a silent no-op.
+  // Same refusal shape as the foreign-id gate below (ok:false + reason; the CLI prints it and
+  // exits nonzero) so `model set --agent droid` fails loudly instead of lying.
+  if (WITHDRAWN_AGENT_IDS.has(canon)) {
+    return {
+      ok: false,
+      reason: `harness '${opts.agent.trim()}' removed from the wire canon 2026-12-13 (supported: claude-code, opencode)`,
+    };
+  }
   if (!model) {
     return {
       ok: false,

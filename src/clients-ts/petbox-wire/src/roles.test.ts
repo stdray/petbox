@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -405,14 +406,14 @@ test("setRoleModelSlice: --all-profiles applies to every EXISTING profile only, 
   };
   const result = setRoleModelSlice(data, {
     profiles: "all",
-    agents: ["droid"],
+    agents: ["opencode"],
     roles: ["worker"],
-    model: "inherit",
+    model: "deepseek/deepseek-v4-pro",
   });
   assert.equal(result.ok, true);
   if (!result.ok) return;
-  assert.equal(result.data.profiles["default"]?.agents["droid"]?.roles["worker"]?.model, "inherit");
-  assert.equal(result.data.profiles["alt"]?.agents["droid"]?.roles["worker"]?.model, "inherit");
+  assert.equal(result.data.profiles["default"]?.agents["opencode"]?.roles["worker"]?.model, "deepseek/deepseek-v4-pro");
+  assert.equal(result.data.profiles["alt"]?.agents["opencode"]?.roles["worker"]?.model, "deepseek/deepseek-v4-pro");
   assert.equal(Object.keys(result.data.profiles).length, 2, "no profile was invented");
 });
 
@@ -664,4 +665,103 @@ test("seedMissingRoleBindings: HARNESS_ROLE_MODEL_SEEDS excludes opencode (its m
   const { data: after } = seedMissingRoleBindings(before);
   assert.equal("opencode" in after.profiles["default"]!.agents, false);
   assert.equal(Object.keys(HARNESS_ROLE_MODEL_SEEDS).includes("opencode"), false);
+});
+
+// ---- withdrawn harnesses (canon 2026-12-13): loud refusal + backup semantics -----------------------
+
+test("setRoleModel: a withdrawn harness is REFUSED loudly (removed from the wire canon), never a silent no-op", () => {
+  for (const agent of ["droid", "codex", "qwen", "factory", "factory-droid"]) {
+    const result = setRoleModel(EMPTY_ROLES, { agent, role: "worker", model: "sonnet" });
+    assert.equal(result.ok, false, `${agent}: must refuse`);
+    if (!result.ok) {
+      assert.match(
+        result.reason,
+        /removed from the wire canon 2026-12-13 \(supported: claude-code, opencode\)/,
+        `${agent}: reason must name the canon change`,
+      );
+    }
+  }
+});
+
+test("CLI model set: a withdrawn harness exits nonzero, says why, and writes NO roles.json", () => {
+  const home = freshHome();
+  try {
+    const res = spawnSync(
+      process.execPath,
+      [join(import.meta.dirname, "wire.ts"), "model", "set", "worker", "sonnet", "--agent", "droid"],
+      {
+        encoding: "utf8",
+        env: { ...process.env, HOME: home, USERPROFILE: home, HOMEDRIVE: undefined, HOMEPATH: undefined },
+      },
+    );
+    const out = (res.stdout ?? "") + (res.stderr ?? "");
+    assert.notEqual(res.status, 0, `model set --agent droid must fail. Output:\n${out}`);
+    assert.match(out, /removed from the wire canon 2026-12-13 \(supported: claude-code, opencode\)/, `Output:\n${out}`);
+    assert.equal(existsSync(rolesPath(home)), false, "a refused model set must not write roles.json");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("saveRoles: a second withdrawal save never clobbers the original .bak (.bak-withdrawn instead); a plain save keeps the normal cycle", () => {
+  const home = freshHome();
+  try {
+    const path = rolesPath(home);
+    mkdirSync(join(path, ".."), { recursive: true });
+    const original =
+      JSON.stringify(
+        {
+          formatVersion: 2,
+          activeProfile: "default",
+          profiles: { default: { agents: { "claude-code": { roles: { worker: { model: "opus" } } } } } },
+        },
+        null,
+        2,
+      ) + "\n";
+    writeFileSync(path, original, "utf8");
+    const withDroid = (model: string): RolesFile => ({
+      formatVersion: ROLES_FORMAT_VERSION,
+      activeProfile: "default",
+      profiles: {
+        default: {
+          agents: {
+            "claude-code": { roles: { worker: makeRoleBinding("claude-code", model) } },
+            droid: { roles: { worker: makeRoleBinding("droid", "inherit") } },
+          },
+        },
+      },
+    });
+
+    // First withdrawal save: no .bak yet, so the ordinary backup takes the original file — and
+    // the drop is announced on stderr in the same breath (not left for doctor to discover).
+    const warned: string[] = [];
+    const origWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: unknown) => {
+      warned.push(String(chunk));
+      return true;
+    }) as unknown as typeof process.stderr.write;
+    try {
+      saveRoles(withDroid("sonnet"), home);
+    } finally {
+      process.stderr.write = origWrite;
+    }
+    assert.match(warned.join(""), /dropped 1 binding\(s\) for withdrawn harness\(es\) droid/);
+    assert.equal(readFileSync(`${path}.bak`, "utf8"), original, "first save: .bak is the pre-existing file");
+    const afterFirst = readFileSync(path, "utf8");
+    assert.ok(!afterFirst.includes("droid"), "the withdrawn binding must not reach the file");
+
+    // Second withdrawal save: a .bak exists AND this save drops again — the original .bak (the
+    // pre-withdrawal recovery copy) must survive; the superseded file lands in .bak-withdrawn.
+    saveRoles(withDroid("haiku"), home);
+    assert.equal(readFileSync(`${path}.bak`, "utf8"), original, "second withdrawal save must NOT clobber the original .bak");
+    assert.equal(readFileSync(`${path}.bak-withdrawn`, "utf8"), afterFirst, "the superseded file lands in .bak-withdrawn");
+
+    // A plain save with no withdrawal drop keeps the ordinary one-generation cycle: .bak becomes
+    // the file it supersedes, exactly as before this rule existed.
+    const afterSecond = readFileSync(path, "utf8");
+    saveRoles(loadRoles(home), home);
+    assert.equal(readFileSync(`${path}.bak`, "utf8"), afterSecond, "a non-withdrawal save overwrites .bak as usual");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
