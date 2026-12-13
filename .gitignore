@@ -144,15 +144,7 @@ tmp/
 .claude/skills/petbox-factory-run/
 .claude/skills/petbox-methodology/
 .claude/skills/petbox-node-authoring/
-.claude/skills/petbox-second-reading/
+.claude/skills/petbox-profile-adoption/
 .claude/skills/petbox-write-economy/
 .claude/skills/petbox/
-.factory/skills/petbox-agent-factory/
-.factory/skills/petbox-analysis-workspace/
-.factory/skills/petbox-factory-run/
-.factory/skills/petbox-methodology/
-.factory/skills/petbox-node-authoring/
-.factory/skills/petbox-second-reading/
-.factory/skills/petbox-write-economy/
-.factory/skills/petbox/
 # <<< petbox-wire managed paths <<<
