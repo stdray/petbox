@@ -364,6 +364,51 @@ test("selectChainRuntimeFile: project file wins, user is only the fallback, no r
   }
 });
 
+test("harnesses availability: candidate- and alias-level marks skip with a note; free/harnesses validate loudly", () => {
+  const payload = validateChainPayload(
+    {
+      candidates: [
+        { alias: "oc-free" },
+        { alias: "both" },
+        { alias: "cc-cand", harnesses: ["claude-code"] },
+      ],
+    },
+    "fast",
+  );
+  assert.deepEqual(payload.candidates[2], { alias: "cc-cand", harnesses: ["claude-code"] });
+  const aliases = {
+    "oc-free": { opencode: "opencode-go/free-model", harnesses: ["opencode"], free: true },
+    both: { opencode: "opencode-go/both", "claude-code": "sonnet" },
+    "cc-cand": { opencode: "opencode-go/cc", "claude-code": "opus" },
+  };
+  // opencode: the alias-marked-free candidate resolves; the candidate marked claude-code-only is skipped with a note.
+  const oc = resolveChainCandidates(payload, "opencode", aliases);
+  assert.deepEqual(oc.resolved.map((c) => c.alias), ["oc-free", "both"]);
+  assert.equal(oc.skipped.length, 1);
+  assert.match(oc.skipped[0]!.reason, /marked for harness\(es\) \[claude-code\] only, not 'opencode'/);
+  // claude-code: the opencode-only ALIAS is skipped with a note (not a crash, not a silent drop).
+  const cc = resolveChainCandidates(payload, "claude-code", aliases);
+  assert.deepEqual(cc.resolved.map((c) => c.alias), ["both", "cc-cand"]);
+  assert.match(cc.skipped[0]!.reason, /alias 'oc-free' is available only for harness\(es\) \[opencode\]/);
+  // Absent mark = available everywhere (back-compat): "both" resolved on both harnesses above.
+  // Validation: malformed marks are loud at load, in both files' grammars.
+  assert.throws(() => validateChainPayload({ candidates: [{ alias: "a", harnesses: "opencode" }] }, "x"), /harnesses must be a non-empty array/);
+  assert.throws(() => validateChainPayload({ candidates: [{ alias: "a", harnesses: [] }] }, "x"), /harnesses must be a non-empty array/);
+  const home = mkdtempSync(join(tmpdir(), "petbox-alias-harness-"));
+  try {
+    mkdirSync(join(home, ".petbox"), { recursive: true });
+    const write = (v: unknown) => writeFileSync(join(home, ".petbox", "model-aliases.json"), JSON.stringify(v), "utf8");
+    write({ a: { opencode: "p/m", free: "yes" } });
+    assert.throws(() => loadModelAliases(home), /\.free must be a boolean/);
+    write({ a: { opencode: "p/m", harnesses: "opencode" } });
+    assert.throws(() => loadModelAliases(home), /harnesses must be a non-empty array/);
+    write({ a: { opencode: "p/m", harnesses: ["opencode"], free: true } });
+    assert.deepEqual(loadModelAliases(home), { a: { opencode: "p/m", harnesses: ["opencode"], free: true } });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("parseChainRuntime: shape-checked, tolerant of hand-written files", () => {
   const good: ChainRuntimeFile = {
     version: 1,

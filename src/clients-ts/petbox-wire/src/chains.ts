@@ -20,7 +20,10 @@
 //   selected, which IS pi's continuation arm under opencode's session model.
 //
 // ALIASES are machine-local, never catalog data: ~/.petbox/model-aliases.json maps
-//   { "<alias>": { "opencode": "provider/model", "claude-code": "opus" } }
+//   { "<alias>": { "opencode": "provider/model", "claude-code": "opus",
+//                   "harnesses": ["opencode"], "free": true } }
+// (`harnesses`/`free` optional — availability/price-class marks, see ModelAliasEntry;
+// chain candidates carry the same `harnesses` mark — see ChainCandidateInput).
 // One alias, two harness spellings — the same `go-flash` candidate means an opencode
 // provider/model on one harness and a claude-code tier alias on the other. An absent file
 // is no opinion ({} — every candidate unresolved, reported, never a crash); a PRESENT but
@@ -80,6 +83,11 @@ export type ChainTrigger = (typeof CHAIN_TRIGGERS)[number];
 export type ChainCandidateInput = {
   readonly alias: string;
   readonly thinking?: ThinkingLevel;
+  /** Harnesses this candidate is available on; absent = every harness. Present-but-not-
+   * containing the resolve harness = the candidate is skipped with a note (same contract
+   * as an unresolved alias). This is how a harness-only free model (e.g. an opencode-only
+   * free tier) stays out of another harness's chain without deleting it from the catalog. */
+  readonly harnesses?: readonly string[];
 };
 
 export type ChainPayload = {
@@ -117,6 +125,26 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A `harnesses` availability list (chain candidates AND model aliases — one grammar):
+ * absent = no restriction; present must be a non-empty array of non-empty strings. */
+export function parseHarnessList(value: unknown, where: string): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.some((x) => typeof x !== "string" || !x.trim())) {
+    throw new Error(`${where}: harnesses must be a non-empty array of harness id strings when present`);
+  }
+  return [...new Set((value as string[]).map((s) => s.trim()))];
+}
+
+/** Availability check shared by candidate- and alias-level `harnesses` marks: absent = available everywhere. */
+export function harnessesAllow(harnesses: readonly string[] | undefined, harness: string): boolean {
+  return harnesses === undefined || harnesses.includes(harness);
+}
+
+/** True when a mark restricts availability to exactly this one harness (present and every entry is it). */
+export function harnessMarkIsOnlyFor(harnesses: readonly string[] | undefined, harness: string): boolean {
+  return harnesses !== undefined && harnesses.length > 0 && harnesses.every((h) => h === harness);
+}
+
 /**
  * Validate + normalize a chain atom's payload. Throws a plain Error whose message names
  * the atom and the broken field; atoms.ts wraps it into AtomSourceError with the catalog
@@ -146,7 +174,12 @@ export function validateChainPayload(raw: unknown, atomId: string): ChainPayload
           `${THINKING_LEVELS.join(", ")} when present (got ${JSON.stringify(thinking)})`,
       );
     }
-    return { alias: alias.trim(), ...(thinking !== undefined ? { thinking } : {}) };
+    const harnesses = parseHarnessList(c["harnesses"], `${at}: payload.candidates[${i}] (alias '${alias.trim()}')`);
+    return {
+      alias: alias.trim(),
+      ...(thinking !== undefined ? { thinking } : {}),
+      ...(harnesses !== undefined ? { harnesses } : {}),
+    };
   });
   const triggersRaw = raw["triggers"];
   let triggers: ChainTrigger[] = ["user", "retry"];
@@ -178,6 +211,13 @@ export function chainPayloadOf(atom: Atom): ChainPayload | null {
 export type ModelAliasEntry = {
   readonly opencode?: string;
   readonly "claude-code"?: string;
+  /** Harnesses this alias's model is available on; absent = everywhere. A restricted
+   * alias resolves to "skipped with a note" on other harnesses (resolveChainCandidates),
+   * exactly like a missing mapping — the availability mark is data, not a hard error. */
+  readonly harnesses?: readonly string[];
+  /** The model behind this alias is on a free tier. Recorded for reporting/proposals
+   * (profile derive's chain-extension candidates); resolution does not branch on it. */
+  readonly free?: boolean;
 };
 
 export type ModelAliases = Readonly<Record<string, ModelAliasEntry>>;
@@ -291,7 +331,7 @@ export function validateModelAliases(raw: unknown, path: string): ModelAliases {
     if (!isPlainObject(entry)) {
       throw new ChainSourceError(path, `model aliases: ${path} aliases['${alias}'] must be an object {opencode?, claude-code?}`);
     }
-    const normalized: { opencode?: string; "claude-code"?: string } = {};
+    const normalized: { opencode?: string; "claude-code"?: string; harnesses?: string[]; free?: boolean } = {};
     for (const harness of ["opencode", "claude-code"] as const) {
       const v = entry[harness];
       if (v === undefined) continue;
@@ -299,6 +339,19 @@ export function validateModelAliases(raw: unknown, path: string): ModelAliases {
         throw new ChainSourceError(path, `model aliases: ${path} aliases['${alias}'].${harness} must be a non-empty string when present`);
       }
       normalized[harness] = v.trim();
+    }
+    try {
+      const harnesses = parseHarnessList(entry["harnesses"], `model aliases: ${path} aliases['${alias}']`);
+      if (harnesses !== undefined) normalized.harnesses = harnesses;
+    } catch (e) {
+      throw new ChainSourceError(path, e instanceof Error ? e.message : String(e));
+    }
+    const free = entry["free"];
+    if (free !== undefined) {
+      if (typeof free !== "boolean") {
+        throw new ChainSourceError(path, `model aliases: ${path} aliases['${alias}'].free must be a boolean when present`);
+      }
+      normalized.free = free;
     }
     out[alias.trim()] = normalized;
   }
@@ -342,12 +395,28 @@ export function resolveChainCandidates(
   const resolved: ResolvedChainCandidate[] = [];
   const skipped: SkippedChainCandidate[] = [];
   for (const candidate of payload.candidates) {
+    if (!harnessesAllow(candidate.harnesses, harness)) {
+      skipped.push({
+        alias: candidate.alias,
+        reason: `chain candidate '${candidate.alias}' is marked for harness(es) [${candidate.harnesses!.join(", ")}] only, not '${harness}'`,
+      });
+      continue;
+    }
     const entry = aliases[candidate.alias];
+    if (entry !== undefined && !harnessesAllow(entry.harnesses, harness)) {
+      skipped.push({
+        alias: candidate.alias,
+        reason: `alias '${candidate.alias}' is available only for harness(es) [${entry.harnesses!.join(", ")}] (model-aliases.json harnesses), not '${harness}'`,
+      });
+      continue;
+    }
     if (entry === undefined) {
       skipped.push({ alias: candidate.alias, reason: `alias '${candidate.alias}' is not in ~/.petbox/model-aliases.json` });
       continue;
     }
-    const model = entry[harness as keyof ModelAliasEntry];
+    // Only the two harness-mapping keys are models; `harnesses`/`free` are metadata
+    // (an indexed read over ModelAliasEntry would now widen to string[]/boolean).
+    const model = harness === "opencode" ? entry.opencode : harness === "claude-code" ? entry["claude-code"] : undefined;
     if (model === undefined) {
       skipped.push({
         alias: candidate.alias,
@@ -429,6 +498,14 @@ export function resolveChainBindings(
   harness: string,
   layers: readonly AtomLayer[],
   aliases: ModelAliases,
+  /** Profile `overrides` (atom-profile.ts): a `chain:<id>` plain-object patch carrying a
+   * `candidates` array REPLACES the catalog atom's candidates for this resolution — this
+   * is where `profile derive --extend-chains` records its appended/dropped list, and the
+   * apply/doctor paths pass the active profile's overrides so the extension is what
+   * actually renders (not just what the manifest records). An invalid override candidate
+   * list fails closed as unresolved (the null-payload branch below), never silently
+   * falling back to candidates the profile meant to replace. */
+  overrides?: Readonly<Record<string, unknown>>,
 ): ChainBindingResolution {
   const bound = resolveAgentRoles(roles, harness);
   const effectiveModels: Record<string, string> = {};
@@ -451,7 +528,18 @@ export function resolveChainBindings(
       missingRequired.push(report);
       continue;
     }
-    const payload = chainPayloadOf(atom);
+    let payload = chainPayloadOf(atom);
+    const override = overrides?.[`chain:${chainId}`];
+    if (payload !== null && isPlainObject(override) && Array.isArray(override["candidates"])) {
+      try {
+        payload = validateChainPayload(
+          { candidates: override["candidates"], triggers: payload.triggers },
+          chainId,
+        );
+      } catch {
+        payload = null; // fail closed: broken override = unresolved binding (see param doc)
+      }
+    }
     if (payload === null) {
       // Unreachable through loadCatalogAtoms (it validates), reachable only for a
       // hand-built Atom — treat as fully unresolved rather than trusting the shape.
