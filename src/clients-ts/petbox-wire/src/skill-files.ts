@@ -132,6 +132,15 @@ export const PROJECT_SKILLS: SkillTemplateSpec[] = [
     digestMode: "manual",
     legacyDirs: ["factory-run"],
   },
+  {
+    // Atom-profile adoption walkthrough (work: wire-atoms-profiles, phase 4): a deliberate,
+    // owner-triggered selection flow over profile save/show + doctor --profile +
+    // apply --profile --dry-run. Manual digest: it is reached when the OWNER names profiles/
+    // atoms/subsetting, never surfaced unprompted in the salience index.
+    dir: "petbox-profile-adoption",
+    needsWorkspace: false,
+    digestMode: "manual",
+  },
 ];
 
 // Substitute {{PROJECT}}, {{WORKSPACE}} and {{ENV_VAR}}. Safe to call uniformly even for a

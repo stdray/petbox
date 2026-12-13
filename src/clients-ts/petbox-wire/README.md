@@ -75,13 +75,16 @@ your machine actually has.
   instead of assuming another project's), plus three **procedure** skills —
   **petbox-analysis-workspace** (run a voluminous multi-part investigation as staged files in an
   external folder instead of hundreds of tool calls), **petbox-factory-run** (drive a batch of
-  prepared task statements to completion in one unattended pass) and **petbox-second-reading** (a
+  prepared task statements to completion in one unattended pass), **petbox-profile-adoption**
+  (walk the owner through choosing an atom profile — role/skill subsets, protocol mode,
+  delivery components — with a priced preview, then validate via `doctor --profile` and
+  `apply --profile --dry-run` before anything is delivered), and **petbox-second-reading** (a
   blind second reading of an ask, before any plan or diff exists, for work that is expensive or
   hard to reverse) — under the same root.
-  Four of the eight — **petbox**, **petbox-methodology**, **petbox-write-economy** and
+  Four of the eight registered skills — **petbox**, **petbox-methodology**, **petbox-write-economy** and
   **petbox-node-authoring** — declare `petbox-digest: auto`; **petbox-agent-factory**,
-  **petbox-analysis-workspace**, **petbox-factory-run** and **petbox-second-reading** declare
-  `petbox-digest: manual`. That key drives exactly one thing: the one-line-per-skill salience
+  **petbox-analysis-workspace**, **petbox-factory-run** and **petbox-profile-adoption** declare
+  `petbox-digest: manual`, as does the retained-but-unregistered **petbox-second-reading**. That key drives exactly one thing: the one-line-per-skill salience
   index this kit's **opencode** plugin injects into opencode's system prompt (`auto` in, `manual`
   out). It is read nowhere else. On Claude Code it changes nothing and saves nothing — Claude
   Code already lists every discovered skill's name and description in the session, and only the
