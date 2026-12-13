@@ -45,7 +45,11 @@ test("the rule does not restate the mechanics another text owns", () => {
 });
 
 test("the rule weighs bodies, not cache arithmetic", () => {
-	assert.ok(rule.includes("Weigh whether you will want the bodies"));
+	// The rule was rewritten around the next-step test; the old "Weigh whether you will
+	// want the bodies" wording is gone, but the weighing it named survives as: decide by
+	// whether the next step needs the body again, never by timing/costing the rebuild.
+	assert.ok(rule.includes("a body you would re-read to decide what to do next"));
+	assert.ok(rule.includes("do not try to time the rebuild or calculate its cost"));
 	for (const verdict of ["it does not pay near the end", "never pays to collapse"]) {
 		assert.equal(rule.includes(verdict), false, `stale cost verdict: ${verdict}`);
 	}
