@@ -1,5 +1,5 @@
 // Card role-prose-petbox-layer-split — the petbox prose layer, its config gate, and the
-// hook gates. Parity anchor: test-fixtures/pre-split-notes.json holds orchestrator+worker
+// hook gates. Parity anchor: test-fixtures/pre-split-notes.json holds all four marker-bearing roles'
 // notes EXACTLY as shipped before the split (copied from origin/main's default-agents.json);
 // gate-ON assembly must reproduce them byte-for-byte.
 //
@@ -45,8 +45,8 @@ function cloneDefault(): AgentDefinition {
 
 // ---------------------------------------------------------------- parity (gate ON)
 
-test("parity: gate-ON assembly of orchestrator+worker notes is byte-identical to the pre-split prose", () => {
-  for (const slug of ["orchestrator", "worker"]) {
+test("parity: gate-ON assembly of all marker-bearing roles' notes is byte-identical to the pre-split prose", () => {
+  for (const slug of ["orchestrator", "worker", "worker-highstakes", "reserve"]) {
     const role = DEFAULT_AGENT_DEFINITION.roles.find((r) => r.slug === slug)!;
     const assembled = assemblePetboxProse(role.notes!, DEFAULT_AGENT_DEFINITION.petboxBlocks, true);
     assert.equal(assembled, PRE_SPLIT[slug], `${slug}: assembled notes drifted from the pre-split fixture`);
@@ -129,6 +129,12 @@ test("validator: the shipped default passes; marker/block desyncs are loud", () 
   );
   void orch;
   assert.throws(() => validateAgentDefinition(malformed), /malformed petbox marker/);
+
+  const foreign = cloneDefault();
+  (foreign as { roles: AgentDefinition["roles"] }).roles = foreign.roles.map((r) =>
+    r.slug === "orchestrator" ? { ...r, notes: `${r.notes}\n{{petbox:worker-lane}}` } : r,
+  );
+  assert.throws(() => validateAgentDefinition(foreign), /that block belongs to role 'worker'/);
 });
 
 test("cascade: a prose replacement prunes its role's blocks, other roles' blocks survive, result validates", async () => {
