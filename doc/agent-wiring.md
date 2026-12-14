@@ -920,6 +920,16 @@ opencode) append the project's **memory canon** — the curated memory index, po
 durable facts — beneath the memory protocol. The shared builder is `canon.ts`, so the injected
 block is byte-identical across agents.
 
+Both banners are additionally gated on the **petbox prose layer** (card
+role-prose-petbox-layer-split): the base definition's `petboxBlocks` carry the PetBox-specific
+paragraphs behind `{{petbox:<slug>}}` markers in role `notes`, and they render only when the
+harness **config** declares the petbox MCP server (`petbox-gate.ts` — cc `<project>/.mcp.json`
+or `~/.claude.json`, opencode `mcp.petbox` in project/home `opencode.json`, pi `.pi/mcp.json`
+or `~/.pi/agent/mcp.json`). Registry membership alone no longer earns a banner: no declaration
+→ no protocol+canon (push-session mirrors are never gated), and `doctor` prints
+`petbox-connected <harness>: yes/no` with the declaring file — a broken config is a reported
+line there, never a hard failure.
+
 Session start is the **only** point at which the wiring injects context — there is no per-prompt
 injection; within a session an agent pulls what it needs through the MCP tools.
 

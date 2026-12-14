@@ -84,6 +84,8 @@ An agent roster is assembled from three independent sources, each with its own o
 
 The gate between them is **truthfulness**: a role may only require capabilities the target harness actually declares. A role that fails is **skipped and reported** — never silently written with the offending line dropped. Clean roles in the same run are still written.
 
+**The PetBox prose layer.** The base definition's PetBox-specific paragraphs (board/lane/priority rules, the search-first MCP item) are not inline in role `notes`: they live in the top-level `petboxBlocks` map and stand in the notes as `{{petbox:<slug>}}` markers. At render they expand only when the harness **config** declares the petbox MCP server (`<project>/.mcp.json` / `~/.claude.json` for Claude Code, `mcp.petbox` in the project or home `opencode.json`, `.pi/mcp.json` / `~/.pi/agent/mcp.json` for pi) — the registry is never consulted for this. No declaration → the markers drop whole and the role renders its generic prose only; the SessionStart banners stay off the same way (push-session is never gated). `petbox-wire doctor` prints `petbox-connected <harness>: yes/no` per harness with the declaring file, and reports a broken config as a line, not a failure. Marker↔block desync in a definition is a loud validation error.
+
 ## 5. `apply` — compiled agent files
 
 ```

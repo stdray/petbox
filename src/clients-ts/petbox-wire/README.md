@@ -153,6 +153,13 @@ to tombstone one. `petbox-wire layers` prints the whole cascade — which layers
 to the roster, and which layer supplied every field. `apply`, `doctor` and `status` print that
 per-field provenance too, on every run.
 
+The base layer's PetBox-specific paragraphs live in the definition's top-level `petboxBlocks`
+map, referenced from role notes by `{{petbox:<slug>}}` markers. They render only when the
+harness config declares the petbox MCP server (project or home config per harness — `doctor`
+prints `petbox-connected <harness>: yes/no`); otherwise the markers drop whole and the role
+renders generic prose. A layer's `petbox-<slug>.md` replacement replaces the role's prose
+entirely, markers included — the cascade prunes that role's now-orphaned blocks.
+
 ### Upgrading from a kit that fetched the definition from the server
 
 **Read this if you ever edited roles through the PetBox admin UI, `agent_def_upsert`, or
