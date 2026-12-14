@@ -44,7 +44,6 @@ import {
   checkRoleTruthfulness,
   formatViolations,
   modelShapeWarning,
-  type PreloadViolation,
   type TruthfulnessViolation,
   type UnboundViolation,
 } from "./truthfulness.ts";
@@ -52,7 +51,6 @@ import {
   deliveredPreloadSkillIds,
   preloadSkillIds,
   preloadSkillsStepDetail,
-  PreloadSkillRenderError,
   type PreloadRenderContext,
   type PreloadedSkillSection,
 } from "./preload-skills.ts";
@@ -507,23 +505,14 @@ export function planApply(
     // Pre-namespacing name — same file this role used to emit before petbox-namespaced-agent-names.
     // The writer uses this to find + remove an owned leftover (never a foreign file at that path).
     const legacyFileName = `${role.slug}.md`;
-    let content: string;
-    try {
-      content = renderForHarness(harness, role, model, preloadCtx);
-    } catch (err) {
-      if (!(err instanceof PreloadSkillRenderError)) throw err;
-      const unrenderable: PreloadViolation = {
-        kind: "preload",
-        role: role.slug,
-        harness,
-        reason: "unrenderable",
-        skill: err.skillId,
-        detail: err.message,
-      };
-      violations.push(unrenderable);
-      skippedRoles.push(role.slug);
-      continue;
-    }
+    // No body rendering on this path anymore (card opencode-preload-context-hook,
+    // review P2 D2): every harness renders ids/frontmatter only, so a render here
+    // cannot fail on a preload body — the former PreloadSkillRenderError catch that
+    // turned it into an "unrenderable" violation was dead code once the opencode
+    // inline composition went away. Bodies still render in exactly one place: the
+    // pricing source (preloadInlineChars), where a failure is reported as an
+    // uncounted body (basis + flag), never as a blocked role.
+    const content = renderForHarness(harness, role, model, preloadCtx);
     files.push({
       relativePath: join(dir, fileName).replace(/\\/g, "/"),
       legacyRelativePath: join(dir, legacyFileName).replace(/\\/g, "/"),

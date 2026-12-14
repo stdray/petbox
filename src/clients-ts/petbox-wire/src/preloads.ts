@@ -24,10 +24,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { AgentDefinition } from "./agent-definition.ts";
+import type { AgentDefinition, AgentRole } from "./agent-definition.ts";
 import { isSafeChainRuntimeProjectKey } from "./chains.ts";
 import { petboxDir } from "./petbox-dir.ts";
 import { preloadSkillIds } from "./preload-skills.ts";
+import { kitSkillIsProjectScoped } from "./skill-files.ts";
 
 /** Directory holding the PER-PROJECT opencode preload-runtime files. */
 export function preloadRuntimeDir(homeDir: string = homedir()): string {
@@ -69,12 +70,45 @@ export type PreloadRuntimeFile = {
   readonly agents: Readonly<Record<string, PreloadRuntimeAgent>>;
 };
 
+/** Which surface the runtime file feeds. "user" (user.json) is read by the plugin
+ * against HOME skill surfaces, where only GENERIC skills ever land — project-scoped
+ * kit skills (skill-files.ts: needsWorkspace or a {{PROJECT}}/{{WORKSPACE}}/{{ENV_VAR}}
+ * placeholder in the template) are delivered per project only, so a user-scope file
+ * naming one would promise a body the plugin can never inject (review P2 D1; exactly
+ * the pi `skills:` filter's rationale, apply-artifacts.ts piPreloadSkillIds). */
+export type PreloadRuntimeScope = "project" | "user";
+
+/** Preload ids of a role that are project-scoped and therefore dropped on the user
+ * scope (kit ids only — catalog ids keep the pi filter's verdict: kept). */
+export function projectScopedPreloadIdsOf(role: AgentRole): string[] {
+  return preloadSkillIds(role).filter((id) => kitSkillIsProjectScoped(id));
+}
+
+/** Role slug → its user-scope-dropped project-scoped preload ids (non-empty only).
+ * wire.ts prints these loudly; the runtime file itself just omits them. */
+export function droppedProjectScopedPreloadIds(
+  definition: AgentDefinition,
+): Array<{ readonly slug: string; readonly ids: readonly string[] }> {
+  const out: Array<{ slug: string; ids: readonly string[] }> = [];
+  for (const role of definition.roles) {
+    const ids = projectScopedPreloadIdsOf(role);
+    if (ids.length > 0) out.push({ slug: role.slug, ids });
+  }
+  return out;
+}
+
 /** The runtime file for a definition: only roles with a non-empty preloadSkills list,
- * ids in declared (de-duplicated) order. Pure — wire.ts owns the write/delete policy. */
-export function buildPreloadRuntime(definition: AgentDefinition): PreloadRuntimeFile {
+ * ids in declared (de-duplicated) order. Pure — wire.ts owns the write/delete policy.
+ * On the "user" scope, project-scoped ids are filtered out (see PreloadRuntimeScope);
+ * a role whose list empties out entirely is omitted, like a role that never preloaded. */
+export function buildPreloadRuntime(
+  definition: AgentDefinition,
+  scope: PreloadRuntimeScope = "project",
+): PreloadRuntimeFile {
   const agents: Record<string, PreloadRuntimeAgent> = {};
   for (const role of definition.roles) {
-    const skills = preloadSkillIds(role);
+    const all = preloadSkillIds(role);
+    const skills = scope === "user" ? all.filter((id) => !kitSkillIsProjectScoped(id)) : all;
     if (skills.length > 0) agents[role.slug] = { skills };
   }
   return { version: 1, agents };

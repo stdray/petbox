@@ -77,15 +77,21 @@ export type UnboundViolation = {
  *   - `claude-code-limit` — more than 32 ids on claude-code: the harness injects only the first
  *     32 names, so the rest would be a silent truncation dressed as a preload list. Loud, never
  *     trimmed. (opencode's plugin injects every listed body, so no such limit applies there.)
- *   - `unrenderable` — the id IS delivered but its body cannot be rendered honestly in the
- *     apply context (unreadable template, or {{WORKSPACE}} unresolved). Produced by planApply,
- *     which alone knows the render context; the pure checks below produce the first two.
+ *
+ * There is deliberately NO third reason for an unrenderable body (review P2 D2):
+ * since card opencode-preload-context-hook no apply path renders a preload body —
+ * cc/pi carry ids, opencode's plugin injects the delivered SKILL.md body at request
+ * time — so a template that cannot render honestly in some context can no longer
+ * block (or silently empty) a role at apply. Body rendering survives only in the
+ * pricing source (preload-skills.ts preloadInlineChars), where a failure excludes
+ * the body from the price LOUDLY (basis + incomplete flag in atoms/delivery), never
+ * as a violation.
  */
 export type PreloadViolation = {
   readonly kind: "preload";
   readonly role: string;
   readonly harness: string;
-  readonly reason: "missing-skill" | "claude-code-limit" | "unrenderable";
+  readonly reason: "missing-skill" | "claude-code-limit";
   readonly skill?: string;
   readonly preloadCount?: number;
   readonly detail?: string;
@@ -284,13 +290,6 @@ export function formatViolations(violations: readonly TruthfulnessViolation[]): 
             `claude-code injects at most the first ${CC_PRELOAD_SKILL_LIMIT} skills: names — the rest would be ` +
             `silently dropped by the harness, so the role is not written. Trim preloadSkills to ` +
             `${CC_PRELOAD_SKILL_LIMIT} or fewer (or split the role).`
-          );
-        }
-        if (v.reason === "unrenderable") {
-          return (
-            `  role '${v.role}' preloads skill '${v.skill}' on harness '${v.harness}', but its body cannot be ` +
-            `rendered in this apply context: ${v.detail ?? "unknown render failure"} — the role is not written ` +
-            `rather than written with a body silently emptied or invented.`
           );
         }
         return (

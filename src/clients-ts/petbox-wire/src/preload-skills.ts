@@ -2,7 +2,7 @@
 //
 // `AgentRole.preloadSkills` names skill ids whose BODIES should be in the role's
 // context at start. The canon harnesses preload by entirely different means (cc frontmatter,
-// opencode inlined bodies, pi frontmatter id list on its HOME surface), and
+// opencode plugin-injected bodies, pi frontmatter id list on its HOME surface), and
 // this module exists so that difference has exactly one home:
 //
 //   claude-code — native: frontmatter `skills: [id, ...]` in the role file; the HARNESS
@@ -34,9 +34,13 @@
 //
 // `workspace` distinguishes UNRESOLVED (undefined — no probe has run, or it failed)
 // from resolved-empty: a body carrying {{WORKSPACE}} rendered against an unresolved
-// workspace would silently bake in an empty URL, so it refuses (PreloadSkillRenderError)
-// and planApply turns that into a loud per-role violation. Claude Code never loads a
-// body here, so an unresolved workspace never blocks a cc role.
+// workspace would silently bake in an empty URL, so the body render refuses
+// (PreloadSkillRenderError). Since card opencode-preload-context-hook that render
+// exists ONLY in the pricing source (preloadInlineChars below): a refusal there
+// excludes the body from the price loudly (atoms/delivery incomplete flag + basis) —
+// it no longer blocks any role at apply, on any harness, because no apply path
+// renders bodies anymore (delivered SKILL.md bodies are substituted by the skills
+// delivery itself, and the opencode plugin injects them as delivered).
 //
 // Plain TS for native node type-stripping: zero deps beyond sibling kit modules.
 
@@ -227,13 +231,13 @@ export function preloadNeedsWorkspace(
  * writeSkillFiles applies to a materialized SKILL.md. Throws PreloadSkillRenderError
  * when the body cannot be rendered HONESTLY in this context (not delivered, unreadable,
  * or {{WORKSPACE}} with no resolved workspace) — never a silently-empty substitution.
+ * Pricing-path only since card opencode-preload-context-hook (see the header).
  */
 export function loadPreloadSkillBody(id: string, ctx: PreloadRenderContext = {}): string {
   const { raw, ensureManagedMarker } = rawPreloadSkillBody(id, ctx);
   // Phase 6 P2: {{PROJECT}} gets the same honesty rule as {{WORKSPACE}} below — an
-  // unresolved project must never silently bake an empty project name into an inlined
-  // body. (The skills-step gate usually blocks such a run earlier; this covers the
-  // paths that reach rendering without it, e.g. user-scope roles.)
+  // unresolved project must never silently bake an empty project name into a priced
+  // body. (Pricing-path only now — see the header; apply no longer renders bodies.)
   if (raw.includes("{{PROJECT}}") && !(ctx.project !== undefined && ctx.project.trim())) {
     throw new PreloadSkillRenderError(
       id,

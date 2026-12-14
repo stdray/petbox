@@ -164,6 +164,7 @@ import {
 } from "./chains.ts";
 import {
   buildPreloadRuntime,
+  droppedProjectScopedPreloadIds,
   preloadRuntimeDir,
   preloadRuntimePath,
   USER_PRELOAD_RUNTIME_KEY,
@@ -1646,8 +1647,9 @@ function preloadContextForApply(opts: {
 }): PreloadRenderContext {
   const base: PreloadRenderContext = {
     templatesRoot: join(HERE, "templates"),
-    // Unresolved project stays undefined (phase 6 P2) — never "": an inlined body
-    // carrying {{PROJECT}} must fail loudly instead of baking in an empty name.
+    // Unresolved project stays undefined (phase 6 P2) — never "": in the pricing
+    // source a body carrying {{PROJECT}} must fail loudly instead of baking in an
+    // empty name (review P2 D2: bodies render only for pricing now, never at apply).
     project: opts.project,
     skillsStepSkippedReason: opts.skillsStepSkippedReason,
     workspace: opts.workspace,
@@ -2022,12 +2024,13 @@ async function performApply(opts: {
   } else {
     // Phase 6: preload context + the workspace probe (when any role preloads — P2:
     // the probe also decides whether the skills step can deliver at all), run NOW
-    // because opencode renders bodies into role files here —
-    // the skills step's later probe could not supply them retroactively. The probe
-    // result is reused by the skills step below (one network call, as before). When the
-    // probe fails, `workspace` stays undefined: claude-code roles (frontmatter only)
-    // still write, opencode roles whose body needs {{WORKSPACE}} are blocked loudly by
-    // planApply's unrenderable-preload violation — never an emptied substitution.
+    // because the preload GATE below must model this run's delivery before roles
+    // render. No apply path renders preload bodies anymore (review P2 D2 — cc/pi
+    // carry ids, opencode's plugin injects delivered bodies at request time), so
+    // when the probe fails, `workspace` simply stays undefined in the pricing
+    // context; roles still write on the delivered-set gate alone, and an
+    // unpriceable body is reported by atoms/delivery, never as a blocked role.
+    // The probe result is reused by the skills step below (one network call).
     // Phase 6 P2: the preload gate must model what THIS run delivers. If the skills
     // step will not execute in this run — component not selected, --offline, or the
     // project is not registered — no skill is delivered by this run, so every preload
@@ -3215,10 +3218,12 @@ async function applyUserRoles(opts: {
   // The sweep is unconditional here and in performApply alike: a file cascade is never a
   // degraded partial replica the way a network resolve could be (see the function doc comment).
 
-  // Phase 6 user scope: machine-wide roles have no project/workspace to substitute
-  // into an inlined opencode body — project/envVar fall back to the kit defaults and
-  // workspace stays unresolved, so a {{WORKSPACE}}-needing preload blocks the opencode
-  // role loudly (unrenderable violation) while claude-code's frontmatter still writes.
+  // Phase 6 user scope: machine-wide roles have no project/workspace — project/
+  // envVar fall back to the kit defaults and workspace stays unresolved in this
+  // context. Since card opencode-preload-context-hook no apply path renders preload
+  // bodies (review P2 D2), that blocks nothing: roles write on the delivered-set
+  // gate, and the BUILD of the preload runtime file filters project-scoped ids out
+  // of user.json loudly (writePreloadRuntimeFile user scope, review P2 D1).
   // Delivered set = kit (or the profile's selection, when one is in play).
   const userPreloadCtx = preloadContextForApply({
     atomProfile: opts.atomProfile,
@@ -3318,7 +3323,7 @@ async function applyUserRoles(opts: {
   // call touches ONLY that file (never a project's).
   writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun, USER_CHAIN_RUNTIME_KEY, true, effectiveChainOverrides);
   // User-scope preload runtime: touches ONLY user.json (card opencode-preload-context-hook).
-  writePreloadRuntimeFile(definition, opts.label, opts.dryRun, USER_PRELOAD_RUNTIME_KEY, true);
+  writePreloadRuntimeFile(definition, opts.label, opts.dryRun, USER_PRELOAD_RUNTIME_KEY, true, true);
   const summaryCounts = summarize(ledger.actions);
   log(formatSummaryLine(opts.label, summaryCounts, opts.dryRun));
   if (opts.dryRun) {
@@ -5543,6 +5548,7 @@ function writePreloadRuntimeFile(
   dryRun: boolean,
   projectKey: string | null,
   allowUserKey: boolean,
+  userScope: boolean = false,
 ): boolean {
   if (projectKey === null) {
     console.error(
@@ -5569,7 +5575,22 @@ function writePreloadRuntimeFile(
     );
     return true; // a REGISTERED project whose key cannot name its file: unintended incomplete
   }
-  const runtime = buildPreloadRuntime(definition);
+  // User scope (review P2 D1): project-scoped preload ids are filtered OUT of
+  // user.json — a HOME surface never receives them, so the plugin could never
+  // inject them and apply would otherwise stay silent while the runtime logs
+  // "not found" per session. The drop is LOUD here (per role, the ids, the
+  // reason), mirroring planApply's pi dropped-preload warning; the project path
+  // keeps scoped ids (their bodies ARE delivered per project).
+  if (userScope) {
+    for (const dropped of droppedProjectScopedPreloadIds(definition)) {
+      console.error(
+        `${label}: preload runtime (user scope) — role '${dropped.slug}': project-scoped preloaded skill(s) [${dropped.ids.join(", ")}] are NOT written to ${path} — ` +
+          `project-scoped skills (templates carrying {{PROJECT}}/{{WORKSPACE}}/{{ENV_VAR}}, or declaring needsWorkspace) are delivered per project only and never land on a HOME surface, so the opencode plugin could never inject them machine-wide. ` +
+          `They remain preloaded via a project-scope apply in a project that delivers them; drop them from this role's preloadSkills for the user profile, or accept spawn without them.`,
+      );
+    }
+  }
+  const runtime = buildPreloadRuntime(definition, userScope ? "user" : "project");
   const agentSlugs = Object.keys(runtime.agents);
   if (agentSlugs.length === 0) {
     if (existsSync(path) && !dryRun) rmSync(path, { force: true });

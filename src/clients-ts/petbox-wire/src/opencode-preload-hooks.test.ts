@@ -10,9 +10,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { makeGitWorkingTree } from "./test-git-tree.ts";
+
+const WIRE_TS = join(import.meta.dirname, "wire.ts");
 import { petboxPluginV2Setup, registerOpencodePreloadHooks, type PreloadHookContext } from "./opencode-plugin.ts";
 import {
   buildPreloadRuntime,
@@ -173,6 +177,77 @@ test("runtime: buildPreloadRuntime carries ids ONLY for roles with non-empty pre
     version: 1,
     agents: { worker: { skills: ["a-skill", "b-skill"] } },
   });
+});
+
+test("runtime D1: user scope filters project-scoped ids (petbox-methodology), project scope keeps them", () => {
+  const definition = {
+    name: "fixture",
+    roles: [
+      { slug: "worker", tier: "leaf", requiredCapabilities: [], spawn: { allowed: false }, escalation: { available: false }, preloadSkills: ["petbox-methodology", "petbox-profile-adoption"] },
+      { slug: "scout", tier: "leaf", requiredCapabilities: [], spawn: { allowed: false }, escalation: { available: false }, preloadSkills: ["petbox-methodology"] },
+    ],
+  } as unknown as AgentDefinition;
+  assert.deepEqual(buildPreloadRuntime(definition), {
+    version: 1,
+    agents: {
+      worker: { skills: ["petbox-methodology", "petbox-profile-adoption"] },
+      scout: { skills: ["petbox-methodology"] },
+    },
+  }, "project scope (default) keeps scoped ids — their bodies ARE delivered per project");
+  assert.deepEqual(buildPreloadRuntime(definition, "user"), {
+    version: 1,
+    agents: { worker: { skills: ["petbox-profile-adoption"] } },
+  }, "user scope drops scoped ids; a role left with none is omitted entirely");
+});
+
+test("runtime D1 CLI: user apply warns loudly + omits scoped id from user.json; project apply keeps it and does not warn", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-d1-home-")));
+  const proj = makeGitWorkingTree(realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-d1-proj-"))));
+  try {
+    // Registry (project apply must resolve) + a project layer preloading one scoped + one generic kit skill.
+    mkdirSync(join(home, ".petbox"), { recursive: true });
+    writeFileSync(join(home, ".petbox", "projects.json"), JSON.stringify({
+      entries: [{ prefix: proj, project: "preload-d1-proj", envVar: "PETBOX_PRELOAD_D1_KEY", baseUrl: "http://127.0.0.1:9" }],
+    }), "utf8");
+    writeFileSync(join(home, ".petbox", "keys.json"), JSON.stringify({ PETBOX_PRELOAD_D1_KEY: "fake-key" }), "utf8");
+    // The preload layer must exist on BOTH cascades: project pass = base<user<project,
+    // user pass = base<user only (a project layer never reaches the user definition).
+    for (const layerDir of [join(proj, ".petbox", "agents"), join(home, ".petbox", "agents")]) {
+      mkdirSync(layerDir, { recursive: true });
+      writeFileSync(join(layerDir, "layer.json"), JSON.stringify({ name: "project", mode: "overlay" }), "utf8");
+      writeFileSync(join(layerDir, "petbox-worker.json"), JSON.stringify({
+        slug: "worker", preloadSkills: ["petbox-methodology", "petbox-profile-adoption"],
+      }), "utf8");
+    }
+
+    const run = (args: string[]) => {
+      const res = spawnSync(process.execPath, [WIRE_TS, ...args], {
+        cwd: proj, encoding: "utf8",
+        env: { ...process.env, USERPROFILE: home, HOME: home, HOMEDRIVE: undefined, HOMEPATH: undefined },
+      });
+      return { out: (res.stdout ?? "") + (res.stderr ?? ""), status: res.status };
+    };
+
+    // Project apply first: scoped id STAYS in the per-project file, no user-scope warning.
+    const projRun = run(["apply", "--harness", "opencode", "--offline", "--roles=project"]);
+    const projRuntimePath = join(home, ".petbox", "wire-preloads", "preload-d1-proj.json");
+    assert.ok(existsSync(projRuntimePath), `project runtime file written:\n${projRun.out}`);
+    assert.deepEqual(JSON.parse(readFileSync(projRuntimePath, "utf8")).agents.worker.skills, ["petbox-methodology", "petbox-profile-adoption"]);
+    assert.ok(!projRun.out.includes("preload runtime (user scope)"), "project apply must not emit the user-scope drop warning");
+
+    // User apply: methodology filtered OUT of user.json, warning names role + id + reason; generic stays.
+    const userRun = run(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=user"]);
+    const userRuntimePath = join(home, ".petbox", "wire-preloads", "user.json");
+    assert.ok(existsSync(userRuntimePath), `user runtime file written:\n${userRun.out}`);
+    assert.deepEqual(JSON.parse(readFileSync(userRuntimePath, "utf8")).agents.worker.skills, ["petbox-profile-adoption"], "scoped id must not reach user.json (never injectable from a HOME surface)");
+    assert.match(userRun.out, /preload runtime \(user scope\) — role 'worker': project-scoped preloaded skill\(s\) \[petbox-methodology\] are NOT written/);
+    assert.match(userRun.out, /never land on a HOME surface/);
+    // …and the user apply did not touch the project file.
+    assert.deepEqual(JSON.parse(readFileSync(projRuntimePath, "utf8")).agents.worker.skills, ["petbox-methodology", "petbox-profile-adoption"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(proj, { recursive: true, force: true });
+  }
 });
 
 test("runtime: parse tolerates junk entries, drops empty skill lists", () => {
