@@ -101,6 +101,7 @@ import {
   type LocalDefinition,
 } from "./definition-source.ts";
 import { formatApplyBlocked, planApply } from "./apply-artifacts.ts";
+import { declaresPetboxMcp } from "./petbox-gate.ts";
 import { sweepOrphanArtifacts, sweepOrphanArtifactsIn, sweepProjectRoleArtifacts } from "./apply-orphans.ts";
 import { createAdoptSet, NO_ADOPT, type AdoptSet } from "./adopt-paths.ts";
 import {
@@ -1074,6 +1075,23 @@ function isCatalogCommand(argv: string[]): boolean {
 // The materialized-skill-vs-template drift check (bug builtin-definition-drifts-no-catchup item 3,
 // plus skill-files-clobber-and-apply-skips item 3) stays: skills DO still come from the server's
 // workspace identity, so it remains informational and network-gated.
+/**
+ * The petbox-prose gate for one apply render (petbox-gate.ts): the harness config declares
+ * petbox or it does not — registry membership is NOT consulted. A broken config file is
+ * logged and contributes no declaration (never a hard failure).
+ */
+function petboxGateForHarness(
+  label: string,
+  harness: string,
+  opts: { readonly projectDir?: string; readonly homeDir: string },
+): boolean {
+  const gate = declaresPetboxMcp(harness, opts);
+  for (const b of gate.broken) {
+    log(`${label}: petbox MCP config unreadable (${b.path}: ${b.message}) — that file declares nothing`);
+  }
+  return gate.declared;
+}
+
 async function runDoctor(argv: string[]): Promise<void> {
   let offline = false;
   let doctorProfileName: string | undefined;
@@ -1156,6 +1174,22 @@ async function runDoctor(argv: string[]): Promise<void> {
   log("doctor: per-field provenance — which layer supplied each field of each resolved role:");
   log(formatDefinitionProvenance(local));
   log(`doctor: ${bindingNote}`);
+  // PetBox-layer gate per harness (petbox-gate.ts): does this project's (or home) harness
+  // config declare the petbox MCP server? Broken configs are reported, never hard-failed.
+  {
+    const doctorRoot = resolveApplyRoot(process.cwd()).root;
+    for (const harness of HARNESS_IDS) {
+      const gate = declaresPetboxMcp(harness, { projectDir: doctorRoot, homeDir: homedir() });
+      log(
+        gate.declared
+          ? `doctor: petbox-connected ${harness}: yes — ${gate.source}`
+          : `doctor: petbox-connected ${harness}: no`,
+      );
+      for (const b of gate.broken) {
+        console.error(`doctor: petbox-connected ${harness}: config unreadable — ${b.path}: ${b.message} (declares nothing)`);
+      }
+    }
+  }
 
   // Skill-template drift check (bugs: skill-files-clobber-and-apply-skips item 3,
   // builtin-definition-drifts-no-catchup item 3 — the one item both cards' verdicts named as the
@@ -2091,7 +2125,9 @@ async function performApply(opts: {
         blockedHarnesses.push(harness);
         continue;
       }
-      const plan = planApply(definition, harness, roleModels, applyPreloadCtx);
+      const plan = planApply(definition, harness, roleModels, applyPreloadCtx, {
+        petboxGate: petboxGateForHarness(opts.label, harness, { projectDir: root, homeDir: homedir() }),
+      });
 
       let writtenThisHarness = 0;
       let clobberedThisHarness = false;
@@ -3251,7 +3287,9 @@ async function applyUserRoles(opts: {
       blockedHarnesses.push(harness);
       continue;
     }
-    const plan = planApply(definition, harness, roleModels, userPreloadCtx);
+    const plan = planApply(definition, harness, roleModels, userPreloadCtx, {
+      petboxGate: petboxGateForHarness(opts.label, harness, { homeDir: homedir() }),
+    });
 
     let writtenThisHarness = 0;
     let clobberedThisHarness = false;

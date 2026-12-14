@@ -100,6 +100,7 @@ import { resolveDefinitionForSession } from "./definition-source.ts";
 import { buildProtocol, opencodePetboxTool } from "./protocol.ts";
 import { resolveProject, UnresolvedEnvRefError, type ResolvedProject } from "./registry.ts";
 import { buildAutoSkillsIndex } from "./skill-files.ts";
+import { declaresPetboxMcp } from "./petbox-gate.ts";
 import { buildStaleBaseWarning } from "./worktree-base-guard.ts";
 import type { Msg } from "./transcript.ts";
 import { homedir } from "node:os";
@@ -130,6 +131,8 @@ import {
 
 type LoadState = {
   readonly resolved: ResolvedProject | null;
+  /** PetBox-layer gate (petbox-gate.ts): opencode config declares petbox. Banner-only — push is never gated. */
+  readonly petboxDeclared: boolean;
   readonly envRefNote: string;
   readonly agentDefinition: AgentDefinition;
   readonly defNote: string;
@@ -160,21 +163,28 @@ function resolveOnLoad(directory: string): LoadState {
   // no network at all. This used to be an HTTP fetch bounded by an ~8s timeout; the plugin
   // instance is long-lived, so it was a one-time load-time cost, but it was also the reason a
   // cold opencode start depended on PetBox being up (card wire-stops-fetching-definition).
+  // PetBox-layer gate (card role-prose-petbox-layer-split): after the registry resolve,
+  // the opencode CONFIG must declare petbox (<project>/.opencode/opencode.json mcp.petbox,
+  // else ~/.config/opencode/opencode.json) or the banner (protocol + canon) stays off.
+  // Computed once at load beside the definition resolve; push-session ignores it.
+  let petboxDeclared = false;
   let agentDefinition: AgentDefinition = DEFAULT_AGENT_DEFINITION;
   // Broken-layer marker (spec broken-layer-fails-loudly) — "" when the cascade resolved cleanly.
   // Otherwise a one-line marker naming the file that broke, pushed ahead of the protocol block in
   // the system prompt, same rationale as pull-memory.ts / droid-pull-memory.ts.
   let defNote = "";
   if (resolved) {
+    const root = resolveApplyRoot(directory).root;
+    petboxDeclared = declaresPetboxMcp("opencode", { projectDir: root, homeDir: homedir() }).declared;
     const got = resolveDefinitionForSession({
-      root: resolveApplyRoot(directory).root,
+      root,
       logSource: `opencode-plugin[${resolved.project}]`,
     });
     agentDefinition = got.definition;
     defNote = got.note;
   }
 
-  return { resolved, envRefNote, agentDefinition, defNote };
+  return { resolved, petboxDeclared, envRefNote, agentDefinition, defNote };
 }
 
 // Build the system-prompt blocks for ONE request, in order. Called on EVERY hook firing (no
@@ -185,6 +195,10 @@ async function buildSystemBlocks(state: LoadState, directory: string): Promise<s
   const blocks: string[] = [];
   if (state.envRefNote) blocks.push(state.envRefNote);
   if (!state.resolved) return blocks;
+  // No petbox MCP declared in the opencode config → no BANNER (the protocol + canon pair
+  // below). The non-banner blocks still surface: the env-ref note (a wiring defect
+  // report), the stale-base warning and the skills index are not PetBox protocol prose.
+  // Push paths never consult this gate.
 
   // Stale-base warning first, so it stays prominent — see worktree-base-guard.ts. This can fire
   // on EVERY turn (opencode is long-lived), so the module throttles its own best-effort git
@@ -192,15 +206,17 @@ async function buildSystemBlocks(state: LoadState, directory: string): Promise<s
   const staleWarn = await buildStaleBaseWarning({ cwd: directory });
   if (staleWarn) blocks.push(staleWarn);
   if (state.defNote) blocks.push(state.defNote);
-  blocks.push(
-    buildProtocol(state.resolved.project, opencodePetboxTool, {
-      harness: "opencode",
-      definition: state.agentDefinition,
-    }),
-  );
-  // Append the curated memory canon when available (best-effort; degrades to nothing).
-  const canon = await fetchCanonBlock(state.resolved);
-  if (canon) blocks.push(canon);
+  if (state.petboxDeclared) {
+    blocks.push(
+      buildProtocol(state.resolved.project, opencodePetboxTool, {
+        harness: "opencode",
+        definition: state.agentDefinition,
+      }),
+    );
+    // Append the curated memory canon when available (best-effort; degrades to nothing).
+    const canon = await fetchCanonBlock(state.resolved);
+    if (canon) blocks.push(canon);
+  }
   // Inject the petbox-* skills salience index (bug: opencode-skills-not-autoinjected) — on
   // EVERY request, deliberately, NOT once per session. opencode builds the system prompt FRESH
   // for every request, including its own small-model SESSION-TITLE generation call, which

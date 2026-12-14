@@ -181,6 +181,12 @@ function setUpIsolatedRegistry(baseUrl: string): { home: string; projectDir: str
       entries: [{ prefix: projectDir, project: "fake-project", envVar: "FAKE_HOOK_TEST_KEY", baseUrl }],
     }),
   );
+  // Card role-prose-petbox-layer-split: the banner is gated on the harness CONFIG
+  // declaring petbox — these fixtures exercise the banner, so they declare it.
+  writeFileSync(
+    join(projectDir, ".mcp.json"),
+    JSON.stringify({ mcpServers: { petbox: { type: "http", url: `${baseUrl}/mcp` } } }),
+  );
   return { home, projectDir };
 }
 

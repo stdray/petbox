@@ -190,6 +190,13 @@ function runHook(script: string, cwd: string, homeDir: string): Promise<{ code: 
 /** A registered project pointing at a dead port: the canon fetch degrades to nothing, which is
  * orthogonal to what is under test and keeps the banner small. */
 function registerProject(homeDir: string, projectDir: string): void {
+  // Card role-prose-petbox-layer-split: the banner requires the harness config to declare
+  // petbox — this fixture exercises the banner, so it declares it.
+  writeFileSync(
+    join(projectDir, ".mcp.json"),
+    JSON.stringify({ mcpServers: { petbox: { type: "http", url: "http://127.0.0.1:1/mcp" } } }),
+    "utf8",
+  );
   mkdirSync(join(homeDir, ".petbox"), { recursive: true });
   writeFileSync(
     join(homeDir, ".petbox", "projects.json"),

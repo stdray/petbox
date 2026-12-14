@@ -33,6 +33,8 @@ import {
   SESSION_BANNER_BUDGET_BYTES,
 } from "./session-budget.ts";
 import { buildStaleBaseWarning } from "./worktree-base-guard.ts";
+import { declaresPetboxMcp } from "./petbox-gate.ts";
+import { homedir } from "node:os";
 
 // Wall-clock budget for the one remaining fetch on this path (canon).
 //
@@ -102,6 +104,13 @@ async function main(): Promise<void> {
   }
   if (!resolved) return; // not a registered project → no output
 
+  // PetBox-layer gate (card role-prose-petbox-layer-split): registry membership alone no
+  // longer earns the banner — the claude-code CONFIG must declare the petbox MCP server
+  // (<project>/.mcp.json, else ~/.claude.json). No declaration → no banner, same silence
+  // as an unregistered cwd. (push-session is NOT gated — the transcript mirror is not prose.)
+  const applyRoot = resolveApplyRoot(cwd || process.cwd()).root;
+  if (!declaresPetboxMcp("claude-code", { projectDir: applyRoot, homeDir: homedir() }).declared) return;
+
   try {
     // Started concurrently, NOT awaited yet — its git-only latency hides behind the
     // agent-def/canon fetch sequence below rather than stacking in front of it. It is
@@ -110,7 +119,6 @@ async function main(): Promise<void> {
     const stalePromise = buildStaleBaseWarning({ cwd: cwd || process.cwd() });
 
     // File-only, no timeout to spend: the layers are already on this disk.
-    const applyRoot = resolveApplyRoot(cwd || process.cwd()).root;
     const defResult = resolveDefinitionForSession({
       root: applyRoot,
       logSource: `pull-memory[${resolved.project}]`,

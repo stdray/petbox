@@ -52,6 +52,7 @@ import {
 } from "./definition-source.ts";
 import { LayerSourceError } from "./layer-cascade.ts";
 import { agentFilesDir, planApply } from "./apply-artifacts.ts";
+import { declaresPetboxMcp } from "./petbox-gate.ts";
 import { resolveApplyRoot } from "./apply-root.ts";
 import { classifyManagedPaths, formatGitState, type GitStateReport } from "./git-state.ts";
 import { managedPathsForGitState, projectRoleFiles } from "./managed-paths.ts";
@@ -355,6 +356,7 @@ export function computeRoleFilesReport(
   harness: HarnessId,
   definition: AgentDefinition,
   rolesData: RolesFile,
+  petboxGate = true,
 ): RoleFilesReport {
   const drifted: string[] = [];
   const missing: string[] = [];
@@ -362,7 +364,7 @@ export function computeRoleFilesReport(
   let current = 0;
   let plan;
   try {
-    plan = planApply(definition, harness, resolveAgentRoles(rolesData, harness));
+    plan = planApply(definition, harness, resolveAgentRoles(rolesData, harness), undefined, { petboxGate });
   } catch {
     // A definition this harness cannot plan at all is a fact for doctor, not a crash for status.
     return { harness, dir: agentDir, current: 0, drifted: [], missing: [], foreign: [] };
@@ -409,7 +411,9 @@ export function computeUserRoleReports(
   rolesData: RolesFile,
   homeDir: string = homedir(),
 ): RoleFilesReport[] {
-  return HARNESS_IDS.map((h) => computeRoleFilesReport(userAgentFilesRoot(h, homeDir), h, definition, rolesData));
+  return HARNESS_IDS.map((h) =>
+    computeRoleFilesReport(userAgentFilesRoot(h, homeDir), h, definition, rolesData, declaresPetboxMcp(h, { homeDir }).declared),
+  );
 }
 
 // ---- pillar 3: canon --------------------------------------------------------
@@ -664,7 +668,13 @@ export async function runStatus(opts: { readonly offline: boolean; readonly cwd:
   for (const harness of HARNESS_IDS) {
     log(
       `status:   [project] ${formatRoleFilesReport(
-        computeRoleFilesReport(join(root, agentFilesDir(harness)), harness, definition, rolesData),
+        computeRoleFilesReport(
+          join(root, agentFilesDir(harness)),
+          harness,
+          definition,
+          rolesData,
+          declaresPetboxMcp(harness, { projectDir: root, homeDir: homedir() }).declared,
+        ),
       )}`,
     );
   }

@@ -150,6 +150,13 @@ function startFastFakeCanonServer(): Promise<{ port: number; close: () => Promis
 function registerFakeProject(homeDir: string, baseUrl: string): string {
   const projectDir = join(homeDir, "fake-project");
   mkdirSync(projectDir, { recursive: true });
+  // Card role-prose-petbox-layer-split: the banner requires the harness config to declare
+  // petbox — this fixture exercises the banner, so it declares it.
+  writeFileSync(
+    join(projectDir, ".mcp.json"),
+    JSON.stringify({ mcpServers: { petbox: { type: "http", url: `${baseUrl}/mcp` } } }),
+    "utf8",
+  );
   mkdirSync(join(homeDir, ".petbox"), { recursive: true });
   writeFileSync(
     join(homeDir, ".petbox", "projects.json"),
