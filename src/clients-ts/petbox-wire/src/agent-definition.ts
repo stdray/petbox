@@ -54,7 +54,39 @@ export type AgentRole = {
 export type AgentDefinition = {
   readonly name: string;
   readonly roles: ReadonlyArray<AgentRole>;
+  /**
+   * PetBox-specific prose layer (card role-prose-petbox-layer-split): block slug → text,
+   * where a block slug is `<roleSlug>-<name>`. A role's `notes` carry `{{petbox:<slug>}}`
+   * marker lines where the PetBox paragraphs used to sit inline; assembly at render
+   * (petbox-prose.ts) expands them when the harness config declares the petbox MCP server
+   * (petbox-gate.ts) and drops them whole when it does not. Optional — a definition with
+   * no markers declares no blocks. validateAgentDefinition enforces marker↔block sync
+   * loudly (a marker without a block, an orphan block, a block slug with no existing
+   * role prefix are all hard errors, never silent drops).
+   */
+  readonly petboxBlocks?: Readonly<Record<string, string>>;
 };
+
+/** Block-slug / role-slug shape (`worker-highstakes-lane`). */
+export const PETBOX_BLOCK_SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+/**
+ * The role slug a block belongs to: the LONGEST role slug that prefixes `blockSlug` as
+ * `<roleSlug>-…` (`worker-highstakes-lane` → `worker-highstakes`, not `worker`).
+ * Null when no declared role prefixes it.
+ */
+export function petboxBlockOwnerRole(
+  blockSlug: string,
+  roleSlugs: ReadonlyArray<string>,
+): string | null {
+  let owner: string | null = null;
+  for (const slug of roleSlugs) {
+    if (blockSlug.startsWith(`${slug}-`) && (owner === null || slug.length > owner.length)) {
+      owner = slug;
+    }
+  }
+  return owner;
+}
 
 /**
  * The namespaced identity used for every rendered agent artifact: frontmatter `name:`, the
@@ -285,6 +317,80 @@ export function validateAgentDefinition(def: AgentDefinition): void {
       // (default roster, cascade result via wire.ts) already funnels through, so renderers
       // never see a duplicate (which would double-charge opencode inline bodies).
       (role as { preloadSkills: string[] }).preloadSkills = normalizePreloadSkillIds(role.preloadSkills);
+    }
+  }
+  validatePetboxBlocks(def);
+}
+
+/**
+ * Marker↔block sync for the petbox prose layer — loud on every desync, per the card:
+ * a marker in notes must have a block; every block must be referenced by a marker in its
+ * OWNING role's notes (longest-prefix owner, see petboxBlockOwnerRole); block slugs must
+ * be prefixed by an existing role slug. A malformed `{{petbox:` token (not a whole valid
+ * marker) is an error too — it would otherwise leak verbatim into rendered artifacts.
+ * Runs inside validateAgentDefinition, so the shipped default roster is checked at import
+ * and every cascade-resolved definition at wire/doctor time. (The layer cascade PRUNES
+ * blocks a prose replacement orphaned before validation — layer-cascade.ts — because
+ * there the desync is a merge consequence, not an authoring typo.)
+ */
+function validatePetboxBlocks(def: AgentDefinition): void {
+  const blocks = def.petboxBlocks;
+  if (blocks !== undefined && (typeof blocks !== "object" || blocks === null || Array.isArray(blocks))) {
+    throw new Error("definition.petboxBlocks must be an object mapping block slugs to text when present");
+  }
+  const roleSlugs = def.roles.map((r) => String(r.slug));
+  const referencedBy = new Map<string, string>(); // block slug -> owning role slug in notes
+  for (const role of def.roles) {
+    const notes = typeof role.notes === "string" ? role.notes : "";
+    if (!notes.includes("{{petbox:")) continue;
+    for (const raw of notes.match(/\{\{petbox:[^}]*\}\}/g) ?? []) {
+      const m = raw.match(/^\{\{petbox:([a-z0-9]+(?:-[a-z0-9]+)*)\}\}$/);
+      if (!m) {
+        throw new Error(
+          `role '${role.slug}': malformed petbox marker ${JSON.stringify(raw)} in notes — expected {{petbox:<kebab-slug>}}`,
+        );
+      }
+      const slug = m[1]!;
+      if (!blocks || typeof blocks[slug] !== "string") {
+        throw new Error(
+          `role '${role.slug}': notes reference {{petbox:${slug}}} but definition.petboxBlocks has no "${slug}" block — marker/block desync`,
+        );
+      }
+      const owner = petboxBlockOwnerRole(slug, roleSlugs);
+      if (owner !== role.slug) {
+        throw new Error(
+          `role '${role.slug}': notes use {{petbox:${slug}}} but that block belongs to role '${owner ?? "(none declared)"}' — ` +
+            `a block is assembled only into its owning role's notes`,
+        );
+      }
+      referencedBy.set(slug, role.slug);
+    }
+    // A `{{petbox:` that never closed into a token above would leak into output verbatim.
+    const tokens = notes.match(/\{\{petbox:[^}]*\}\}/g) ?? [];
+    if (notes.split("{{petbox:").length - 1 !== tokens.length) {
+      throw new Error(`role '${role.slug}': unterminated {{petbox:…}} marker in notes`);
+    }
+  }
+  for (const [slug, text] of Object.entries(blocks ?? {})) {
+    if (!PETBOX_BLOCK_SLUG_RE.test(slug)) {
+      throw new Error(`definition.petboxBlocks: key ${JSON.stringify(slug)} is not a kebab-case block slug`);
+    }
+    if (typeof text !== "string" || !text.trim()) {
+      throw new Error(`definition.petboxBlocks["${slug}"] must be non-empty text`);
+    }
+    if (text.includes("{{petbox:")) {
+      throw new Error(`definition.petboxBlocks["${slug}"] contains a {{petbox:…}} marker — blocks do not nest`);
+    }
+    const owner = petboxBlockOwnerRole(slug, roleSlugs);
+    if (owner === null) {
+      throw new Error(
+        `definition.petboxBlocks["${slug}"]: no role slug prefixes this block — keys must be <existing-role-slug>-<name>`,
+      );
+    }
+    if (!referencedBy.has(slug)) {
+      throw new Error(
+        `definition.petboxBlocks["${slug}"] (role '${owner}') is not referenced by any {{petbox:${slug}}} marker in that role's notes — orphan block, marker/block desync`,
+      );
     }
   }
 }

@@ -14,6 +14,7 @@ import {
   mcpPetboxTool,
   orchestrationPrescriptionsAllowed,
 } from "./protocol.ts";
+import { assemblePetboxProse } from "./petbox-prose.ts";
 
 const project = "demo";
 
@@ -540,7 +541,11 @@ test("buildProtocol falls back to the built-in DEFAULT_AGENT_DEFINITION notes wh
   const text = buildProtocol(project, mcpPetboxTool, { harness: "claude-code" });
   const defaultOrchNotes = DEFAULT_AGENT_DEFINITION.roles.find((r) => r.slug === "orchestrator")?.notes;
   assert.ok(defaultOrchNotes, "fixture assumption: DEFAULT_AGENT_DEFINITION has orchestrator notes");
-  assert.ok(text.includes(defaultOrchNotes!));
+  // The banner embeds the ASSEMBLED notes (petbox markers expanded, gate ON by default) —
+  // the raw notes would carry {{petbox:…}} markers into the session (card role-prose-petbox-layer-split).
+  const assembled = assemblePetboxProse(defaultOrchNotes!, DEFAULT_AGENT_DEFINITION.petboxBlocks, true);
+  assert.ok(text.includes(assembled));
+  assert.ok(!text.includes("{{petbox:"), "no petbox marker may leak into the banner");
 });
 
 // --- end-to-end: resolveDefinitionForSession (the FILE cascade base < user < project) feeding

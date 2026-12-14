@@ -18,6 +18,7 @@
 
 import { DEFAULT_AGENT_DEFINITION, KIT_VERSION, emittedRoleName, type AgentDefinition } from "./agent-definition.ts";
 import { hasCapability } from "./harness-capabilities.ts";
+import { assemblePetboxProse, blocksForDefinition } from "./petbox-prose.ts";
 
 export type ToolNamer = (verb: string) => string;
 
@@ -48,6 +49,12 @@ export type ProtocolOpts = {
    * protocol-ceiling-gate-blind-to-published-kit-version-length). No production caller sets this.
    */
   kitVersion?: string;
+  /**
+   * PetBox prose gate for the embedded orchestrator notes (petbox-prose.ts). Omitted = ON:
+   * the banner is only built at all when the harness config declares petbox (hooks gate
+   * before calling), so expanded notes are the correct render on every live path.
+   */
+  petboxGate?: boolean;
 };
 
 /** True when protocol may prescribe SPAWN workers / fan-out / orchestrator mandate. */
@@ -56,11 +63,13 @@ export function orchestrationPrescriptionsAllowed(harness: string | undefined): 
   return hasCapability(harness, "spawn_subagents");
 }
 
-function buildSelfIntro(allowSpawn: boolean, definition: AgentDefinition, harness: string | undefined): string {
+function buildSelfIntro(allowSpawn: boolean, definition: AgentDefinition, harness: string | undefined, petboxGate = true): string {
   if (allowSpawn) {
     const orch = definition.roles.find((r) => r.slug === "orchestrator");
+    // Same assembly as the role artifacts (apply-artifacts buildRoleBody) — the banner's
+    // embedded notes must never show a raw marker or, gate off, PetBox-only items.
     const notes =
-      orch?.notes?.trim() ||
+      (orch?.notes ? assemblePetboxProse(orch.notes.trim(), blocksForDefinition(definition), petboxGate).trim() : "") ||
       "plan, decompose, delegate, review, triage. Prefer spawning workers over solo implementation.";
     // The literal spawn target string an orchestrator passes to Agent/Task — MUST be the same
     // computed, namespaced identity apply actually renders the worker role's file under
@@ -153,7 +162,7 @@ export function buildProtocol(project: string, tool: ToolNamer, opts?: ProtocolO
 
   const allowSpawn = orchestrationPrescriptionsAllowed(opts?.harness);
   const definition = opts?.definition ?? DEFAULT_AGENT_DEFINITION;
-  const intro = buildSelfIntro(allowSpawn, definition, opts?.harness);
+  const intro = buildSelfIntro(allowSpawn, definition, opts?.harness, opts?.petboxGate ?? true);
 
   // Provenance tail on the existing "wired to PetBox" line, not a new line of its own: this is
   // the ONLY place in the mandatory SessionStart banner that names which kit generation rendered

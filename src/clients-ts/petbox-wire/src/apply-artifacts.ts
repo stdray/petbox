@@ -56,6 +56,7 @@ import {
 } from "./preload-skills.ts";
 import { isChainRef } from "./chains.ts";
 import { kitSkillIsProjectScoped, defaultKitTemplatesRoot } from "./skill-files.ts";
+import { assemblePetboxProse, blocksForDefinition } from "./petbox-prose.ts";
 
 export type { PreloadRenderContext } from "./preload-skills.ts";
 
@@ -73,6 +74,15 @@ export type RenderAgentOptions = {
   readonly harness?: string;
   readonly preloadCtx?: PreloadRenderContext | undefined;
   readonly preloadSections?: readonly PreloadedSkillSection[];
+  /**
+   * PetBox prose layer (petbox-prose.ts): whether `{{petbox:…}}` markers in notes expand
+   * (true) or drop whole (false). Omitted = true — parity for the role-only render call
+   * sites (pricing, tests) that render the shipped roster; `planApply` receives the real
+   * gate from wire.ts (petbox-gate.ts: harness config declares petbox) and passes it here.
+   */
+  readonly petboxGate?: boolean;
+  /** Blocks to assemble against; omitted = the DEFAULT roster's blocks (petbox-prose.ts). */
+  readonly petboxBlocks?: Readonly<Record<string, string>> | undefined;
 };
 
 export type PlannedFile = {
@@ -153,6 +163,7 @@ export function expectedArtifactBasenames(
 export function buildRoleBody(
   role: AgentRole,
   preloaded?: readonly PreloadedSkillSection[],
+  petboxOpts?: { readonly petboxGate?: boolean; readonly petboxBlocks?: Readonly<Record<string, string>> | undefined },
 ): string {
   const lines: string[] = [];
   lines.push(`# ${emittedRoleName(role)}`);
@@ -161,7 +172,18 @@ export function buildRoleBody(
   lines.push("");
 
   if (role.notes) {
-    lines.push(role.notes);
+    // THE notes assembly point (card role-prose-petbox-layer-split): petbox markers expand
+    // or drop here and nowhere else in the artifact path — every harness renders this one
+    // body, so the gate is the only divergence. Blocks default to the shipped DEFAULT's
+    // (petbox-prose.ts blocksForDefinition rationale); planApply passes the resolved
+    // definition's own blocks + the real config gate.
+    lines.push(
+      assemblePetboxProse(
+        role.notes,
+        petboxOpts?.petboxBlocks ?? blocksForDefinition(),
+        petboxOpts?.petboxGate ?? true,
+      ),
+    );
     lines.push("");
   }
 
@@ -349,7 +371,7 @@ export function renderPiAgentMarkdown(
   }
   frontLines.push("prompt_mode: replace");
   frontLines.push(PETBOX_MARKER_HASH_LINE);
-  const body = buildRoleBody(role);
+  const body = buildRoleBody(role, undefined, opts);
   return `---\n${frontLines.join("\n")}\n---\n\n${piTargetHeaderComment()}\n\n${body.endsWith("\n") ? body : body + "\n"}`;
 }
 
@@ -378,7 +400,7 @@ export function renderAgentMarkdown(
   // inlined bodies — the role body is the plain shared body for every harness; the
   // preload ids go to the runtime file (preloads.ts, written by wire.ts's
   // writePreloadRuntimeFile) and the V2 plugin splices the bodies in per request.
-  const body = buildRoleBody(role);
+  const body = buildRoleBody(role, undefined, opts);
   return `---\n${frontLines.join("\n")}\n---\n\n${body.endsWith("\n") ? body : body + "\n"}`;
 }
 
@@ -396,20 +418,26 @@ function renderForHarness(
   role: AgentRole,
   model: string | undefined,
   preloadCtx?: PreloadRenderContext,
+  petboxOpts?: { readonly petboxGate?: boolean; readonly petboxBlocks?: Readonly<Record<string, string>> | undefined },
 ): string {
-  return renderAgentMarkdown(role, model, { harness, preloadCtx });
+  return renderAgentMarkdown(role, model, { harness, preloadCtx, ...petboxOpts });
 }
 
 /**
  * Plan artifact writes for a definition + harness + optional role→model map.
  * Emits clean roles; skips dirty roles with violations reported (not silent).
  * Does not touch the filesystem.
+ *
+ * `opts.petboxGate` is the petbox-prose gate (petbox-gate.ts): wire.ts computes it from
+ * the harness CONFIG declaring petbox and passes it per harness/scope. Omitted = ON
+ * (parity for status/pricing/test callers that plan the shipped roster).
  */
 export function planApply(
   definition: AgentDefinition,
   harness: string,
   roleModels: Readonly<Record<string, string>> = {},
   preloadCtx?: PreloadRenderContext,
+  opts?: { readonly petboxGate?: boolean },
 ): ApplyPlan {
   if (!isKnownHarness(harness)) {
     return {
@@ -512,7 +540,10 @@ export function planApply(
     // inline composition went away. Bodies still render in exactly one place: the
     // pricing source (preloadInlineChars), where a failure is reported as an
     // uncounted body (basis + flag), never as a blocked role.
-    const content = renderForHarness(harness, role, model, preloadCtx);
+    const content = renderForHarness(harness, role, model, preloadCtx, {
+      petboxGate: opts?.petboxGate ?? true,
+      petboxBlocks: blocksForDefinition(definition),
+    });
     files.push({
       relativePath: join(dir, fileName).replace(/\\/g, "/"),
       legacyRelativePath: join(dir, legacyFileName).replace(/\\/g, "/"),
@@ -528,8 +559,9 @@ export function planOpencodeApply(
   definition: AgentDefinition,
   roleModels: Readonly<Record<string, string>> = {},
   preloadCtx?: PreloadRenderContext,
+  opts?: { readonly petboxGate?: boolean },
 ): ApplyPlan {
-  return planApply(definition, "opencode", roleModels, preloadCtx);
+  return planApply(definition, "opencode", roleModels, preloadCtx, opts);
 }
 
 /** Loud multi-line error for CLI when roles are blocked by the gate. */

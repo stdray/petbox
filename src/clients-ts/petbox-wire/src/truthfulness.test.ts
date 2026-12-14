@@ -17,6 +17,7 @@ import {
   renderOpencodeAgentMarkdown,
 } from "./apply-artifacts.ts";
 import { hasPetboxMarker } from "./origin-marker.ts";
+import { assemblePetboxProse } from "./petbox-prose.ts";
 import { HARNESS_IDS, harnessCapabilities, hasCapability } from "./harness-capabilities.ts";
 import { allowedModels, classifyModel, isResolvableModel } from "./harness-models.ts";
 import {
@@ -503,7 +504,11 @@ test("renderAgentMarkdown: role.notes land in the rendered body", () => {
   const role = DEFAULT_AGENT_DEFINITION.roles.find((r) => r.slug === "orchestrator")!;
   assert.ok(role.notes && role.notes.length > 0);
   const cc = renderAgentMarkdown(role);
-  assert.ok(cc.includes(role.notes!), "claude-code/opencode body must include role.notes");
+  // Gate ON (the render default) assembles notes+petboxBlocks back to the pre-split prose;
+  // the raw notes carry {{petbox:…}} markers and must NOT appear verbatim (card role-prose-petbox-layer-split).
+  const assembled = assemblePetboxProse(role.notes!, DEFAULT_AGENT_DEFINITION.petboxBlocks, true);
+  assert.ok(cc.includes(assembled), "claude-code/opencode body must include the assembled notes");
+  assert.ok(!cc.includes("{{petbox:"), "no petbox marker may leak into a rendered body");
 });
 
 test("leaf role body states the no-spawn rule imperatively, independent of harness tool grants", () => {

@@ -465,6 +465,12 @@ export function resolveDefinitionLayers(
   const trace: CascadeTraceEntry[] = [];
   const layers: { name: string; dir: string; mode: string }[] = [];
   let roles = new Map<string, WorkingRole>();
+  // PetBox prose blocks ride the BASE definition (directory layers carry per-role prose,
+  // not top-level fields — there is no layer syntax for declaring blocks). Pruned to the
+  // blocks still referenced after the merge below: a `replace` layer or a prose
+  // replacement legitimately orphans blocks, and that is a merge consequence to resolve
+  // here, not the authoring desync validateAgentDefinition polices on authored documents.
+  let petboxBlocks: Record<string, string> = { ...(options.base?.definition.petboxBlocks ?? {}) };
 
   if (options.base) {
     const base = options.base;
@@ -528,6 +534,7 @@ export function resolveDefinitionLayers(
         trace.push({ kind: "reset", layer: name, dropped: [...roles.keys()].sort() });
       }
       roles = new Map();
+      petboxBlocks = {};
     }
 
     let touched = 0;
@@ -714,9 +721,24 @@ export function resolveDefinitionLayers(
     });
   }
 
+  // Prune blocks no surviving role's notes reference any more (prose replaced above, role
+  // dropped/reset) — what remains is exactly marker-referenced, so the resolved document
+  // passes validateAgentDefinition's sync check.
+  const stillReferenced = new Set<string>();
+  for (const role of resolvedRoles) {
+    for (const m of (role.notes ?? "").matchAll(/\{\{petbox:([a-z0-9]+(?:-[a-z0-9]+)*)\}\}/g)) {
+      stillReferenced.add(m[1]!);
+    }
+  }
+  const keptPetboxBlocks: Record<string, string> = {};
+  for (const [slug, text] of Object.entries(petboxBlocks)) {
+    if (stillReferenced.has(slug)) keptPetboxBlocks[slug] = text;
+  }
+
   const definition: AgentDefinition = {
     name: options.name ?? layers.map((l) => l.name).join(" < "),
     roles: resolvedRoles,
+    ...(Object.keys(keptPetboxBlocks).length > 0 ? { petboxBlocks: keptPetboxBlocks } : {}),
   };
 
   // E1 is a property of the RESULT, so it runs last and over the same shared check apply's own
