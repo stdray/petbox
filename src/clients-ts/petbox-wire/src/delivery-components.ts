@@ -59,7 +59,7 @@ import {
   extractSkillTrigger,
   PROJECT_SKILLS,
 } from "./skill-files.ts";
-import { preloadSkillIds, type PreloadRenderContext } from "./preload-skills.ts";
+import { preloadInlineChars, preloadSkillIds, type PreloadRenderContext } from "./preload-skills.ts";
 
 export type DeliveryComponentId = "roles" | "skills" | "protocol" | "mcp" | "gitignore";
 
@@ -227,7 +227,10 @@ export type ComponentPrice = {
  * roles: rendered file chars, summed over every role × every harness copy.
  * Phase 6: the two copies now DIFFER for a role with preloadSkills — claude-code's file
  * carries the `skills:` frontmatter only (the harness injects the bodies at spawn,
- * outside the file), opencode's inlines the rendered bodies. The basis says which is
+ * outside the file); opencode's file carries neither, but the V2 plugin injects the
+ * bodies per request (injected by plugin context hook, bodies from skill files), so
+ * the opencode side still counts the same bodies from the same templates — the
+ * recurring price is unchanged, only the carrier moved. The basis says which is
  * which and how many chars each side is; a body this pricing context cannot render
  * (catalog id without layers, unresolved workspace) is excluded AND named in the basis
  * — doctor/preview never under-price silently. Roles without preloadSkills keep the
@@ -263,7 +266,9 @@ export function rolesPrice(
       continue;
     }
     try {
-      ocChars += renderAgentMarkdown(role, undefined, { harness: "opencode", preloadCtx }).length;
+      ocChars +=
+        renderAgentMarkdown(role, undefined, { harness: "opencode", preloadCtx }).length +
+        preloadInlineChars(role, preloadCtx ?? {});
     } catch (err) {
       ocChars += renderAgentMarkdown(role).length;
       unpriced.push(`${role.slug} (${err instanceof Error ? err.message : String(err)})`);
@@ -276,7 +281,7 @@ export function rolesPrice(
     basis:
       `${chars} chars of rendered agent files (${definition.roles.length} role(s) × ${HARNESS_IDS.length} harness copies): ` +
       `claude-code ${ccChars} chars (preload = skills: frontmatter only; harness injects bodies at spawn, not in the file) + ` +
-      `opencode ${ocChars} chars (preloaded skill bodies inlined at apply) + ` +
+      `opencode ${ocChars} chars (preloaded skill bodies injected by plugin context hook, bodies from skill files) + ` +
       `pi ${piChars} chars (tintinweb author format; preload = skills: id list only)` +
       (unpriced.length > 0
         ? ` — WARNING ${unpriced.length} role(s)' preloaded bodies NOT counted (unrenderable in this pricing context): ${unpriced.join("; ")}`

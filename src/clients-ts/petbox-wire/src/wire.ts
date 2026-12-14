@@ -162,6 +162,12 @@ import {
   USER_CHAIN_RUNTIME_KEY,
   type ChainBindingResolution,
 } from "./chains.ts";
+import {
+  buildPreloadRuntime,
+  preloadRuntimeDir,
+  preloadRuntimePath,
+  USER_PRELOAD_RUNTIME_KEY,
+} from "./preloads.ts";
 import { userProfileCollision } from "./role-dir-collision.ts";
 import { cleanupLegacyArtifact, writeArtifact } from "./apply-write.ts";
 import { upsertGitignoreBlock } from "./gitignore-block.ts";
@@ -1952,6 +1958,10 @@ async function performApply(opts: {
   // unintendedIncomplete below (exit 4, mcp-skip precedent). The null-key branch (no
   // resolved project) stays an intentional skip and never sets this.
   let chainRuntimeIncomplete = false;
+  // Same classification for the preload runtime (card opencode-preload-context-hook):
+  // a REGISTERED project's refused key folds into unintendedIncomplete (exit 4) exactly
+  // like the chain runtime; the null-key branch stays an intentional skip.
+  let preloadRuntimeIncomplete = false;
 
   // ---- roles --------------------------------------------------------------------------------
   // Under roleScope "user" the roles were already rendered ONCE into the harness profiles
@@ -2175,6 +2185,17 @@ async function performApply(opts: {
       resolvedForSkills?.project ?? null,
       false,
       opts.atomProfile?.overrides,
+    );
+    // Preload runtime (card opencode-preload-context-hook): same per-project
+    // discipline — this project's wire-preloads file is regenerated from the
+    // definition's preloadSkills, or removed when no role preloads anymore. Never
+    // touches another project's file (nor user.json on the project path).
+    preloadRuntimeIncomplete = writePreloadRuntimeFile(
+      definition,
+      opts.label,
+      dryRun,
+      resolvedForSkills?.project ?? null,
+      false,
     );
   }
 
@@ -2499,7 +2520,8 @@ async function performApply(opts: {
   const code = classifyApplyExit({
     hardError: clobberBlocked,
     hadTruthfulnessBlock,
-    unintendedIncomplete: unintendedSkillsSkip || mcpSkip !== undefined || chainRuntimeIncomplete,
+    unintendedIncomplete:
+      unintendedSkillsSkip || mcpSkip !== undefined || chainRuntimeIncomplete || preloadRuntimeIncomplete,
   });
   if (code === WIRE_EXIT.incomplete) {
     // wire-exit-incomplete-is-invisible-to-automation: honesty used to live only in this text,
@@ -2512,6 +2534,7 @@ async function performApply(opts: {
     if (unintendedSkillsSkip) incompleteParts.push(`skills were NOT refreshed (${skillsSkip!.reason})`);
     if (mcpSkip !== undefined) incompleteParts.push(`mcp registration did not run (${mcpSkip})`);
     if (chainRuntimeIncomplete) incompleteParts.push("the chain runtime file was NOT written (refused project key — see the chain runtime error above)");
+    if (preloadRuntimeIncomplete) incompleteParts.push("the preload runtime file was NOT written (refused project key — see the preload runtime error above)");
     console.error(
       `${opts.label}: done, but INCOMPLETE — every known harness accepted every role, ` +
         `${incompleteParts.join("; ")}. Not a full success (exit ` +
@@ -3294,6 +3317,8 @@ async function applyUserRoles(opts: {
   // User-scope apply has no registry project: its runtime file is user.json, and this
   // call touches ONLY that file (never a project's).
   writeChainRuntimeFile(definition, rolesData, opts.label, opts.dryRun, USER_CHAIN_RUNTIME_KEY, true, effectiveChainOverrides);
+  // User-scope preload runtime: touches ONLY user.json (card opencode-preload-context-hook).
+  writePreloadRuntimeFile(definition, opts.label, opts.dryRun, USER_PRELOAD_RUNTIME_KEY, true);
   const summaryCounts = summarize(ledger.actions);
   log(formatSummaryLine(opts.label, summaryCounts, opts.dryRun));
   if (opts.dryRun) {
@@ -5495,6 +5520,74 @@ function writeChainRuntimeFile(
   log(
     `${label}: chain runtime — wrote ${path} for agent(s): ${Object.keys(agents).join(", ")} ` +
       `(consumed only by the opencode V2 plugin; no chain runtime on opencode V1 or claude-code)`,
+  );
+  return false;
+}
+
+/**
+ * Card opencode-preload-context-hook: (re)write ~/.petbox/wire-preloads/<projectKey>.json
+ * — the opencode V2 plugin's preload runtime (preloads.ts PreloadRuntimeFile: role
+ * slug → preloaded skill ids) for ONE project (`user` for user-scope applies),
+ * consumed by the plugin's context/compaction/generate hooks. Same per-project
+ * discipline as writeChainRuntimeFile: regenerated from scratch after every project
+ * roles render (and by user-scope apply), REMOVED when no role preloads anymore,
+ * never touches another project's file. A null key (unregistered directory)
+ * refuses LOUDLY and touches nothing (intentional skip, returns false); returns
+ * true (unintended incomplete, exit 4 via preloadRuntimeIncomplete) ONLY when a
+ * REGISTERED project's key is refused — unsafe filename stem, or the reserved
+ * `user` key arriving on the project path (allowUserKey=false).
+ */
+function writePreloadRuntimeFile(
+  definition: Parameters<typeof buildAtomLayers>[0]["definition"],
+  label: string,
+  dryRun: boolean,
+  projectKey: string | null,
+  allowUserKey: boolean,
+): boolean {
+  if (projectKey === null) {
+    console.error(
+      `${label}: preload runtime NOT written — no resolved registry project for this directory, so there is no ` +
+        `per-project file to write (refusing to guess one, and refusing to fall back to any other project's file). ` +
+        `Wire the project first (petbox-wire <dir> <projectKey>) so apply can resolve it, or use --roles=user for the user-scope file.`,
+    );
+    return false; // intentional skip: an unregistered directory opted into nothing
+  }
+  if (!allowUserKey && projectKey === USER_PRELOAD_RUNTIME_KEY) {
+    console.error(
+      `${label}: preload runtime NOT written — project key ${JSON.stringify(projectKey)} is REFUSED on the project path: ` +
+        `"${USER_PRELOAD_RUNTIME_KEY}" names the user-scope runtime file, and a project must never alias it. ` +
+        `Rename this project in ~/.petbox/projects.json, then re-run apply; nothing was touched.`,
+    );
+    return true;
+  }
+  let path: string;
+  try {
+    path = preloadRuntimePath(projectKey, homedir());
+  } catch (err) {
+    console.error(
+      `${label}: preload runtime NOT written — ${err instanceof Error ? err.message : String(err)}; nothing touched`,
+    );
+    return true; // a REGISTERED project whose key cannot name its file: unintended incomplete
+  }
+  const runtime = buildPreloadRuntime(definition);
+  const agentSlugs = Object.keys(runtime.agents);
+  if (agentSlugs.length === 0) {
+    if (existsSync(path) && !dryRun) rmSync(path, { force: true });
+    log(`${label}: preload runtime — no roles with preloadSkills (${path} absent)`);
+    return false;
+  }
+  if (dryRun) {
+    log(
+      `${label}: preload runtime — would write ${path} for agent(s): ${agentSlugs.join(", ")} ` +
+        `(consumed only by the opencode V2 plugin context/compaction/generate hooks; no preload runtime on opencode V1 or claude-code)`,
+    );
+    return false;
+  }
+  mkdirSync(preloadRuntimeDir(homedir()), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(runtime, null, 2)}\n`, "utf8");
+  log(
+    `${label}: preload runtime — wrote ${path} for agent(s): ${agentSlugs.join(", ")} ` +
+      `(consumed only by the opencode V2 plugin context/compaction/generate hooks; no preload runtime on opencode V1 or claude-code)`,
   );
   return false;
 }

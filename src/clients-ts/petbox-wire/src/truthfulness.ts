@@ -73,10 +73,10 @@ export type UnboundViolation = {
  *   - `missing-skill` — the id is not among the skills THIS apply delivers (kit set by default;
  *     a profile apply's selected kit+catalog set when the caller passes one). Writing the role
  *     would promise a body at spawn that will not be there — cc would look for a SKILL.md the
- *     apply never delivered, opencode would inline nothing. The whole role is blocked.
+ *     apply never delivered, the opencode plugin would inject nothing for it. The whole role is blocked.
  *   - `claude-code-limit` — more than 32 ids on claude-code: the harness injects only the first
  *     32 names, so the rest would be a silent truncation dressed as a preload list. Loud, never
- *     trimmed. (opencode inlines every body into the file, so no such limit applies there.)
+ *     trimmed. (opencode's plugin injects every listed body, so no such limit applies there.)
  *   - `unrenderable` — the id IS delivered but its body cannot be rendered honestly in the
  *     apply context (unreadable template, or {{WORKSPACE}} unresolved). Produced by planApply,
  *     which alone knows the render context; the pure checks below produce the first two.

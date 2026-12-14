@@ -1,9 +1,10 @@
 // Role preload skills (work: role-preload-skills, phase 6):
 //   - validation: skill-id shape, de-duplication in place;
 //   - claude-code render: frontmatter `skills: [..]` only when non-empty (byte parity otherwise);
-//   - opencode render: bodies inlined at apply/render time under `# Preloaded Skill: <id>`,
-//     through the same renderSkillTemplate substitution, from kit templates AND from a
-//     catalog layer's materialization payload (phase 5) — no second renderer;
+//   - opencode render: NO bodies in the role file (card opencode-preload-context-hook) —
+//     ids go to the preload runtime file and the V2 plugin injects delivered SKILL.md
+//     bodies at request time; the pricing source (preloadInlineChars) still resolves
+//     templates through the same renderSkillTemplate substitution;
 //   - gates: a preload id outside the delivered set, and >32 ids on claude-code, are
 //     truthfulness violations that block the role (never a silent trim/drop);
 //   - cascade: a layer sets preloadSkills with provenance, a higher layer clears it with [].
@@ -33,7 +34,7 @@ import {
 } from "./agent-definition.ts";
 import { estimateTokens } from "./delivery-components.ts";
 import { resolveDefinitionLayers } from "./layer-cascade.ts";
-import { diskMaterializedSkillIds, type PreloadRenderContext } from "./preload-skills.ts";
+import { diskMaterializedSkillIds, preloadInlineChars, preloadSkillSections, type PreloadRenderContext } from "./preload-skills.ts";
 import { checkTruthfulness, formatViolations, isPreloadViolation } from "./truthfulness.ts";
 import { makeGitWorkingTree } from "./test-git-tree.ts";
 import { WIRE_EXIT } from "./wire-exit.ts";
@@ -109,7 +110,7 @@ test("byte parity: absent preloadSkills and [] render exactly as a role that nev
 
 // ── opencode render: substitution through the existing renderer ──────────────
 
-test("opencode: bodies inlined under '# Preloaded Skill: <id>' with {{PROJECT}}/{{WORKSPACE}}/{{ENV_VAR}} substituted", () => {
+test("opencode: NO bodies in the role file (card opencode-preload-context-hook) — ids ride the runtime file, bodies are plugin-injected; pricing source still renders templates", () => {
   const ctx: PreloadRenderContext = {
     templatesRoot: TEMPLATES,
     project: "demo-proj",
@@ -122,16 +123,22 @@ test("opencode: bodies inlined under '# Preloaded Skill: <id>' with {{PROJECT}}/
     harness: "opencode",
     preloadCtx: ctx,
   });
-  assert.ok(md.includes("# Preloaded Skill: custom-skill\n\nBody for demo-proj in ws-42 via DEMO_API_KEY."));
+  assert.ok(!md.includes("# Preloaded Skill:"), "no inlined body section may survive into the opencode role file");
+  assert.ok(!md.includes("Body for demo-proj"), "the body text itself must not be in the role file");
+  assert.equal(md, renderAgentMarkdown(role(), undefined, { harness: "opencode" }), "opencode render is byte-plain: preloads change only the runtime file");
   assert.ok(!/^skills:/m.test(md), "opencode has no frontmatter preload — none may be emitted");
   assert.equal(
     renderOpencodeAgentMarkdown(role({ preloadSkills: ["custom-skill"] }), undefined, { preloadCtx: ctx }),
     md,
     "the deprecated alias renders the same opencode composition",
   );
+  // The pricing source still resolves the same templates with the same substitution
+  // (the plugin injects the delivered SKILL.md bodies at request time):
+  const priced = preloadInlineChars(role({ preloadSkills: ["custom-skill"] }), ctx);
+  assert.equal(priced, "# Preloaded Skill: custom-skill\n\nBody for demo-proj in ws-42 via DEMO_API_KEY.\n\n".length);
 });
 
-test("opencode: a kit template body is inlined verbatim (substituted), from the real templates root", () => {
+test("opencode: a kit-template preload writes a plain role file (no body, no placeholder) from the real templates root", () => {
   const plan = planApply(def(role({ preloadSkills: ["petbox-methodology"] })), "opencode", {}, {
     templatesRoot: TEMPLATES,
     project: "demo-proj",
@@ -140,19 +147,18 @@ test("opencode: a kit template body is inlined verbatim (substituted), from the 
   });
   assert.equal(plan.violations.length, 0, formatViolations(plan.violations));
   const content = plan.files[0]?.content ?? "";
-  assert.ok(content.includes("# Preloaded Skill: petbox-methodology"));
-  assert.ok(content.length > renderAgentMarkdown(role()).length, "the body must actually be in the file");
+  assert.ok(!content.includes("# Preloaded Skill:"), "the kit body must NOT be in the role file anymore");
+  assert.equal(content, renderAgentMarkdown(role(), undefined, { harness: "opencode" }), "byte-plain opencode render");
   assert.ok(!content.includes("{{PROJECT}}"), "no unsubstituted placeholder may survive into the role file");
 });
 
-test("opencode: {{WORKSPACE}} with no resolved workspace blocks the role (unrenderable), cc still writes", () => {
+test("opencode: {{WORKSPACE}} with no resolved workspace no longer blocks the role file (body resolution moved to delivered-skill runtime), cc still writes", () => {
   const d = def(role({ preloadSkills: ["petbox"] })); // the one kit skill needing a workspace
   const ctx: PreloadRenderContext = { templatesRoot: TEMPLATES, project: "demo-proj", envVar: "K" };
   const oc = planApply(d, "opencode", {}, ctx);
-  assert.equal(oc.files.length, 0);
-  assert.deepEqual(oc.skippedRoles, ["worker"]);
-  assert.ok(oc.violations.some((v) => isPreloadViolation(v) && v.reason === "unrenderable" && v.skill === "petbox"));
-  assert.match(formatViolations(oc.violations), /cannot be.*rendered in this apply context/);
+  assert.equal(oc.violations.length, 0, formatViolations(oc.violations));
+  assert.equal(oc.files.length, 1, "the role file carries ids only (runtime file) — no body render at role-write time");
+  assert.ok(!(oc.files[0]?.content ?? "").includes("Preloaded Skill"));
   const cc = planApply(d, "claude-code", BOUND, ctx);
   assert.equal(cc.violations.length, 0, "cc never loads the body — an unresolved workspace cannot block it");
   assert.match(cc.files[0]?.content ?? "", /^skills: \[petbox\]$/m);
@@ -195,12 +201,12 @@ test("gate: >32 preloads is a claude-code violation (never a silent trim); openc
   const oc = planApply(d, "opencode", {}, ctx);
   assert.equal(oc.violations.length, 0, formatViolations(oc.violations));
   assert.equal(oc.files.length, 1);
-  assert.ok((oc.files[0]?.content ?? "").includes("# Preloaded Skill: skill-32"), "opencode inlines all 33");
+  assert.ok(!(oc.files[0]?.content ?? "").includes("Preloaded Skill"), "opencode writes all 33 ids to the runtime file, no bodies in the role file");
 });
 
 // ── catalog source (phase 5 payload, reused) ─────────────────────────────────
 
-test("opencode: a catalog skill body inlines from its materialization payload (phase 5 reuse)", () => {
+test("opencode: a catalog preload skill passes the gate via its materialization payload; its body is priced from the payload, not inlined (phase 5 reuse)", () => {
   const home = mkdtempSync(join(tmpdir(), "petbox-preload-home-"));
   const catalogDir = join(home, ".petbox", "catalogs", "public");
   try {
@@ -238,8 +244,9 @@ test("opencode: a catalog skill body inlines from its materialization payload (p
     const oc = planApply(d, "opencode", {}, ctx);
     assert.equal(oc.violations.length, 0, formatViolations(oc.violations));
     const content = oc.files[0]?.content ?? "";
-    assert.ok(content.includes("# Preloaded Skill: acme-preload"));
-    assert.ok(content.includes("For demo-proj via DEMO_API_KEY."), "catalog body substituted like a kit body");
+    assert.ok(!content.includes("Preloaded Skill"), "no catalog body in the role file");
+    assert.ok(!content.includes("For demo-proj"), "catalog body text must not ride the role file");
+    assert.ok(preloadSkillSections(d.roles[0]!, ctx).map((s) => s.body).join("\n").includes("For demo-proj via DEMO_API_KEY."), "catalog body substituted like a kit body in the pricing source");
     // The catalog skill is in the delivered set via its layer — no missing-skill violation.
     assert.ok(!oc.violations.some((v) => isPreloadViolation(v) && v.reason === "missing-skill"));
   } finally {
@@ -289,7 +296,7 @@ test("cascade: a layer sets preloadSkills (deduped, provenance tracked); a highe
 
 // ── atom cost ─────────────────────────────────────────────────────────────────
 
-test("atoms: role cost counts the opencode inline render; the basis names the cc difference", () => {
+test("atoms: role cost counts the opencode injected bodies (plugin context hook); the basis names the cc difference", () => {
   const d = def(role({ preloadSkills: ["petbox-methodology"] }));
   const ctx = {
     definition: d,
@@ -300,20 +307,20 @@ test("atoms: role cost counts the opencode inline render; the basis names the cc
   };
   const atom = buildKitAtoms(ctx).find((a) => a.kind === "role");
   assert.ok(atom);
-  const ocRender = renderAgentMarkdown(d.roles[0]!, undefined, {
-    harness: "opencode",
-    preloadCtx: {
-      templatesRoot: TEMPLATES,
-      project: "demo-proj",
-      workspace: "ws-42",
-      envVar: "DEMO_API_KEY",
-    },
-  });
-  assert.equal(atom.cost, estimateTokens(ocRender.length), "cost is the opencode render incl. bodies");
+  const preloadCtx: PreloadRenderContext = {
+    templatesRoot: TEMPLATES,
+    project: "demo-proj",
+    workspace: "ws-42",
+    envVar: "DEMO_API_KEY",
+  };
+  const ocRender = renderAgentMarkdown(d.roles[0]!, undefined, { harness: "opencode", preloadCtx });
+  const expectedChars = ocRender.length + preloadInlineChars(d.roles[0]!, preloadCtx);
+  assert.equal(atom.cost, estimateTokens(expectedChars), "cost is the opencode plain render + plugin-injected bodies, counted from templates as before");
   assert.ok(atom.cost > estimateTokens(renderAgentMarkdown(d.roles[0]!).length), "strictly above the cc file");
   const payload = atom.payload as Record<string, unknown>;
   assert.deepEqual(payload["preloadSkills"], ["petbox-methodology"]);
-  assert.match(String(payload["costBasis"]), /opencode render inlines 1 preloaded/);
+  assert.match(String(payload["costBasis"]), /injected by plugin context hook, bodies from skill files/);
+  assert.match(String(payload["costBasis"]), /opencode: 1 preloaded skill bod\(ies\)/);
   assert.match(String(payload["costBasis"]), /claude-code file is \d+ chars \(skills: frontmatter only/);
   assert.deepEqual(atom.depends_on, ["skill:petbox-methodology"]);
 });
@@ -349,7 +356,7 @@ test("P2: a skipped skills step empties the delivered set — missing-skill name
   }
 });
 
-test("P2(c): {{PROJECT}} with no resolved project — opencode role unrenderable, claude-code still writes", () => {
+test("P2(c): {{PROJECT}} with no resolved project — opencode role file writes (ids-only runtime carrier), claude-code still writes; the unrenderable body is refused in the pricing source", () => {
   const d = def(role({ preloadSkills: ["proj-skill"] }));
   const ctx: PreloadRenderContext = {
     templatesRoot: TEMPLATES,
@@ -359,11 +366,10 @@ test("P2(c): {{PROJECT}} with no resolved project — opencode role unrenderable
     deliveredSkillIds: new Set(["proj-skill"]),
   };
   const oc = planApply(d, "opencode", {}, ctx);
-  assert.equal(oc.files.length, 0);
-  const v = oc.violations.find(isPreloadViolation);
-  assert.ok(v && v.reason === "unrenderable" && v.skill === "proj-skill");
-  assert.match(v.detail ?? "", /needs \{\{PROJECT\}\} but no project is resolved/);
-  assert.ok(!formatViolations(oc.violations).includes("For project ."), "no emptily-substituted body may be written");
+  assert.equal(oc.violations.length, 0, formatViolations(oc.violations));
+  assert.equal(oc.files.length, 1);
+  assert.ok(!(oc.files[0]?.content ?? "").includes("For project"), "no emptily-substituted body may be written anywhere");
+  assert.throws(() => preloadInlineChars(d.roles[0]!, ctx), /needs \{\{PROJECT\}\} but no project is resolved/);
   const cc = planApply(d, "claude-code", BOUND, ctx);
   assert.equal(cc.violations.length, 0, "cc carries ids only — an unresolved project cannot block it");
   assert.match(cc.files[0]?.content ?? "", /^skills: \[proj-skill\]$/m);
@@ -460,5 +466,6 @@ test("planApply: a clean preload role writes on both harnesses, each in its own 
   assert.match(cc.files[0]?.content ?? "", /^skills: \[petbox-write-economy\]$/m);
   const oc = planApply(d, "opencode", {}, ctx);
   assert.equal(oc.violations.length, 0, formatViolations(oc.violations));
-  assert.ok((oc.files[0]?.content ?? "").includes("# Preloaded Skill: petbox-write-economy"));
+  assert.ok(!(oc.files[0]?.content ?? "").includes("Preloaded Skill"), "opencode role file is plain — bodies arrive via the plugin");
+  assert.equal(oc.files[0]?.content, renderAgentMarkdown(d.roles[0]!, undefined, { harness: "opencode", preloadCtx: ctx }));
 });

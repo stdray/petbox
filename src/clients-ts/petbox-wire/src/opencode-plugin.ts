@@ -115,6 +115,11 @@ import {
   type ChainRuntimeCandidate,
   type ChainRuntimeFile,
 } from "./chains.ts";
+import {
+  selectPreloadRuntimeFile,
+  tryLoadPreloadRuntime,
+  type PreloadRuntimeFile,
+} from "./preloads.ts";
 
 // ---------------------------------------------------------------------------------------------
 // SHARED (version-independent) load-time resolution and system-prompt block construction. Both
@@ -482,6 +487,157 @@ export async function registerOpencodeChainHooks(
   });
 }
 
+// ---------------------------------------------------------------------------------------------
+// PRELOAD RUNTIME (card opencode-preload-context-hook) — V2 only.
+//
+// Opencode agents have no declarative preload, so apply writes only the id lists
+// (~/.petbox/wire-preloads/<projectKey>.json, preloads.ts) and this plugin injects
+// the BODIES at request time: on each of the "context" / "compaction" / "generate"
+// hooks (the dispatch model-request.ts uses for primary/compaction/generate — the
+// "title" hook is a separate name and is deliberately NOT registered, exactly like
+// the built-in identity plugin) a matching agent gets one system part per preloaded
+// skill, spliced in at the END of event.system. Append (not splice(1,0,...)) is the
+// identity-safe position: identity.ts inserts its part at index 1 whenever ITS hook
+// runs, so an appended part lands after the identity part regardless of hook order,
+// while splice(1,0,...) would race it. SystemPart is {type:"text", text} (verified
+// against @opencode/ai's messages schema in opencode v2.5.1) — the same literal the
+// "context" hook above already pushes.
+//
+// Bodies come from the SkillDomain: ctx.skill.get(id) when the installed plugin API
+// exposes it, else ctx.skill.list() (SkillListOutput.data: Skill.Info[] — content is
+// the SKILL.md body with frontmatter stripped by opencode's loader), matched by id
+// then by name. A skill that resolves to nothing (or empty content) is skipped with
+// ONE loud log per plugin load — the request never fails because of a preload.
+//
+// Matching is by EMITTED agent name only: event.agent must be `petbox-<slug>` for a
+// runtime entry keyed `<slug>`. Bare role names (`worker`) never match. There is NO
+// registered-project gate here (unlike chains): the hooks register whenever a
+// preload runtime file was selected and is non-empty; the emitted-name filter is
+// what keeps a foreign session from receiving bodies.
+// ---------------------------------------------------------------------------------------------
+
+export type PreloadHookContext = {
+  readonly session: {
+    hook: (name: string, callback: (event: any) => Promise<void> | void) => Promise<unknown>;
+  };
+  readonly skill?: {
+    get?: (id: string) => Promise<any> | any;
+    list?: (input?: any) => Promise<any> | any;
+  };
+};
+
+type SkillBodySource = { readonly id: string; readonly text: string };
+
+/** Register the context/compaction/generate preload-injection hooks for a loaded
+ * preload runtime. Exported for tests (a mock ctx drives it directly). */
+export async function registerOpencodePreloadHooks(
+  ctx: PreloadHookContext,
+  runtime: PreloadRuntimeFile,
+): Promise<void> {
+  const debug = () => Boolean(process.env["PETBOX_PRELOAD_DEBUG"]);
+  // Body cache, loaded lazily on first matching request and kept for the plugin
+  // instance's life (skills are static per opencode process). `byName` covers skill
+  // infos whose runtime id differs from the kit id the runtime file carries.
+  let bodiesPromise: Promise<ReadonlyMap<string, string>> | null = null;
+  const missingReported = new Set<string>();
+  let listFailureReported = false;
+
+  const contentOf = (info: any): string | undefined => {
+    const candidate = info && typeof info === "object" && "data" in info ? info.data : info;
+    return typeof candidate?.content === "string" && candidate.content.trim() ? candidate.content : undefined;
+  };
+
+  async function loadBodies(): Promise<ReadonlyMap<string, string>> {
+    if (bodiesPromise === null) {
+      bodiesPromise = (async () => {
+        const map = new Map<string, string>();
+        const skill: any = (ctx as any).skill;
+        // Runtime ids first: a direct get(id) wins when the API exposes it.
+        const wanted = new Set<string>();
+        for (const entry of Object.values(runtime.agents)) for (const id of entry.skills) wanted.add(id);
+        if (typeof skill?.get === "function") {
+          for (const id of wanted) {
+            try {
+              const text = contentOf(await skill.get(id));
+              if (text !== undefined) map.set(id, text);
+            } catch {
+              /* fall through to list() below */
+            }
+          }
+        }
+        if (typeof skill?.list === "function") {
+          try {
+            const out: any = await skill.list();
+            const infos: any[] = Array.isArray(out) ? out : Array.isArray(out?.data) ? out.data : Array.isArray(out?.skills) ? out.skills : [];
+            for (const info of infos) {
+              const text = contentOf(info);
+              if (text === undefined) continue;
+              if (typeof info?.id === "string" && info.id) map.set(info.id, text);
+              if (typeof info?.name === "string" && info.name && !map.has(info.name)) map.set(info.name, text);
+            }
+          } catch (err) {
+            if (!listFailureReported) {
+              listFailureReported = true;
+              console.error(
+                `[petbox-preload] skill list FAILED (${err instanceof Error ? err.message : String(err)}) — preloaded bodies will be skipped this session; requests continue without them.`,
+              );
+            }
+          }
+        } else if (map.size === 0 && !listFailureReported) {
+          listFailureReported = true;
+          console.error(
+            "[petbox-preload] no SkillDomain (ctx.skill.get/list) on this opencode plugin API — preloaded bodies will be skipped this session; requests continue without them.",
+          );
+        }
+        return map;
+      })();
+    }
+    return bodiesPromise;
+  }
+
+  const inject = async (hookName: string, event: any): Promise<void> => {
+    try {
+      const agent = typeof event?.agent === "string" ? event.agent : "";
+      if (!agent.startsWith("petbox-")) return;
+      const entry = runtime.agents[agent.slice("petbox-".length)];
+      if (!entry || entry.skills.length === 0) return;
+      if (!Array.isArray(event?.system)) return;
+      const bodies = await loadBodies();
+      const parts: SkillBodySource[] = [];
+      for (const id of entry.skills) {
+        const text = bodies.get(id);
+        if (text !== undefined) {
+          parts.push({ id, text });
+        } else if (!missingReported.has(id)) {
+          missingReported.add(id);
+          console.error(
+            `[petbox-preload] skill '${id}' (preloaded for agent '${agent}') not found via SkillDomain — skipping its body this session; the request continues without it. ` +
+              `Check the skill is delivered (apply skills step) and named by its delivered id.`,
+          );
+        }
+      }
+      if (parts.length > 0) {
+        event.system.splice(
+          event.system.length,
+          0,
+          ...parts.map((p) => ({ type: "text", text: `# Preloaded Skill: ${p.id}\n\n${p.text.trim()}` })),
+        );
+      }
+      if (debug()) {
+        console.error(
+          `[petbox-preload] hook=${hookName} agent=${agent} injected=${parts.length}/${entry.skills.length}`,
+        );
+      }
+    } catch {
+      /* best-effort: a broken preload must never break the turn */
+    }
+  };
+
+  for (const hookName of ["context", "compaction", "generate"] as const) {
+    await ctx.session.hook(hookName, async (event: any) => inject(hookName, event));
+  }
+}
+
 export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   const directory = ctx.location.directory;
   const state = resolveOnLoad(directory);
@@ -598,6 +754,38 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
     if (state.resolved && chainRuntime && Object.keys(chainRuntime.agents).length > 0) {
       await registerOpencodeChainHooks(ctx as unknown as ChainHookContext, chainRuntime);
       if (process.env["PETBOX_CHAIN_DEBUG"]) console.error("[petbox-chains] hooks registered");
+    }
+  } catch {
+    /* best-effort: never break plugin load */
+  }
+
+  // Preload runtime (card opencode-preload-context-hook): registered whenever a
+  // per-project (or user fallback) preload file was selected and is non-empty —
+  // deliberately NO registered-project gate and NO state.resolved condition (the
+  // chain gate above exists because switchModel must never fire in a foreign
+  // directory; preload injection is filtered by the emitted agent name inside the
+  // hook instead, so an unregistered directory can only ever receive the user-scope
+  // file's bodies for a `petbox-<slug>` agent, never another project's). An unsafe
+  // project key is refused loudly; load/registration failures are swallowed.
+  try {
+    const home = homedir();
+    const selection = selectPreloadRuntimeFile(state.resolved?.project ?? null, home);
+    const preloadPath =
+      selection.kind === "project" || selection.kind === "user" ? selection.path : "";
+    const preloadRuntime = preloadPath ? tryLoadPreloadRuntime(preloadPath) : null;
+    if (process.env["PETBOX_PRELOAD_DEBUG"]) {
+      console.error(
+        `[petbox-preload] setup selection=${selection.kind} preloadPath=${preloadPath || "-"} registered=${state.resolved !== null} runtime=${preloadRuntime ? Object.keys(preloadRuntime.agents).join(",") || "(empty)" : "null"}`,
+      );
+    }
+    if (selection.kind === "unsafe") {
+      console.error(
+        `[petbox-preload] preload runtime REFUSED — ${selection.reason}; no preload hooks registered. Rename that registry project key (it must be usable as a single filename).`,
+      );
+    }
+    if (preloadRuntime && Object.keys(preloadRuntime.agents).length > 0) {
+      await registerOpencodePreloadHooks(ctx as unknown as PreloadHookContext, preloadRuntime);
+      if (process.env["PETBOX_PRELOAD_DEBUG"]) console.error("[petbox-preload] hooks registered (context/compaction/generate)");
     }
   } catch {
     /* best-effort: never break plugin load */

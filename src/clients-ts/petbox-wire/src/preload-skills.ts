@@ -11,18 +11,17 @@
 //     injects at most the first 32 names — a longer list is a truthfulness violation
 //     (truthfulness.ts), never a silent truncation here.
 //   opencode — NO frontmatter preload mechanism exists (its skills load lazily through
-//     the native `skill` tool — skill-files.ts's header on the salience index), so wire
-//     composes the bodies INTO the role file at apply time: one
-//     `# Preloaded Skill: <id>` section per id, rendered through the SAME
-//     renderSkillTemplate substitution the kit/catalog materialization paths use.
-//     Apply-time composition over a runtime plugin hook, deliberately: the role file
-//     is then a plain, inspectable artifact (diffable, byte-stable, costable at
-//     atoms.ts) instead of a second injection path every reader must reconstruct —
-//     and the phase-3 salience-index lesson (skill-files.ts) was precisely that an
-//     extra runtime injector is invisible until it breaks. The price is real and
-//     stated in atoms.ts's basis: the opencode role file carries the bodies, so its
-//     chars (and the prompt cache prefix they sit in) grow by exactly the preloaded
-//     text; a skill template edit invalidates the role file like any other edit.
+//     the native `skill` tool — skill-files.ts's header on the salience index), and the
+//     role file carries NO bodies either (card opencode-preload-context-hook): apply
+//     writes only the id list to the per-project preload runtime file
+//     (~/.petbox/wire-preloads/<projectKey>.json, preloads.ts), and the V2 plugin
+//     splices each skill's body (SkillDomain list/get → Skill.Info.content) into the
+//     system prompt on the context/compaction/generate hooks. The phase-6 apply-time
+//     inline composition was replaced because opencode 2.5.1's plugin API grew exactly
+//     the mutable-system hook that composition was written around. The COST is
+//     unchanged and stated in atoms.ts's basis: the bodies still ride every request,
+//     so pricing counts them from the same templates (preloadInlineChars below) —
+//     only the carrier changed, from role-file chars to injected system parts.
 //
 // Sources of bodies, in precedence order — all through the existing pipelines, no
 // second renderer:
@@ -261,4 +260,23 @@ export function preloadSkillSections(
   ctx: PreloadRenderContext = {},
 ): PreloadedSkillSection[] {
   return preloadSkillIds(role).map((id) => ({ id, body: loadPreloadSkillBody(id, ctx) }));
+}
+
+/**
+ * Char count of the preloaded bodies AS THE PHASE-6 INLINE RENDER CARRIED THEM — one
+ * `# Preloaded Skill: <id>` section per id (`# Preloaded Skill: <id>\n\n<body>\n\n`,
+ * body trimEnd-ed) — computed from the same templates via preloadSkillSections.
+ * Pricing (atoms.ts, delivery-components.ts) uses this for the opencode side: the
+ * bodies are no longer IN the role file, but the plugin injects them into every
+ * request's system prompt (injected by plugin context hook, bodies from skill
+ * files), so the recurring price is the same text. Throws PreloadSkillRenderError
+ * exactly like the old inline render did — pricing catches it and reports the bodies
+ * as uncounted, loudly, in the basis.
+ */
+export function preloadInlineChars(role: AgentRole, ctx: PreloadRenderContext = {}): number {
+  let chars = 0;
+  for (const section of preloadSkillSections(role, ctx)) {
+    chars += `# Preloaded Skill: ${section.id}\n\n${section.body.trimEnd()}\n\n`.length;
+  }
+  return chars;
 }

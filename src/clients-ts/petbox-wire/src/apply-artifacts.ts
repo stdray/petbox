@@ -52,7 +52,6 @@ import {
   deliveredPreloadSkillIds,
   preloadSkillIds,
   preloadSkillsStepDetail,
-  preloadSkillSections,
   PreloadSkillRenderError,
   type PreloadRenderContext,
   type PreloadedSkillSection,
@@ -66,9 +65,11 @@ export type { PreloadRenderContext } from "./preload-skills.ts";
  * Render options for renderAgentMarkdown (phase 6). `harness` absent = claude-code
  * semantics (the historical default of this function's frontmatter): a preload list
  * renders as frontmatter `skills:`. `harness: "opencode"` renders NO such frontmatter
- * (opencode has no preload mechanism to read it) and instead inlines the rendered
- * skill bodies into the role body — see preload-skills.ts for why composition happens
- * at apply time rather than in a runtime hook.
+ * (opencode has no preload mechanism to read it) and NO inlined bodies either (card
+ * opencode-preload-context-hook): the ids ride the per-project preload runtime file
+ * (preloads.ts) and the V2 plugin injects the bodies at request time — see
+ * preload-skills.ts. `preloadSections` is retained in the options type for call-site
+ * compatibility but no longer feeds any render.
  */
 export type RenderAgentOptions = {
   readonly harness?: string;
@@ -150,7 +151,7 @@ export function expectedArtifactBasenames(
   return new Set(definition.roles.map((role) => artifactBasename(harness, role)));
 }
 
-/** Shared role body (spawn / escalation / caps / notes). No protocol inject here. `preloaded` (opencode only, phase 6) appends one `# Preloaded Skill: <id>` section per skill at the very end of the body. */
+/** Shared role body (spawn / escalation / caps / notes). No protocol inject here. The `preloaded` parameter is the retired phase-6 inline carrier — no render passes it anymore (opencode bodies are plugin-injected from the preload runtime file); kept so the old composition stays expressible for pricing parity checks. */
 export function buildRoleBody(
   role: AgentRole,
   preloaded?: readonly PreloadedSkillSection[],
@@ -375,14 +376,11 @@ export function renderAgentMarkdown(
   }
   frontLines.push(PETBOX_MARKER_HASH_LINE);
 
-  // opencode (phase 6): no frontmatter mechanism — the bodies are composed into the
-  // role body at render (apply) time. Throws PreloadSkillRenderError on a body that
-  // cannot be rendered honestly; planApply converts that to a per-role violation.
-  const sections =
-    isOpencode && preloadIds.length > 0
-      ? (opts.preloadSections ?? preloadSkillSections(role, opts.preloadCtx ?? {}))
-      : undefined;
-  const body = buildRoleBody(role, sections);
+  // opencode (card opencode-preload-context-hook): no frontmatter mechanism and NO
+  // inlined bodies — the role body is the plain shared body for every harness; the
+  // preload ids go to the runtime file (preloads.ts, written by wire.ts's
+  // writePreloadRuntimeFile) and the V2 plugin splices the bodies in per request.
+  const body = buildRoleBody(role);
   return `---\n${frontLines.join("\n")}\n---\n\n${body.endsWith("\n") ? body : body + "\n"}`;
 }
 

@@ -90,7 +90,7 @@ import { resolveAgentRoles, type RolesFile } from "./roles.ts";
 // PROJECT_SKILLS is the one skill registry; importing it (not re-listing dirs) is what keeps
 // the atom registry from drifting off the templates the kit actually delivers.
 import { PROJECT_SKILLS } from "./skill-files.ts";
-import { preloadSkillIds, type PreloadRenderContext } from "./preload-skills.ts";
+import { preloadInlineChars, preloadSkillIds, type PreloadRenderContext } from "./preload-skills.ts";
 import { isChainId, parseChainRef, validateChainPayload } from "./chains.ts";
 
 export type AtomKind = "role" | "skill" | "chain" | "binding" | "protocol" | "delivery" | "mcp";
@@ -353,12 +353,16 @@ export function buildKitAtoms(ctx: KitAtomContext): Atom[] {
   for (const role of ctx.definition.roles) {
     const preloadIds = preloadSkillIds(role);
     const ccChars = renderAgentMarkdown(role).length;
-    // Phase 6 cost honesty: the SINGLE role-atom cost is the opencode render when the
-    // role preloads — that file carries the inlined bodies, so it is the dearer (and
-    // the one a reader must not under-price). The claude-code file carries only the
-    // `skills:` frontmatter list; the harness injects the bodies at spawn, outside
-    // the file, so they are NOT in the cc char count. `costBasis`/`costPerHarness` in
-    // the payload say exactly that, per role — an Atom has no basis field of its own.
+    // Phase 6 cost honesty (carrier changed by card opencode-preload-context-hook):
+    // the SINGLE role-atom cost is the opencode side when the role preloads — the
+    // opencode role FILE no longer carries the bodies, but the V2 plugin injects them
+    // into every request's system prompt (injected by plugin context hook, bodies
+    // from skill files), so the recurring price is the same text the phase-6 inline
+    // render carried, counted from the same templates (preloadInlineChars). The
+    // claude-code file carries only the `skills:` frontmatter list; the harness
+    // injects the bodies at spawn, outside the file, so they are NOT in the cc char
+    // count. `costBasis` in the payload says exactly that, per role — an Atom has no
+    // basis field of its own.
     // A preload body this context cannot render (catalog id without layers, unresolved
     // workspace) is EXCLUDED from the cost but named in the basis + flagged, never
     // silently dropped.
@@ -375,15 +379,17 @@ export function buildKitAtoms(ctx: KitAtomContext): Atom[] {
         bodies: ctx.preloadBodies,
       };
       try {
-        const ocChars = renderAgentMarkdown(role, undefined, { harness: "opencode", preloadCtx }).length;
+        const ocChars =
+          renderAgentMarkdown(role, undefined, { harness: "opencode", preloadCtx }).length +
+          preloadInlineChars(role, preloadCtx);
         cost = estimateTokens(ocChars);
         costBasis =
-          `opencode render inlines ${preloadIds.length} preloaded skill bod(ies) (${ocChars} chars incl. bodies) — atom cost is this render; ` +
+          `opencode: ${preloadIds.length} preloaded skill bod(ies) injected by plugin context hook, bodies from skill files (${ocChars} chars incl. bodies — counted from the templates as the former inline render carried them) — atom cost is this figure; ` +
           `claude-code file is ${ccChars} chars (skills: frontmatter only, harness injects bodies at spawn — not counted in the cc file)`;
       } catch (err) {
         preloadCostIncomplete = true;
         costBasis =
-          `preload bodies NOT counted — opencode inline render failed in this atom context (${err instanceof Error ? err.message : String(err)}); ` +
+          `preload bodies NOT counted — opencode preload bodies could not be rendered in this atom context (${err instanceof Error ? err.message : String(err)}); ` +
           `cost is the claude-code file only (${ccChars} chars, skills: frontmatter only)`;
       }
     }

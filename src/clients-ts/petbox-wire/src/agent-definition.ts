@@ -35,8 +35,9 @@ export type AgentRole = {
    * Optional skill ids whose BODIES enter this role's context at start (work:
    * role-preload-skills, phase 6 — mechanism only: the shipped default roster declares
    * none). Claude Code preloads via frontmatter `skills:`; opencode has no such
-   * frontmatter mechanism, so apply inlines the rendered bodies into the role file
-   * (see preload-skills.ts). Absent and `[]` render byte-for-byte as before this
+   * frontmatter mechanism, so the ids ride the per-project preload runtime file
+   * and the opencode V2 plugin injects the bodies per request (see preloads.ts /
+   * preload-skills.ts). Absent and `[]` render byte-for-byte as before this
    * field existed; `[]` in a cascade layer is also how a lower layer's list is
    * CLEARED (layer-cascade.ts PATCHABLE_FIELDS). Ids are skill-directory ids — the
    * same shape catalog-skills.ts accepts for a catalog skill atom.
