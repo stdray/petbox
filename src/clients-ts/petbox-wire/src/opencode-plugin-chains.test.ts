@@ -13,6 +13,7 @@ import type { ChainRuntimeFile } from "./chains.ts";
 type Recorded = {
   hooks: Map<string, (event: any) => Promise<void>>;
   switches: Array<{ sessionID: string; model: any }>;
+  setSessionModel: (model: any) => void;
 };
 
 function mockCtx(opts: {
@@ -20,7 +21,16 @@ function mockCtx(opts: {
   sessionAgent?: string;
   modelList?: any[];
 }): { ctx: ChainHookContext; rec: Recorded } {
-  const rec: Recorded = { hooks: new Map(), switches: [] };
+  // Mutable session model: switchModel updates it (like opencode), setSessionModel simulates
+  // a manual user switch between turns.
+  let sessionModel = opts.sessionModel;
+  const rec: Recorded = {
+    hooks: new Map(),
+    switches: [],
+    setSessionModel: (model: any) => {
+      sessionModel = model;
+    },
+  };
   const ctx: ChainHookContext = {
     session: {
       hook: async (name: string, cb: any) => {
@@ -29,8 +39,9 @@ function mockCtx(opts: {
       },
       switchModel: async (input: any) => {
         rec.switches.push(input);
+        sessionModel = input.model;
       },
-      get: async () => ({ agent: opts.sessionAgent ?? "petbox-worker", model: opts.sessionModel }),
+      get: async () => ({ agent: opts.sessionAgent ?? "petbox-worker", model: sessionModel }),
     },
     model: {
       list: async () => opts.modelList ?? [],
@@ -274,4 +285,89 @@ test("triggers gate: a retry-only chain does not reset on prompt", async () => {
   await registerOpencodeChainHooks(ctx, runtime);
   await rec.hooks.get("prompt")!({ sessionID: "s" });
   assert.equal(rec.switches.length, 0);
+});
+
+test("manual override: a model outside the chain survives the next prompt turn (no switchModel, debug line)", async () => {
+  const { ctx, rec } = mockCtx({
+    sessionAgent: "petbox-worker",
+    sessionModel: { providerID: "manual", id: "gpt-x" }, // user switched by hand, outside the chain
+    modelList: ALL_MODELS,
+  });
+  const lines: string[] = [];
+  const origError = console.error;
+  const prevDebug = process.env["PETBOX_CHAIN_DEBUG"];
+  process.env["PETBOX_CHAIN_DEBUG"] = "1";
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    await rec.hooks.get("prompt")!({ sessionID: "ses_manual" });
+  } finally {
+    console.error = origError;
+    if (prevDebug === undefined) delete process.env["PETBOX_CHAIN_DEBUG"];
+    else process.env["PETBOX_CHAIN_DEBUG"] = prevDebug;
+  }
+  assert.equal(rec.switches.length, 0, "manual override must not be clobbered back to chain[0]");
+  assert.ok(
+    lines.some((l) => l.includes("manual override respected") && l.includes("ses_manual") && l.includes("manual/gpt-x")),
+    `expected a manual-override debug line, got: ${lines.join(" | ")}`,
+  );
+});
+
+test("manual override: returning to a candidate resumes prompt reset to chain[0] and retry advance", async () => {
+  const { ctx, rec } = mockCtx({
+    sessionAgent: "petbox-worker",
+    sessionModel: { providerID: "other", id: "m2", variant: "high" }, // candidate 2 (fallen back)
+    modelList: ALL_MODELS,
+  });
+  await registerOpencodeChainHooks(ctx, RUNTIME);
+  await rec.hooks.get("prompt")!({ sessionID: "s1" }); // in-chain → reset to chain[0]
+  assert.deepEqual(rec.switches, [
+    { sessionID: "s1", model: { providerID: "opencode-go", id: "m1", variant: "low" } },
+  ]);
+
+  rec.setSessionModel({ providerID: "manual", id: "gpt-x" }); // user overrides by hand
+  await rec.hooks.get("prompt")!({ sessionID: "s2" });
+  assert.equal(rec.switches.length, 1, "outside the chain the prompt hook must no-op");
+
+  rec.setSessionModel({ providerID: "other", id: "m2", variant: "high" }); // user returns to a candidate
+  await rec.hooks.get("prompt")!({ sessionID: "s3" });
+  assert.equal(rec.switches.length, 2, "back on a candidate, the reset resumes");
+  assert.deepEqual(rec.switches[1], {
+    sessionID: "s3",
+    model: { providerID: "opencode-go", id: "m1", variant: "low" },
+  });
+
+  const retryEvent: any = {
+    sessionID: "s3",
+    agent: "worker",
+    model: { providerID: "opencode-go", id: "m1" }, // current candidate fails retryably
+    error: { status: 429 },
+    attempt: 1,
+    decision: { retry: false },
+  };
+  await rec.hooks.get("retry")!(retryEvent);
+  assert.equal(rec.switches.length, 3, "back on a candidate, the retry advance resumes");
+  assert.deepEqual(rec.switches[2], {
+    sessionID: "s3",
+    model: { providerID: "other", id: "m2", variant: "high" },
+  });
+  assert.deepEqual(retryEvent.decision, { retry: true, delay: 0 });
+});
+
+test("retry hook: a failing model outside the chain leaves opencode's decision alone", async () => {
+  const { ctx, rec } = mockCtx({ modelList: ALL_MODELS });
+  await registerOpencodeChainHooks(ctx, RUNTIME);
+  const event: any = {
+    sessionID: "s",
+    agent: "worker", // known chain agent, but the current model is a manual override
+    model: { providerID: "manual", id: "gpt-x" },
+    error: { status: 429, message: "slow down" },
+    attempt: 1,
+    decision: { retry: false, delay: 5000 },
+  };
+  await rec.hooks.get("retry")!(event);
+  assert.equal(rec.switches.length, 0);
+  assert.deepEqual(event.decision, { retry: false, delay: 5000 }); // untouched sentinel
 });

@@ -353,7 +353,12 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
 // resolved candidate and writes ~/.petbox/wire-chains/<projectKey>.json; here the "prompt" hook resets a
 // chain-bound session to chain[0] on a new user turn (decideRoute "user"), and the "retry" hook
 // on a candidate-local failure (isRetryableChainError) switchModels to the NEXT candidate and
-// forces {retry:true, delay:0} (decideRoute "retry"). Continuation steps keep the switched
+// forces {retry:true, delay:0} (decideRoute "retry"). Manual override (card
+// wire-chains-manual-override): the chain controls the session model ONLY while the current
+// model is one of its candidates (providerID+id match, like the retry findIndex below; variant
+// still decides the already-at-chain[0] check in the prompt hook). A model outside the chain
+// means the user switched by hand — prompt reset and retry advance both no-op and leave
+// opencode's/user's decision alone until the user returns to a candidate. Continuation steps keep the switched
 // model — the session's selected model already changed, which is pi's continuation arm.
 // The built-in maximum attempt count remains a hard limit (docs), so a chain longer than
 // opencode's attempt budget advances only that far per request; the NEXT user turn restarts
@@ -438,17 +443,39 @@ export async function registerOpencodeChainHooks(
   // the session's current model differs, so a plain chain[0] session costs one session.get on
   // prompt admission and no switch. Prompt admission is the only "user" signal opencode gives
   // a plugin; continuation steps never re-enter here, so a mid-turn fallback is not reset.
+  // Manual override: reset only while the current model is a chain candidate (providerID+id;
+  // variant keeps the existing exact-match role in the already-at-chain[0] check below). A
+  // current model outside the chain is a manual user switch — no-op (debug line), never clobber.
+  // Synthetic prompts: the installed v2 SessionPrompt type (@opencode/plugin 2.0.12) is
+  // {sessionID, messageID, prompt:{text,files?,agents?,skills?}, metadata?, delivery} — there is
+  // NO synthetic flag (synthetic exists only as a message/inbox type, not on this hook event),
+  // so a synthetic prompt (e.g. a subagent result) is indistinguishable from a user turn here
+  // and CAN reset — partially mitigated by the in-chain rule above: outside the chain, even a
+  // synthetic prompt no-ops.
   await ctx.session.hook("prompt", async (event: any) => {
     try {
       if (typeof ctx.session.get !== "function" || typeof event?.sessionID !== "string") return;
       const session = await ctx.session.get({ sessionID: event.sessionID });
       const entry = lookup(session?.agent ?? session?.agentID);
       if (!entry || entry.candidates.length === 0 || !triggersOf(entry).includes("user")) return;
+      const current = session?.model;
+      const inChain =
+        current !== null &&
+        typeof current === "object" &&
+        entry.candidates.some((c) => c.providerID === current.providerID && c.id === current.id);
+      if (!inChain) {
+        if (process.env["PETBOX_CHAIN_DEBUG"]) {
+          console.error(
+            `[petbox-chains] prompt manual override respected session=${event.sessionID} agent=${String(session?.agent ?? session?.agentID)} ` +
+              `model=${String(current?.providerID)}/${String(current?.id)} chain=${entry.chainId}`,
+          );
+        }
+        return;
+      }
       const items = itemsOf(entry);
       const pick = decideRoute(items, { reason: "user" });
       const idx = items.indexOf(pick as any);
       const candidate = entry.candidates[idx] ?? entry.candidates[0]!;
-      const current = session?.model;
       const same =
         current !== null &&
         typeof current === "object" &&
@@ -470,6 +497,9 @@ export async function registerOpencodeChainHooks(
   });
 
   // Candidate-local failure → decideRoute "retry" → switchModel(next) + force the retry.
+  // event.model is the current model of the failed attempt: advancing requires it to be a
+  // chain candidate (providerID+id findIndex below). Outside the chain (manual override) the
+  // hook returns without touching event.decision — opencode's own retry decision stands.
   // At the last candidate the hook leaves opencode's own decision untouched (pi clamps at
   // the last too — there is nowhere further to advance, and vetoing opencode's same-model
   // retries would change behavior the chain never promised to change).
