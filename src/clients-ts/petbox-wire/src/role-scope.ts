@@ -80,6 +80,14 @@ export type WireConfig = {
    * `~/.petbox/wire.json` is unaffected — the file always wins over this default.
    */
   readonly roleScope: RoleScope;
+  /**
+   * Machine-wide default PetBox base URL (card wire-base-url-param). Absent = the kit's own
+   * DEFAULT_BASE_URL. It is the THIRD source in the resolution chain — a project's registry
+   * entry.baseUrl always wins over it, and the `wire --base-url` flag wins over everything.
+   * Validated on read (http/https URL, trailing slashes trimmed); an invalid value is ignored
+   * with a wire.log trace (Class Б) so a bad hand-edit can never silently break every project.
+   */
+  readonly baseUrl?: string;
 };
 
 const DEFAULT_WIRE_CONFIG: WireConfig = { roleScope: "user" };
@@ -88,10 +96,35 @@ export function wireConfigPath(homeDir: string = homedir()): string {
   return join(petboxDir(homeDir), "wire.json");
 }
 
+function parseMachineBaseUrl(v: unknown, path: string, homeDir: string): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const raw = v.trim();
+  if (!raw) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch (e) {
+    wireLog("wire-config", `wire.json at ${path}: baseUrl "${raw}" is not a URL — ignored.`, homeDir);
+    return undefined;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    wireLog(
+      "wire-config",
+      `wire.json at ${path}: baseUrl "${raw}" is not an http(s) URL — ignored.`,
+      homeDir,
+    );
+    return undefined;
+  }
+  // Stored without a trailing slash, same convention as the registry entry (resolveProject).
+  return raw.replace(/\/+$/, "");
+}
+
 /**
  * Read ~/.petbox/wire.json. A missing file is Class A (no policy set yet — the overwhelmingly
  * common case) and reads as the default silently; a PRESENT but unparsable file is Class Б and
  * leaves a wire.log trace before falling back (registry.ts's split, same reasoning). Never throws.
+ * `baseUrl` follows the same split: a missing field is no opinion (undefined), a present but
+ * invalid one is traced and ignored — never a throw, never a poisoned resolution.
  */
 export function loadWireConfig(homeDir: string = homedir()): WireConfig {
   const path = wireConfigPath(homeDir);
@@ -99,9 +132,14 @@ export function loadWireConfig(homeDir: string = homedir()): WireConfig {
   try {
     const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (typeof raw !== "object" || raw === null) return DEFAULT_WIRE_CONFIG;
-    const scope = (raw as Record<string, unknown>)["roleScope"];
-    if (typeof scope === "string" && isRoleScope(scope)) return { roleScope: scope };
-    return DEFAULT_WIRE_CONFIG;
+    const obj = raw as Record<string, unknown>;
+    const scopeRaw = obj["roleScope"];
+    // roleScope: absent/invalid reads as the "user" default (owner decision, unchanged);
+    // baseUrl is parsed independently, so a machine that sets ONLY a base URL does not
+    // lose it to a missing roleScope field.
+    const scope = typeof scopeRaw === "string" && isRoleScope(scopeRaw) ? scopeRaw : DEFAULT_WIRE_CONFIG.roleScope;
+    const baseUrl = parseMachineBaseUrl(obj["baseUrl"], path, homeDir);
+    return { roleScope: scope, ...(baseUrl !== undefined ? { baseUrl } : {}) };
   } catch (e) {
     wireLog(
       "wire-config",

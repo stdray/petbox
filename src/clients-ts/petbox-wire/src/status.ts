@@ -65,6 +65,7 @@ import { checkNpmWireDrift, formatNpmWireDrift } from "./npm-wire-drift.ts";
 import { readArtifactState, type ArtifactState } from "./origin-marker.ts";
 import { buildProtocol, mcpPetboxTool } from "./protocol.ts";
 import {
+  DEFAULT_BASE_URL,
   readRegistry,
   resolveProject,
   UnresolvedEnvRefError,
@@ -595,6 +596,13 @@ export async function runStatus(opts: { readonly offline: boolean; readonly cwd:
     resolvedProject = null;
     unresolvedEnvRefIncomplete = true;
   }
+  // The effective PetBox target for this project (card wire-base-url-param): ONE line in the
+  // existing report — the same resolveProject every consumer (hooks, plugin, MCP configs)
+  // uses, so what status names here is what those actually point at. An unregistered root
+  // gets no line (the pillars below already say "not a registered project").
+  if (resolvedProject) {
+    log(`status: petbox target: ${resolvedProject.baseUrl} (project=${resolvedProject.project})`);
+  }
 
   // npm-wire tag drift (task kit-version-lands-everywhere-and-sweeps item 3): best-effort/skip
   // outside a git checkout with a local `main` ref — see npm-wire-drift.ts's header. Printed
@@ -798,6 +806,10 @@ export type RegistryStatusRow = {
   readonly projectRoleFiles: readonly string[];
   /** git classification of every managed path (card item 5). */
   readonly git: GitStateReport;
+  /** The effective PetBox base URL for this project (card wire-base-url-param): the entry's
+  * own baseUrl, else the machine default from ~/.petbox/wire.json, else the built-in
+  * DEFAULT_BASE_URL — the same chain resolveProject applies, printed per row. */
+  readonly baseUrl: string;
 };
 
 /** One row's read-only verdict for `entry`. Never throws, never writes — an unreadable template
@@ -810,6 +822,11 @@ export function computeRegistryStatusRow(
 ): RegistryStatusRow {
   const dir = entry.prefix;
   const totalSkills = PROJECT_SKILLS.length;
+  // Same chain resolveProject applies (card wire-base-url-param): the entry's own baseUrl >
+  // ~/.petbox/wire.json baseUrl > DEFAULT_BASE_URL. Direct entry read, not resolveProject —
+  // a row must render even when the key is missing, which resolveProject refuses on.
+  const baseUrl =
+    (entry.baseUrl && entry.baseUrl.trim()) || loadWireConfig().baseUrl || DEFAULT_BASE_URL;
   if (!existsSync(dir)) {
     return {
       project: entry.project,
@@ -823,6 +840,7 @@ export function computeRegistryStatusRow(
       legacyLeftovers: [],
       projectRoleFiles: [],
       git: { repo: false, states: [], tracked: 0, ignored: 0, untracked: 0, absent: 0 },
+      baseUrl,
     };
   }
   const missingSkills: string[] = [];
@@ -916,12 +934,14 @@ export function computeRegistryStatusRow(
     legacyLeftovers,
     projectRoleFiles: roleFiles,
     git,
+    baseUrl,
   };
 }
 
 export function formatRegistryStatusRow(row: RegistryStatusRow): string {
+  const urlCol = `@ ${row.baseUrl}`;
   if (row.verdict === "missing-dir") {
-    return `${row.project} (${row.dir}) — MISSING DIRECTORY (stale registry entry)`;
+    return `${row.project} (${row.dir}) ${urlCol} — MISSING DIRECTORY (stale registry entry)`;
   }
   const skillsCol = `${row.presentSkills}/${row.totalSkills} skills`;
   const rolesCol = `${row.projectRoleFiles.length} project role file(s)`;
@@ -929,7 +949,7 @@ export function formatRegistryStatusRow(row: RegistryStatusRow): string {
     ? `git tracked=${row.git.tracked} ignored=${row.git.ignored} untracked=${row.git.untracked}`
     : "not a git repo";
   if (row.verdict === "ok") {
-    return `${row.project} (${row.dir}) — OK, ${skillsCol}, ${rolesCol}, ${gitCol}`;
+    return `${row.project} (${row.dir}) ${urlCol} — OK, ${skillsCol}, ${rolesCol}, ${gitCol}`;
   }
   const parts: string[] = [];
   if (row.missingSkills.length > 0) parts.push(`missing: ${row.missingSkills.join(",")}`);
@@ -939,7 +959,7 @@ export function formatRegistryStatusRow(row: RegistryStatusRow): string {
   if (row.projectRoleFiles.length > 0) parts.push(`role copies still in the project: ${row.projectRoleFiles.length}`);
   if (row.git.repo && row.git.tracked > 0) parts.push(`managed paths COMMITTED: ${row.git.tracked}`);
   if (row.git.repo && row.git.untracked > 0) parts.push(`managed paths untracked (not ignored): ${row.git.untracked}`);
-  return `${row.project} (${row.dir}) — STALE, ${skillsCol}, ${rolesCol}, ${gitCol} (${parts.join("; ")})`;
+  return `${row.project} (${row.dir}) ${urlCol} — STALE, ${skillsCol}, ${rolesCol}, ${gitCol} (${parts.join("; ")})`;
 }
 
 /**

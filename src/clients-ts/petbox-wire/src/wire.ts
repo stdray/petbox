@@ -238,6 +238,7 @@ import {
 import { deriveEnvVar, resolveWorkspace } from "./wire-identity.ts";
 import { checkNpmWireDrift, formatNpmWireDrift } from "./npm-wire-drift.ts";
 import {
+  DEFAULT_BASE_URL,
   detectKeysStoreDrift,
   formatKeyDrift,
   inspectKeyStoreEntry,
@@ -290,7 +291,11 @@ import {
 } from "./model-validity.ts";
 import { buildTelemetryOtlpEnv } from "./telemetry-settings.ts";
 import { checkTruthfulness, formatViolations, kitDeliveredSkillIds } from "./truthfulness.ts";
-const DEFAULT_BASE_URL = "https://petbox.3po.su";
+// DEFAULT_BASE_URL lives in registry.ts (one source, card wire-base-url-param); this module's
+// own base-URL resolution — flag > existing registry entry > ~/.petbox/wire.json > default —
+// is resolveRunBaseUrl below. The test loopback seam (next section) overrides the NETWORK
+// calls and, as before this card, what step 6 records in the registry entry; the MCP configs
+// are always built from the resolved CONTENT value (see resolveRunBaseUrl).
 
 // ---- loopback sandbox (petbox-wire's OWN test suite only) ------------------
 //
@@ -368,6 +373,12 @@ type Args = {
    * (see refusePiDeliveryWithoutForce). Pi acknowledgement ONLY — it bypasses nothing else
    * (not --adopt, not a clobber refusal, not a broken layer). */
   force: boolean;
+  /** `--base-url <url>` (card wire-base-url-param): PetBox server base URL for THIS run.
+   * Validated in parseArgs (http/https URL, trailing slashes stripped for storage — the same
+   * convention resolveProject upholds); invalid → short usage exit 2 before any write or
+   * network call. The value is recorded in the registry entry (step 6) and drives the MCP
+   * server URLs (step 7), so every later consumer (hooks, plugin, pull-memory) sees it. */
+  baseUrl?: string;
   /** `--skills-scope` (bare wire symmetry with apply; profile field otherwise decides). */
   skillsScope?: SkillsScope;
 };
@@ -418,6 +429,24 @@ function parseSkillsScope(value: string | undefined, flagLabel: string): SkillsS
     usageError(`${flagLabel}: --skills-scope must be one of ${SKILLS_SCOPES.join(", ")} (got '${v || "(missing)"}')`);
   }
   return v;
+}
+
+/** Parse a `--base-url` value (card wire-base-url-param): must be an http(s) URL. Invalid or
+ * non-http(s) → short usage exit 2 naming what was got — fired from parseArgs, i.e. BEFORE any
+ * write, network call or profile load, so a bad value leaves the machine untouched. Stored
+ * WITHOUT a trailing slash (resolveProject's convention for registry entries). */
+function parseBaseUrlFlagValue(value: string | undefined, flagLabel: string): string {
+  const v = (value ?? "").trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(v);
+  } catch {
+    usageError(`${flagLabel}: --base-url requires an http(s) URL (got '${v || "(missing)"}') — nothing was written`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    usageError(`${flagLabel}: --base-url requires an http(s) URL (got '${v}') — nothing was written`);
+  }
+  return v.replace(/\/+$/, "");
 }
 
 /** The pi caveats as log/error lines (doctor + apply report share this one wording). */
@@ -534,7 +563,7 @@ const DEFAULT_TELEMETRY_LOG = "cc-telemetry";
 function fullUsageText(): string {
   return "usage: npx petbox-wire <dir> <projectKey> [--env VAR] [--key KEY] [--workspace WS] [--cleanup-legacy]\n" +
     "                       [--telemetry] [--telemetry-log <name>] [--harness <list>] [--profile <name>] [--force]\n" +
-    "                       [--skills-scope user|project|both]\n" +
+    "                       [--skills-scope user|project|both] [--base-url <url>]\n" +
     "       npx petbox-wire update\n" +
     "       npx petbox-wire apply [--offline] [--all [--dry-run]]\n" +
     "                             [--roles=project|user] [--adopt <abs path>]...\n" +
@@ -584,6 +613,16 @@ function fullUsageText(): string {
     "             npm logs the full argv — this key included — to ~/.npm/_logs/*.log in plain text\n" +
     "             with no rotation. --key still works (existing automation keeps running) but every\n" +
     "             use prints a warning pointing here; it never prints the key itself.\n" +
+    "\n" +
+    "--base-url   PetBox server base URL for this run and this project (default\n" +
+    "  URL        https://petbox.3po.su). Recorded in the project's registry entry, so the\n" +
+    "             hooks, the opencode plugin and every generated MCP config target it after\n" +
+    "             the run. Resolution: --base-url flag > the URL recorded for this directory >\n" +
+    "             ~/.petbox/wire.json baseUrl (machine-wide default) > built-in default;\n" +
+    "             a re-run without the flag keeps the recorded URL. Must be an http(s) URL\n" +
+    "             (stored without a trailing slash) — anything else exits 2 before anything\n" +
+    "             is written. Wiring a project against a LAN box:\n" +
+    "               petbox-wire . llama-tooling --harness claude-code,opencode --base-url http://192.168.1.10:5000\n" +
     "\n" +
     "update       Refresh ~/.petbox/wire only (protocol/scripts/templates) from this package. Does not\n" +
     "             touch keys, registry, sticky telemetry, or per-project MCP/skills (it does prune the\n" +
@@ -842,7 +881,7 @@ const HELP_TOPICS = ["wire", "apply", "doctor", "status", "layers", "roles", "mo
 type HelpTopic = (typeof HELP_TOPICS)[number];
 
 const HELP_USAGE_LINES: Readonly<Record<HelpTopic, string>> = {
-  wire: "usage: petbox-wire <dir> <projectKey> --harness <list> [--profile <name>] [--force] [--key KEY] [--env VAR] [--workspace WS] [--cleanup-legacy] [--telemetry] [--telemetry-log <name>] [--skills-scope user|project|both]",
+  wire: "usage: petbox-wire <dir> <projectKey> --harness <list> [--profile <name>] [--force] [--key KEY] [--env VAR] [--workspace WS] [--cleanup-legacy] [--telemetry] [--telemetry-log <name>] [--skills-scope user|project|both] [--base-url <url>]",
   apply: "usage: petbox-wire apply --harness <list> [--profile <name>] [--force] [--offline] [--all [--dry-run]] [--roles=project|user] [--adopt <abs path>]... [--only <comp[,comp]>] [--except <comp[,comp]>] [--skills-scope user|project|both]",
   doctor: "usage: petbox-wire doctor [--offline] [--profile <atom-profile-name>] [--skills-scope user|project|both]",
   status: "usage: petbox-wire status [--offline] [--all]",
@@ -949,6 +988,7 @@ function parseArgs(argv: string[]): Args {
   let harnessList: HarnessId[] | undefined;
   let profileName: string | undefined;
   let skillsScopeFlag: SkillsScope | undefined;
+  let baseUrlFlag: string | undefined;
   let force = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -975,6 +1015,8 @@ function parseArgs(argv: string[]): Args {
       profileName = v;
     } else if (a === "--skills-scope") skillsScopeFlag = parseSkillsScope(argv[++i], "wire");
     else if (a.startsWith("--skills-scope=")) skillsScopeFlag = parseSkillsScope(a.slice("--skills-scope=".length), "wire");
+    else if (a === "--base-url") baseUrlFlag = parseBaseUrlFlagValue(argv[++i], "wire");
+    else if (a.startsWith("--base-url=")) baseUrlFlag = parseBaseUrlFlagValue(a.slice("--base-url=".length), "wire");
     else if (a.startsWith("--")) {
       usageError(`unknown flag: ${a}`);
     } else positionals.push(a);
@@ -1017,6 +1059,7 @@ function parseArgs(argv: string[]): Args {
     ...(profileName !== undefined ? { profile: profileName } : {}),
     force,
     ...(skillsScopeFlag !== undefined ? { skillsScope: skillsScopeFlag } : {}),
+    ...(baseUrlFlag !== undefined ? { baseUrl: baseUrlFlag } : {}),
   };
 }
 
@@ -1220,6 +1263,15 @@ async function runDoctor(argv: string[]): Promise<void> {
     console.error(`doctor: keys.json — ${e.message}`);
     resolvedForSkillCheck = null;
     unresolvedEnvRefIncomplete = true;
+  }
+  // The effective PetBox target for this project (card wire-base-url-param): ONE line in the
+  // existing report — the same resolveProject every consumer uses, so what doctor names here
+  // is what the hooks/plugin/MCP configs actually point at. Unregistered directories get no
+  // line (the skill-check section below already says "not a registered project").
+  if (resolvedForSkillCheck) {
+    log(
+      `doctor: petbox target: ${resolvedForSkillCheck.baseUrl} (project=${resolvedForSkillCheck.project})`,
+    );
   }
   // Delivery-component registry with prices (work: wire-apply-granularity). Informational
   // only — never gates the exit code, like every other doctor section. Project/envVar come
@@ -2421,7 +2473,7 @@ async function performApply(opts: {
       console.error(`${opts.label}: mcp — skipped (${mcpSkip}).`);
     } else {
       const mcpPaths = mcpTargetPaths(root, effectiveHarnesses);
-      if (!dryRun) writeProjectMcpFiles(root, resolvedForSkills.envVar, effectiveHarnesses);
+      if (!dryRun) writeProjectMcpFiles(root, resolvedForSkills.envVar, effectiveHarnesses, resolvedForSkills.baseUrl);
       for (const p of mcpPaths) {
         emit({
           kind: "write",
@@ -4964,6 +5016,41 @@ function registryEnvVar(prefix: string): string | undefined {
   return typeof v === "string" && v.length > 0 ? v : undefined;
 }
 
+// Same reuse for the entry's baseUrl (card wire-base-url-param): a plain re-run without
+// --base-url keeps the base URL recorded by the run that set it — the registry entry is the
+// project's own fact, not a per-invocation choice.
+function registryEntryBaseUrl(prefix: string): string | undefined {
+  const data = readJson(registryPath());
+  const entries: any[] = Array.isArray(data?.entries) ? data.entries : [];
+  const norm = (p: string) => p.replace(/[\\/]+/g, "/").replace(/\/+$/, "").toLowerCase();
+  const hit = entries.find((e) => norm(String(e?.prefix ?? "")) === norm(prefix));
+  const v = hit?.baseUrl;
+  return typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
+}
+
+// The run's CONTENT base URL, resolved in ONE place (card wire-base-url-param): --base-url
+// flag > existing registry entry > ~/.petbox/wire.json baseUrl (machine default) >
+// DEFAULT_BASE_URL. This is the value the MCP configs (step 7) are built from;
+// resolveProject (registry.ts) applies the same chain minus the flag to every consumer
+// that reads a project back (hooks, plugin, pull-memory).
+//
+// The test loopback seam is NOT part of this chain. Under the seam, step 6 deliberately
+// records the seam's loopback into the registry entry (unchanged seam semantics: later
+// in-run resolves like step 11's skills probe must stay on the fake server, not the real
+// host) — that recorded value is an artifact of the TEST RUN, not a project fact, so a
+// seam run skips the entry here and its MCP configs keep the real base URL, byte-identical
+// to what a run without the seam would write.
+function resolveRunBaseUrl(dir: string, flag: string | undefined): string {
+  if (flag !== undefined) return flag;
+  if (SANDBOX_BASE_URL === undefined) {
+    const existing = registryEntryBaseUrl(dir);
+    if (existing !== undefined) return existing.replace(/\/+$/, "");
+  }
+  const machine = loadWireConfig(homedir()).baseUrl;
+  if (machine !== undefined) return machine;
+  return DEFAULT_BASE_URL;
+}
+
 // Upsert the registry entry for `prefix` — prefix/project/envVar (+ baseUrl when non-default).
 // The entry is rewritten whole, so a retired key from an older kit (the removed `promptRag` gate)
 // is dropped on the next wire rather than lingering as dead config.
@@ -5105,7 +5192,12 @@ function mcpTargetPaths(dir: string, harnesses: readonly HarnessId[]): string[] 
   return paths;
 }
 
-function writeProjectMcpFiles(dir: string, envVar: string, harnesses: readonly HarnessId[] = HARNESS_IDS): void {
+function writeProjectMcpFiles(
+  dir: string,
+  envVar: string,
+  harnesses: readonly HarnessId[] = HARNESS_IDS,
+  baseUrl: string = DEFAULT_BASE_URL,
+): void {
   // .mcp.json (Claude Code) — a project-level file a person may hand-edit to add their own MCP
   // servers, so merge (never clobber) rather than regenerate whole (bug
   // wire-mcp-wipes-foreign-servers: this used to be a whole-file
@@ -5115,7 +5207,7 @@ function writeProjectMcpFiles(dir: string, envVar: string, harnesses: readonly H
     const mcpJsonPath = join(dir, ".mcp.json");
     mergeMcpServer(mcpJsonPath, "petbox", {
       type: "http",
-      url: `${DEFAULT_BASE_URL}/mcp`,
+      url: `${baseUrl}/mcp`,
       headers: { "X-Api-Key": `\${${envVar}}` },
     });
     log(`[7/10] merged petbox MCP server into ${mcpJsonPath}`);
@@ -5132,7 +5224,7 @@ function writeProjectMcpFiles(dir: string, envVar: string, harnesses: readonly H
       "petbox",
       {
         type: "remote",
-        url: `${DEFAULT_BASE_URL}/mcp`,
+        url: `${baseUrl}/mcp`,
         enabled: true,
         headers: { "X-Api-Key": `{env:${envVar}}` },
       },
@@ -5157,7 +5249,7 @@ function writeProjectMcpFiles(dir: string, envVar: string, harnesses: readonly H
       "petbox",
       {
         type: "http",
-        url: `${DEFAULT_BASE_URL}/mcp`,
+        url: `${baseUrl}/mcp`,
         headers: { "X-Api-Key": `\${${envVar}}` },
         ...(existingDescription !== undefined ? { description: existingDescription } : {}),
       },
@@ -5178,9 +5270,12 @@ function writeProjectFiles(
     readonly homeDir?: string;
     /** Atom-profile skill selection (bare wire --profile): deliver only these kit skills. */
     readonly skillIds?: ReadonlySet<string>;
+    /** PetBox base URL for the MCP server entries (card wire-base-url-param). Absent = the
+     * kit default, byte-identical to what this function wrote before the flag existed. */
+    readonly baseUrl?: string;
   } = {},
 ): void {
-  writeProjectMcpFiles(dir, envVar, opts.harnesses ?? HARNESS_IDS);
+  writeProjectMcpFiles(dir, envVar, opts.harnesses ?? HARNESS_IDS, opts.baseUrl ?? DEFAULT_BASE_URL);
 
   // Skill bodies: `petbox` (project-scoped), `petbox-agent-factory` (on-demand, no
   // placeholders), `petbox-methodology` (thin, project-agnostic pointer at the LIVE
@@ -6129,7 +6224,18 @@ async function main(): Promise<void> {
   if (SANDBOX_BASE_URL !== undefined) {
     log(`[0/10] loopback sandbox base URL in use: ${SANDBOX_BASE_URL} (petbox-wire's own tests).`);
   }
-  const baseUrl = SANDBOX_BASE_URL ?? DEFAULT_BASE_URL;
+  // Base URL (card wire-base-url-param), resolved in ONE place: --base-url flag > existing
+  // registry entry > ~/.petbox/wire.json baseUrl > DEFAULT_BASE_URL (resolveRunBaseUrl). The
+  // CONTENT value (contentBaseUrl) builds the MCP configs (step 7). `baseUrl` below is the
+  // NETWORK value the run talks to and — as before this card — the value step 6 records in
+  // the registry entry: without the test seam it equals contentBaseUrl, so a real run records
+  // its real base URL; under the seam it is the loopback, preserving the seam's own semantics
+  // (see resolveRunBaseUrl and step 6).
+  const contentBaseUrl = resolveRunBaseUrl(dir, args.baseUrl);
+  if (contentBaseUrl !== DEFAULT_BASE_URL) {
+    log(`[0/10] base URL = ${contentBaseUrl} (non-default; recorded in the registry entry).`);
+  }
+  const baseUrl = SANDBOX_BASE_URL ?? contentBaseUrl;
 
   if (!existsSync(dir)) {
     console.error(`directory does not exist: ${dir}`);
@@ -6237,7 +6343,12 @@ async function main(): Promise<void> {
   // 5. stable kit copy
   copyKitToStable();
 
-  // 6. registry
+  // 6. registry — the NETWORK base URL, as before the flag existed: under the test loopback
+  // seam the entry records the seam's loopback so later in-run resolves (step 11's skills
+  // probe via resolveProject) stay on the fake server instead of the real host — that is
+  // the seam's documented semantics and must not change. Without the seam this equals
+  // contentBaseUrl exactly (flag > entry > wire.json > default), so a real run records its
+  // real base URL.
   upsertRegistry(dir, project, envVar, baseUrl);
 
   // 7. project files — MCP registration + skills, scoped to the selected harnesses.
@@ -6245,6 +6356,7 @@ async function main(): Promise<void> {
     harnesses: bareHarnesses,
     skillsScope: bareSkillsScope,
     homeDir: homedir(),
+    baseUrl: contentBaseUrl,
     ...(bareAtomProfile?.atoms.skills !== undefined ? { skillIds: new Set(bareAtomProfile.atoms.skills) } : {}),
   });
 

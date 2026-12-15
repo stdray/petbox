@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { petboxDir, petboxKeysJsonPath } from "./petbox-dir.ts";
+import { loadWireConfig } from "./role-scope.ts";
 import { wireLog } from "./wire-log.ts";
 
 // Class A vs Class Б (bug: wire-silent-failures-invisible): a MISSING registry/keys-store file
@@ -28,7 +29,13 @@ function isEnoent(e: unknown): boolean {
   return typeof e === "object" && e !== null && (e as NodeJS.ErrnoException).code === "ENOENT";
 }
 
-const DEFAULT_BASE_URL = "https://petbox.3po.su";
+// The one source of the default PetBox base URL (card wire-base-url-param): wire.ts and
+// import-sessions.ts import this constant instead of repeating the literal. Resolution chain
+// (one place, resolveProject): registry entry.baseUrl > ~/.petbox/wire.json baseUrl > this
+// default; the `wire --base-url` flag sits above the chain and is applied by writing the
+// registry entry itself, so every consumer (hooks, opencode plugin, pull-memory, status,
+// doctor) sees the same value through this same function.
+export const DEFAULT_BASE_URL = "https://petbox.3po.su";
 
 // A registry entry may carry extra keys written by older kits (e.g. the removed `promptRag` gate) —
 // they are simply ignored here and dropped the next time wire.ts upserts the entry.
@@ -244,7 +251,8 @@ export function resolveProject(dir: string, homeDir: string = homedir()): Resolv
     const apiKey = process.env[best.envVar] || readKeyStore(best.envVar, homeDir, best.project);
     if (!apiKey || apiKey.trim().length === 0) return null;
 
-    const baseUrl = (best.baseUrl && best.baseUrl.trim()) || DEFAULT_BASE_URL;
+    const baseUrl =
+      (best.baseUrl && best.baseUrl.trim()) || loadWireConfig(homeDir).baseUrl || DEFAULT_BASE_URL;
     return {
       project: best.project,
       apiKey,

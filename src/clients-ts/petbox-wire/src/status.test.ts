@@ -761,6 +761,7 @@ test("formatRegistryStatusRow: every verdict reads distinctly", () => {
     legacyLeftovers: [],
     projectRoleFiles: [],
     git: { repo: false, states: [], tracked: 0, ignored: 0, untracked: 0, absent: 0 },
+    baseUrl: "https://petbox.3po.su",
   });
   const stale = formatRegistryStatusRow({
     project: "p2",
@@ -774,6 +775,7 @@ test("formatRegistryStatusRow: every verdict reads distinctly", () => {
     legacyLeftovers: [],
     projectRoleFiles: [],
     git: { repo: false, states: [], tracked: 0, ignored: 0, untracked: 0, absent: 0 },
+    baseUrl: "https://petbox.3po.su",
   });
   const missing = formatRegistryStatusRow({
     project: "p3",
@@ -787,6 +789,7 @@ test("formatRegistryStatusRow: every verdict reads distinctly", () => {
     legacyLeftovers: [],
     projectRoleFiles: [],
     git: { repo: false, states: [], tracked: 0, ignored: 0, untracked: 0, absent: 0 },
+    baseUrl: "https://petbox.3po.su",
   });
   assert.match(ok, /OK/);
   assert.match(stale, /STALE/);

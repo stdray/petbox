@@ -22,7 +22,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, basename } from "node:path";
 import { pathToFileURL } from "node:url";
-import { readRegistry, resolveProject, type ResolvedProject } from "./registry.ts";
+import { DEFAULT_BASE_URL, readRegistry, resolveProject, type ResolvedProject } from "./registry.ts";
 import { buildMessages, readTranscriptCwd, type Msg } from "./transcript.ts";
 import { exitWith, WIRE_EXIT } from "./wire-exit.ts";
 
@@ -77,7 +77,10 @@ function resolveTarget(projectKey?: string): ResolvedProject {
     return {
       project: entry.project,
       apiKey,
-      baseUrl: (entry.baseUrl ?? "https://petbox.3po.su").replace(/\/+$/, ""),
+      // Same chain resolveProject applies (card wire-base-url-param), read straight from the
+      // entry: --project mode resolves by project name, not by cwd prefix, so resolveProject
+      // cannot be reused here; the literal default is now the one shared constant.
+      baseUrl: (entry.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, ""),
       envVar: entry.envVar,
     };
   }
