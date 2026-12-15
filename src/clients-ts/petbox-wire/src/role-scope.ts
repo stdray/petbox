@@ -97,7 +97,19 @@ export function wireConfigPath(homeDir: string = homedir()): string {
 }
 
 function parseMachineBaseUrl(v: unknown, path: string, homeDir: string): string | undefined {
-  if (typeof v !== "string") return undefined;
+  // Absent field = no opinion (undefined): the overwhelmingly normal case, silent. A PRESENT
+  // value of the wrong type is a hand-edit gone wrong — traced like every other invalid value
+  // (Class Б) instead of being dropped in silence, so `doctor`'s wire.log tail can explain
+  // why the machine default is not in effect.
+  if (v === undefined) return undefined;
+  if (typeof v !== "string") {
+    wireLog(
+      "wire-config",
+      `wire.json at ${path}: baseUrl is not a string (${v === null ? "null" : typeof v}) — ignored.`,
+      homeDir,
+    );
+    return undefined;
+  }
   const raw = v.trim();
   if (!raw) return undefined;
   let parsed: URL;

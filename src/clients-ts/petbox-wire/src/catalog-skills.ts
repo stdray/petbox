@@ -156,6 +156,9 @@ export function buildCatalogSkillReports(
     readonly skillsScope?: SkillsScope;
     readonly harnesses?: readonly HarnessId[];
     readonly homeDir?: string;
+    /** Resolved PetBox base URL for {{BASE_URL}} (card wire-base-url-param) — same value the
+     * writer used, so a catalog skill carrying the placeholder compares honestly. */
+    readonly baseUrl?: string;
   } = {},
 ): SkillFileReport[] {
   const reports: SkillFileReport[] = [];
@@ -165,7 +168,7 @@ export function buildCatalogSkillReports(
     if (canRender) {
       try {
         const tpl = readFileSync(join(mat.templatesRoot, mat.spec.dir, "SKILL.md"), "utf8");
-        rendered = ensureManagedMarkerInSkillBody(renderSkillTemplate(tpl, project, workspace ?? "", envVar));
+        rendered = ensureManagedMarkerInSkillBody(renderSkillTemplate(tpl, project, workspace ?? "", envVar, opts.baseUrl));
       } catch {
         rendered = undefined; // unreadable catalog payload — reported as "unknown", never as a match
       }
@@ -183,7 +186,9 @@ export function buildCatalogSkillReports(
         if (canRender) {
           try {
             const assetTpl = readFileSync(join(mat.templatesRoot, mat.spec.dir, assetName), "utf8");
-            assetRendered = ensureManagedMarkerInSkillAsset(renderSkillTemplate(assetTpl, project, workspace ?? "", envVar));
+            assetRendered = ensureManagedMarkerInSkillAsset(
+              renderSkillTemplate(assetTpl, project, workspace ?? "", envVar, opts.baseUrl),
+            );
           } catch {
             assetRendered = undefined;
           }

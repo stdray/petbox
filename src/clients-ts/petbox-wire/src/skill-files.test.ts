@@ -44,6 +44,7 @@ import {
   readDigestMode,
   readPetboxProvenance,
 } from "./origin-marker.ts";
+import { DEFAULT_BASE_URL } from "./registry.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TEMPLATES_ROOT = join(HERE, "templates");
@@ -132,6 +133,7 @@ test("{{PROJECT}} is substituted everywhere; no template placeholder survives re
       assert.ok(!body.includes("{{PROJECT}}"), `${spec.dir}: unresolved {{PROJECT}} placeholder`);
       assert.ok(!body.includes("{{WORKSPACE}}"), `${spec.dir}: unresolved {{WORKSPACE}} placeholder`);
       assert.ok(!body.includes("{{ENV_VAR}}"), `${spec.dir}: unresolved {{ENV_VAR}} placeholder`);
+      assert.ok(!body.includes("{{BASE_URL}}"), `${spec.dir}: unresolved {{BASE_URL}} placeholder`);
     }
     const petboxBody = readFileSync(join(dir, ".claude", "skills", "petbox", "SKILL.md"), "utf8");
     assert.ok(petboxBody.includes("hellopet"), "petbox skill must carry the project key");
@@ -164,6 +166,69 @@ test("petbox-write-economy: blob-upload snippet carries the passed-in env var, n
   );
   assert.ok(!rendered.includes("PETBOX_API_KEY"), "must not fall back to the $system-only literal");
   assert.ok(!rendered.includes("{{ENV_VAR}}"), "must not leave the placeholder unresolved");
+});
+
+// Card wire-base-url-param P1: the delivered skill templates carried the prod host as a LITERAL
+// (petbox-write-economy's bodyRef curl/Invoke-RestMethod snippets and petbox's MCP/UI prose), so
+// a project wired with `--base-url http://lan-box:5000` shipped its agent a skill telling it to
+// POST the project's key to https://petbox.3po.su. {{BASE_URL}} replaces the literal; with no
+// resolved value the renderer falls back to DEFAULT_BASE_URL and produces the SAME bytes the
+// literal used to.
+test("{{BASE_URL}}: a custom baseUrl reaches the delivered skill bodies; the default render is byte-identical to the old literal", () => {
+  const CUSTOM = "http://192.168.1.10:5000";
+  const weTpl = readFileSync(join(TEMPLATES_ROOT, "petbox-write-economy", "SKILL.md"), "utf8");
+  const petboxTpl = readFileSync(join(TEMPLATES_ROOT, "petbox", "SKILL.md"), "utf8");
+  assert.ok(
+    weTpl.includes("{{BASE_URL}}/api/blobs/{{PROJECT}}"),
+    "write-economy must carry the placeholder in both upload snippets, not a literal host",
+  );
+  assert.ok(!weTpl.includes("petbox.3po.su"), "no prod host literal may remain in the write-economy template");
+  assert.ok(!petboxTpl.includes("petbox.3po.su"), "no prod host literal may remain in the petbox template");
+
+  // Custom baseUrl (the --base-url value a project was wired with): the rendered body follows it
+  // and never mentions the prod host.
+  const weCustom = renderSkillTemplate(weTpl, "kek-devices", "unused", ENV_VAR, CUSTOM);
+  assert.ok(
+    weCustom.includes(`${CUSTOM}/api/blobs/kek-devices`),
+    `write-economy upload URL must follow the resolved baseUrl:\n${weCustom}`,
+  );
+  assert.ok(weCustom.includes(`-Uri "${CUSTOM}/api/blobs/kek-devices"`), "PowerShell snippet follows it too");
+  assert.ok(!weCustom.includes("petbox.3po.su"), "custom-baseUrl render must not mention the prod host");
+  assert.ok(!weCustom.includes("{{BASE_URL}}"), "placeholder must not survive the render");
+  const petboxCustom = renderSkillTemplate(petboxTpl, "kek-devices", "ws-x", ENV_VAR, CUSTOM);
+  assert.ok(
+    petboxCustom.includes(`(server \`petbox\`, ${CUSTOM})`),
+    `petbox MCP prose must name the resolved host:\n${petboxCustom.slice(0, 600)}`,
+  );
+  assert.ok(petboxCustom.includes(`${CUSTOM}/ui/ws-x/kek-devices`), "petbox UI link follows the resolved host");
+  assert.ok(!petboxCustom.includes("petbox.3po.su"), "custom-baseUrl petbox render must not mention the prod host");
+
+  // Default render: BYTE-IDENTICAL to the pre-placeholder template — the placeholder substituted
+  // back to the literal prod host resolves to exactly those old bytes.
+  assert.equal(DEFAULT_BASE_URL, "https://petbox.3po.su");
+  const legacyBytes = (tpl: string, project: string, workspace: string, envVar: string): string =>
+    tpl
+      .split("{{BASE_URL}}")
+      .join("https://petbox.3po.su")
+      .split("{{PROJECT}}")
+      .join(project)
+      .split("{{WORKSPACE}}")
+      .join(workspace)
+      .split("{{ENV_VAR}}")
+      .join(envVar);
+  const weDefault = renderSkillTemplate(weTpl, "kek-devices", "unused", ENV_VAR);
+  assert.equal(weDefault, legacyBytes(weTpl, "kek-devices", "unused", ENV_VAR), "default write-economy render must be byte-identical to the old literal template");
+  assert.equal(
+    weDefault,
+    renderSkillTemplate(weTpl, "kek-devices", "unused", ENV_VAR, DEFAULT_BASE_URL),
+    "absent baseUrl and explicit DEFAULT_BASE_URL must render the same bytes",
+  );
+  assert.ok(weDefault.includes("https://petbox.3po.su/api/blobs/kek-devices"), "default render carries the prod host through the placeholder");
+  assert.equal(
+    renderSkillTemplate(petboxTpl, "kek-devices", "ws-x", ENV_VAR),
+    legacyBytes(petboxTpl, "kek-devices", "ws-x", ENV_VAR),
+    "default petbox render must be byte-identical to the old literal template",
+  );
 });
 
 test("petbox-methodology skill: identical across two different projects except for the substituted key", () => {

@@ -22,13 +22,13 @@ are writing anything that is not plain ASCII.
 Upload text once, then pass a short reference instead of retyping the text into the call:
 
 ```
-curl -sS -X POST "https://petbox.3po.su/api/blobs/{{PROJECT}}" \
+curl -sS -X POST "{{BASE_URL}}/api/blobs/{{PROJECT}}" \
   --data-binary @report.md \
   -H "X-Api-Key: ${{ENV_VAR}}"
 ```
 ```
 # PowerShell
-Invoke-RestMethod -Method Post -Uri "https://petbox.3po.su/api/blobs/{{PROJECT}}" `
+Invoke-RestMethod -Method Post -Uri "{{BASE_URL}}/api/blobs/{{PROJECT}}" `
   -InFile report.md -Headers @{ "X-Api-Key" = $env:{{ENV_VAR}} }
 ```
 

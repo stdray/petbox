@@ -101,7 +101,11 @@ function startFakeServer(definition: AgentDefinition, workspace: string | undefi
 // the env var it reads back from THIS registry entry (resolvedForSkillCheck.envVar in wire.ts), so
 // a fixture written with a different name would show as spurious drift — same failure mode the
 // bug this test suite guards against (write-economy-skill-hardcodes-system-key-env) produces for
-// real, just inverted (test fixture vs. hand-written skill body).
+// real, just inverted (test fixture vs. hand-written skill body). The same applies to baseUrl
+// (card wire-base-url-param): doctor renders {{BASE_URL}} from the registry entry's loopback
+// fake.baseUrl, so every fixture below passes `baseUrl: fake.baseUrl` to writeSkillFiles —
+// omitting it renders the prod default and doctor reports the petbox / write-economy skills as
+// spuriously DRIFTED.
 const DOCTOR_SKILL_TEST_ENV_VAR = "PETBOX_DOCTOR_SKILL_TEST_API_KEY";
 
 function writeOnlineRegistry(homeDir: string, projectDir: string, project: string, baseUrl: string): void {
@@ -176,6 +180,7 @@ test("doctor (online, workspace resolved) reports NO drift when every materializ
       skillsScope: "project",
       harnesses: ["claude-code"],
       homeDir,
+      baseUrl: fake.baseUrl,
     });
 
     const { stdout, stderr, status } = await runDoctorOnline(projectDir, homeDir, ["--skills-scope", "project"]);
@@ -207,6 +212,7 @@ test("doctor (online) names a foreign (BLOCKED) skill file distinctly from one t
       skillsScope: "project",
       harnesses: ["claude-code"],
       homeDir,
+      baseUrl: fake.baseUrl,
     });
 
     // A real user file: no origin marker, unrelated content.
@@ -259,6 +265,7 @@ test("doctor (online) catches drift in an extraFiles sibling asset (validate-bod
       skillsScope: "project",
       harnesses: ["claude-code"],
       homeDir,
+      baseUrl: fake.baseUrl,
     });
 
     // Before the fix, checkSkillFile/buildSkillReports only ever looked at SKILL.md — a

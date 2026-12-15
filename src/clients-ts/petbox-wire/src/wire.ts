@@ -1392,7 +1392,7 @@ async function runDoctor(argv: string[]): Promise<void> {
         resolvedForSkillCheck.project,
         probe.workspace,
         resolvedForSkillCheck.envVar,
-        { skillsScope: doctorSkillsScope, homeDir: homedir() },
+        { skillsScope: doctorSkillsScope, homeDir: homedir(), baseUrl: resolvedForSkillCheck.baseUrl },
       );
       // Catalog skills (phase 5, reviewer P2-2): buildSkillReports iterates PROJECT_SKILLS, so a
       // materialized CATALOG skill was invisible to this check — doctor said "every materialized
@@ -1415,7 +1415,7 @@ async function runDoctor(argv: string[]): Promise<void> {
             resolvedForSkillCheck.project,
             probe.workspace,
             resolvedForSkillCheck.envVar,
-            { skillsScope: doctorSkillsScope, homeDir: homedir() },
+            { skillsScope: doctorSkillsScope, homeDir: homedir(), baseUrl: resolvedForSkillCheck.baseUrl },
           ),
         );
       } catch (e) {
@@ -1729,6 +1729,8 @@ function preloadContextForApply(opts: {
   readonly project?: string | undefined;
   readonly workspace?: string | undefined;
   readonly envVar?: string | undefined;
+  /** Resolved PetBox base URL for {{BASE_URL}} (card wire-base-url-param); absent = default. */
+  readonly baseUrl?: string | undefined;
   readonly skillsStepSkippedReason?: string | undefined;
 }): PreloadRenderContext {
   const base: PreloadRenderContext = {
@@ -1740,6 +1742,7 @@ function preloadContextForApply(opts: {
     skillsStepSkippedReason: opts.skillsStepSkippedReason,
     workspace: opts.workspace,
     envVar: opts.envVar ?? "PETBOX_API_KEY",
+    baseUrl: opts.baseUrl,
   };
   if (opts.atomProfile === undefined || opts.atomProfile.atoms.skills === undefined) return base;
   const layers = buildAtomLayers({
@@ -2135,6 +2138,7 @@ async function performApply(opts: {
       roles: rolesData,
       project: resolvedForSkills?.project ?? undefined,
       envVar: resolvedForSkills?.envVar ?? "PETBOX_API_KEY",
+      baseUrl: resolvedForSkills?.baseUrl ?? undefined,
       skillsStepSkippedReason: skillsStepSkipReason,
     });
     // Probe early whenever a role preloads (not only when a body needs {{WORKSPACE}}):
@@ -2365,6 +2369,7 @@ async function performApply(opts: {
           skillsScope: effectiveSkillsScope,
           harnesses: effectiveHarnesses,
           homeDir: homedir(),
+          baseUrl: resolvedForSkills.baseUrl,
         },
       );
       if (reportSkillOutcomes(emit, skillOutcomes)) clobberBlocked = true;
@@ -2409,6 +2414,7 @@ async function performApply(opts: {
               skillsScope: effectiveSkillsScope,
               harnesses: effectiveHarnesses,
               homeDir: homedir(),
+              baseUrl: resolvedForSkills.baseUrl,
             },
           );
           if (reportSkillOutcomes(emit, catOutcomes)) clobberBlocked = true;
@@ -5297,6 +5303,8 @@ function writeProjectFiles(
       ...(opts.skillsScope !== undefined ? { skillsScope: opts.skillsScope } : {}),
       ...(opts.harnesses !== undefined ? { harnesses: opts.harnesses } : {}),
       ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
+      // {{BASE_URL}} in delivered skills = the same resolved value the MCP configs above got.
+      ...(opts.baseUrl !== undefined ? { baseUrl: opts.baseUrl } : {}),
     }),
   );
 }

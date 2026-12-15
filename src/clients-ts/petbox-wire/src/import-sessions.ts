@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import { join, basename } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_BASE_URL, readRegistry, resolveProject, type ResolvedProject } from "./registry.ts";
+import { loadWireConfig } from "./role-scope.ts";
 import { buildMessages, readTranscriptCwd, type Msg } from "./transcript.ts";
 import { exitWith, WIRE_EXIT } from "./wire-exit.ts";
 
@@ -67,8 +68,9 @@ function parseArgs(argv: string[]): Args {
 }
 
 // The target: --project finds the registry entry by project key; otherwise the cwd
-// resolves like the hooks do.
-function resolveTarget(projectKey?: string): ResolvedProject {
+// resolves like the hooks do. Exported for a unit test of the baseUrl chain (card
+// wire-base-url-param) — the module's main() stays behind the invokedDirectly guard.
+export function resolveTarget(projectKey?: string): ResolvedProject {
   if (projectKey) {
     const entry = readRegistry().find((e) => e.project === projectKey);
     if (!entry) throw new Error(`project '${projectKey}' not found in ~/.petbox/projects.json`);
@@ -77,10 +79,13 @@ function resolveTarget(projectKey?: string): ResolvedProject {
     return {
       project: entry.project,
       apiKey,
-      // Same chain resolveProject applies (card wire-base-url-param), read straight from the
-      // entry: --project mode resolves by project name, not by cwd prefix, so resolveProject
-      // cannot be reused here; the literal default is now the one shared constant.
-      baseUrl: (entry.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, ""),
+      // Same chain resolveProject applies (card wire-base-url-param): the entry's own baseUrl,
+      // else the machine default from ~/.petbox/wire.json, else the built-in default. Read
+      // here rather than through resolveProject because --project mode resolves by project
+      // NAME, not by cwd prefix (resolveProject matches directories and also refuses when the
+      // key is missing, which this caller has already checked itself) — so every leg of the
+      // chain is spelled out again here instead of borrowed.
+      baseUrl: (entry.baseUrl ?? loadWireConfig().baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, ""),
       envVar: entry.envVar,
     };
   }

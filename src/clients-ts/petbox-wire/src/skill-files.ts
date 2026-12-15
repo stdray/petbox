@@ -36,6 +36,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, writeFileS
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { HARNESS_IDS, type HarnessId } from "./harness-capabilities.ts";
+import { DEFAULT_BASE_URL } from "./registry.ts";
 import { cleanupLegacyArtifact, writeArtifact, type LegacyCleanupOutcome } from "./apply-write.ts";
 import {
   hasPetboxMarker,
@@ -161,14 +162,16 @@ export const PROJECT_SKILLS: SkillTemplateSpec[] = [
 //
 // A skill is PROJECT-SCOPED when its rendered body is per-project by construction: the spec
 // declares `needsWorkspace`, OR its template (SKILL.md / sibling assets) actually carries a
-// {{PROJECT}} / {{WORKSPACE}} / {{ENV_VAR}} placeholder. The flag alone is NOT the truth —
-// `petbox-methodology`, `petbox-write-economy` and `petbox-node-authoring` declare
-// `needsWorkspace: false` yet bake a project key / env-var name into every rendered copy, so
-// a HOME-surface copy rendered for project A would silently lie inside project B. Placeholder
-// presence is the honest test; the flag is kept as the declared-intent fallback when a
-// template cannot be read.
+// {{PROJECT}} / {{WORKSPACE}} / {{ENV_VAR}} / {{BASE_URL}} placeholder. The flag alone is NOT
+// the truth — `petbox-methodology`, `petbox-write-economy` and `petbox-node-authoring`
+// declare `needsWorkspace: false` yet bake a project key / env-var name into every rendered
+// copy, so a HOME-surface copy rendered for project A would silently lie inside project B.
+// {{BASE_URL}} (card wire-base-url-param) belongs to the same set for the same reason: a
+// project wired to a non-default server would otherwise get a HOME copy pointing at the
+// default host. Placeholder presence is the honest test; the flag is kept as the
+// declared-intent fallback when a template cannot be read.
 
-export const SKILL_PLACEHOLDER_RE = /\{\{(PROJECT|WORKSPACE|ENV_VAR)\}\}/;
+export const SKILL_PLACEHOLDER_RE = /\{\{(PROJECT|WORKSPACE|ENV_VAR|BASE_URL)\}\}/;
 
 const projectScopedCache = new Map<string, boolean>();
 
@@ -335,9 +338,18 @@ export function describeSkillSurfaces(spec: SkillTemplateSpec, projectDir: strin
   return `${spec.dir}: ${parts.join(" | ")}${note}`;
 }
 
-// Substitute {{PROJECT}}, {{WORKSPACE}} and {{ENV_VAR}}. Safe to call uniformly even for a
+// Substitute {{PROJECT}}, {{WORKSPACE}}, {{ENV_VAR}} and {{BASE_URL}}. Safe to call uniformly even for a
 // template that has none of these placeholders — replace() on a pattern with zero matches is a
 // no-op.
+//
+// {{BASE_URL}} (card wire-base-url-param) is the resolved PetBox server base URL for THIS
+// project — the same value the MCP configs are built from (flag > registry entry > wire.json
+// machine default > DEFAULT_BASE_URL), never a hardcoded prod host: a delivered skill that
+// told an agent `curl https://petbox.3po.su/api/blobs/...` with the project key on a
+// `--base-url`-wired machine pointed that key at a server the project does not use. The
+// parameter defaults to DEFAULT_BASE_URL so every caller that has no resolution in hand (and
+// every test fixture) renders BYTE-IDENTICAL to what the templates carried as a literal
+// before the placeholder existed.
 //
 // {{ENV_VAR}} (bug: write-economy-skill-hardcodes-system-key-env) is the name of the env var THIS
 // wire actually persisted for THIS project (wire.ts step 1's `envVar`, threaded down from
@@ -347,11 +359,18 @@ export function describeSkillSurfaces(spec: SkillTemplateSpec, projectDir: strin
 // (e.g. `$PETBOX_API_KEY`) is silently wrong for every project except the one whose default
 // happens to render that exact name — verified live: `$PETBOX_API_KEY` against a non-`$system`
 // project's /api/blobs endpoint is a 403, the project's own `PETBOX_<SLUG>_API_KEY` is a 200.
-export function renderSkillTemplate(tpl: string, project: string, workspace: string, envVar: string): string {
+export function renderSkillTemplate(
+  tpl: string,
+  project: string,
+  workspace: string,
+  envVar: string,
+  baseUrl: string = DEFAULT_BASE_URL,
+): string {
   return tpl
     .replace(/\{\{PROJECT\}\}/g, project)
     .replace(/\{\{WORKSPACE\}\}/g, workspace)
-    .replace(/\{\{ENV_VAR\}\}/g, envVar);
+    .replace(/\{\{ENV_VAR\}\}/g, envVar)
+    .replace(/\{\{BASE_URL\}\}/g, baseUrl);
 }
 
 /**
@@ -570,13 +589,16 @@ export function writeSkillFiles(
     readonly harnesses?: readonly HarnessId[];
     /** HOME root for user surfaces. Default homedir(); tests pass their sandbox home. */
     readonly homeDir?: string;
+    /** Resolved PetBox base URL for {{BASE_URL}} (card wire-base-url-param). Absent =
+     * DEFAULT_BASE_URL — the byte-identical default every pre-existing caller got. */
+    readonly baseUrl?: string;
   } = {},
 ): SkillWriteResult {
   const writes: SkillWriteOutcome[] = [];
   const cleanups: SkillCleanupOutcome[] = [];
   for (const spec of specs) {
     const tpl = readFileSync(join(templatesRoot, spec.dir, "SKILL.md"), "utf8");
-    const renderedRaw = renderSkillTemplate(tpl, project, workspace, envVar);
+    const renderedRaw = renderSkillTemplate(tpl, project, workspace, envVar, opts.baseUrl);
     const rendered = spec.ensureManagedMarker ? ensureManagedMarkerInSkillBody(renderedRaw) : renderedRaw;
     const legacyRendered = stripMarkerLine(rendered);
     const targets = skillTargetsFor(spec, dir, {
@@ -600,7 +622,7 @@ export function writeSkillFiles(
       // {{PROJECT}}/{{WORKSPACE}}/{{ENV_VAR}} substitution as SKILL.md (a no-op for a template with none).
       for (const assetName of spec.extraFiles ?? []) {
         const assetTpl = readFileSync(join(templatesRoot, spec.dir, assetName), "utf8");
-        const assetRenderedRaw = renderSkillTemplate(assetTpl, project, workspace, envVar);
+        const assetRenderedRaw = renderSkillTemplate(assetTpl, project, workspace, envVar, opts.baseUrl);
         const assetRendered = spec.ensureManagedMarker ? ensureManagedMarkerInSkillAsset(assetRenderedRaw) : assetRenderedRaw;
         const assetPath = join(surfaceRoot, spec.dir, assetName);
         writes.push(
@@ -729,6 +751,9 @@ export function buildSkillReports(
     readonly skillsScope?: SkillsScope;
     readonly harnesses?: readonly HarnessId[];
     readonly homeDir?: string;
+    /** Resolved base URL the expected body is rendered with (card wire-base-url-param) —
+     * MUST be the same value the writer used, or a custom-base-url project reads DRIFTED. */
+    readonly baseUrl?: string;
   } = {},
 ): SkillFileReport[] {
   const reports: SkillFileReport[] = [];
@@ -738,7 +763,7 @@ export function buildSkillReports(
     if (canRender) {
       try {
         const tpl = readFileSync(join(templatesRoot, spec.dir, "SKILL.md"), "utf8");
-        rendered = renderSkillTemplate(tpl, project, workspace ?? "", envVar);
+        rendered = renderSkillTemplate(tpl, project, workspace ?? "", envVar, opts.baseUrl);
       } catch {
         rendered = undefined;
       }
@@ -763,7 +788,7 @@ export function buildSkillReports(
         if (canRender) {
           try {
             const assetTpl = readFileSync(join(templatesRoot, spec.dir, assetName), "utf8");
-            assetRendered = renderSkillTemplate(assetTpl, project, workspace ?? "", envVar);
+            assetRendered = renderSkillTemplate(assetTpl, project, workspace ?? "", envVar, opts.baseUrl);
           } catch {
             assetRendered = undefined;
           }

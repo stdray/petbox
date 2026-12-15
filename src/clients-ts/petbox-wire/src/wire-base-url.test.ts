@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DEFAULT_BASE_URL, resolveProject } from "./registry.ts";
 import { loadWireConfig, wireConfigPath } from "./role-scope.ts";
+import { resolveTarget } from "./import-sessions.ts";
 import { readWireLogTail } from "./wire-log.ts";
 import { makeGitWorkingTree } from "./test-git-tree.ts";
 import { WIRE_EXIT } from "./wire-exit.ts";
@@ -157,6 +158,30 @@ test("wire --base-url: registry entry + all three MCP configs target the flag's 
     assert.equal(pi.type, "http");
     assert.equal(pi.url, `${fake.baseUrl}/mcp`, "pi url follows --base-url");
     assert.equal(pi.headers["X-Api-Key"], `\${${ENV_VAR}}`, "pi header form unchanged");
+
+    // Delivered skill bodies (reviewer P1): the templates no longer carry the prod host as a
+    // literal — {{BASE_URL}} renders to the SAME resolved base URL the MCP configs got, so
+    // the agent's own skill never sends the project key to a host the project is not wired to.
+    const writeEconomySkill = readFileSync(
+      join(projectDir, ".claude", "skills", "petbox-write-economy", "SKILL.md"),
+      "utf8",
+    );
+    assert.ok(
+      writeEconomySkill.includes(`${fake.baseUrl}/api/blobs/`),
+      `delivered petbox-write-economy skill must upload to the flag's host. Full output:\n${run.out}`,
+    );
+    assert.ok(
+      !writeEconomySkill.includes("petbox.3po.su"),
+      "the delivered write-economy skill must not name the prod host on a --base-url run",
+    );
+    const petboxSkill = readFileSync(join(projectDir, ".claude", "skills", "petbox", "SKILL.md"), "utf8");
+    assert.ok(
+      petboxSkill.includes(`(server \`petbox\`, ${fake.baseUrl})`),
+      "delivered petbox skill must name the flag's host in its MCP prose",
+    );
+    assert.ok(petboxSkill.includes(`${fake.baseUrl}/ui/`), "delivered petbox skill UI link follows the flag");
+    assert.ok(!petboxSkill.includes("petbox.3po.su"), "delivered petbox skill must not mention the prod host");
+    assert.ok(!petboxSkill.includes("{{BASE_URL}}"), "no {{BASE_URL}} placeholder may survive into a delivered file");
 
     // Exit 0 itself proves the network leg hit the FLAG's server: validateKey aborts the
     // run (hard) unless the server it reached answered 200 for this key, and only the
@@ -429,6 +454,99 @@ test("status/doctor: one line in the existing report names the effective base UR
 });
 
 // ---- 6. help surface --------------------------------------------------------------------------
+
+// ---- 7. P2a: import-sessions --project mode follows the same chain (no cwd resolve) --------
+
+test("import-sessions resolveTarget(--project): entry.baseUrl > wire.json baseUrl > DEFAULT", () => {
+  const saved = {
+    USERPROFILE: process.env["USERPROFILE"],
+    HOME: process.env["HOME"],
+    HOMEDRIVE: process.env["HOMEDRIVE"],
+    HOMEPATH: process.env["HOMEPATH"],
+  };
+  const restore = (): void => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    delete process.env[ENV_VAR];
+  };
+  const homeWith = (machineBaseUrl?: string, entryBaseUrl?: string): string => {
+    const home = freshDir("petbox-baseurl-import-" );
+    const petbox = join(home, ".petbox");
+    mkdirSync(petbox, { recursive: true });
+    const entry: Record<string, string> = { prefix: home, project: PROJECT, envVar: ENV_VAR };
+    if (entryBaseUrl !== undefined) entry["baseUrl"] = entryBaseUrl;
+    writeFileSync(join(petbox, "projects.json"), JSON.stringify({ entries: [entry] }), "utf8");
+    if (machineBaseUrl !== undefined) {
+      writeFileSync(join(petbox, "wire.json"), JSON.stringify({ roleScope: "project", baseUrl: machineBaseUrl }), "utf8");
+    }
+    process.env["USERPROFILE"] = home;
+    process.env["HOME"] = home;
+    process.env["HOMEDRIVE"] = "";
+    process.env["HOMEPATH"] = "";
+    process.env[ENV_VAR] = "literal-key";
+    return home;
+  };
+  try {
+    // wire.json only: the machine default leg applies (the P2a fix).
+    const h1 = homeWith("http://machine-import:7100/");
+    try {
+      assert.equal(resolveTarget(PROJECT).baseUrl, "http://machine-import:7100", "wire.json baseUrl applies in --project mode");
+    } finally {
+      restore();
+      rmSync(h1, { recursive: true, force: true });
+    }
+    // entry wins over wire.json.
+    const h2 = homeWith("http://machine-import:7100", "http://entry-import:7200");
+    try {
+      assert.equal(resolveTarget(PROJECT).baseUrl, "http://entry-import:7200", "the entry baseUrl beats the machine default here too");
+    } finally {
+      restore();
+      rmSync(h2, { recursive: true, force: true });
+    }
+    // neither: the built-in default.
+    const h3 = homeWith();
+    try {
+      assert.equal(resolveTarget(PROJECT).baseUrl, DEFAULT_BASE_URL, "no entry baseUrl, no wire.json → DEFAULT_BASE_URL");
+    } finally {
+      restore();
+      rmSync(h3, { recursive: true, force: true });
+    }
+  } finally {
+    restore();
+  }
+});
+
+// ---- 8. P2b: a non-string baseUrl in wire.json is traced like every other invalid value ----
+
+test("loadWireConfig: a non-string baseUrl is ignored WITH a Class-Б wire.log trace (absent stays silent)", () => {
+  const home = freshDir("petbox-baseurl-wrongtype-");
+  try {
+    mkdirSync(join(home, ".petbox"), { recursive: true });
+    writeFileSync(wireConfigPath(home), JSON.stringify({ roleScope: "project", baseUrl: 12345 }), "utf8");
+    const cfg = loadWireConfig(home);
+    assert.equal(cfg.roleScope, "project", "roleScope still reads normally");
+    assert.equal(cfg.baseUrl, undefined, "a non-string baseUrl is ignored");
+    assert.match(
+      readWireLogTail(20, home).join("\n"),
+      /wire\.json.*baseUrl is not a string \(number\) — ignored/i,
+      "a wrong-type baseUrl must leave a trace, same as a non-URL string",
+    );
+    // Absent field = no opinion, NO trace.
+    const home2 = freshDir("petbox-baseurl-absent-");
+    try {
+      mkdirSync(join(home2, ".petbox"), { recursive: true });
+      writeFileSync(wireConfigPath(home2), JSON.stringify({ roleScope: "project" }), "utf8");
+      assert.equal(loadWireConfig(home2).baseUrl, undefined);
+      assert.deepEqual(readWireLogTail(20, home2), [], "an absent baseUrl field is silence, not corruption");
+    } finally {
+      rmSync(home2, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("help: the wire topic carries --base-url (synopsis, paragraph, local example)", () => {
   const env = sandboxEnv(freshDir("petbox-baseurl-help-home-"));

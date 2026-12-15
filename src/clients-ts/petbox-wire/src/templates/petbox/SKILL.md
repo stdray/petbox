@@ -5,9 +5,9 @@ description: Shared task boards, memory and session plans for this project via t
 petbox-digest: auto
 ---
 
-This project is connected to a PetBox instance over MCP (server `petbox`, https://petbox.3po.su).
+This project is connected to a PetBox instance over MCP (server `petbox`, {{BASE_URL}}).
 Pass projectKey "{{PROJECT}}" in every call (the key is scoped to the {{PROJECT}} project;
-boards/memory/sessions live at https://petbox.3po.su/ui/{{WORKSPACE}}/{{PROJECT}}).
+boards/memory/sessions live at {{BASE_URL}}/ui/{{WORKSPACE}}/{{PROJECT}}).
 
 **Tool naming:** the base verbs are underscore-delimited (`tasks_upsert`, `memory_search`, …).
 In opencode the MCP tools are `petbox_<verb>` (e.g. `petbox_tasks_upsert`, `petbox_memory_search`);

@@ -65,6 +65,9 @@ export type PreloadRenderContext = {
   /** Resolved workspace, or undefined when unresolved (offline / probe failed / user scope). */
   readonly workspace?: string | undefined;
   readonly envVar?: string | undefined;
+  /** Resolved PetBox base URL for {{BASE_URL}} (card wire-base-url-param). Absent =
+   * DEFAULT_BASE_URL — the byte-identical default the templates carried before the placeholder. */
+  readonly baseUrl?: string | undefined;
   /** Atom layers for catalog-skill sources + the delivered set. Absent = kit only. */
   readonly layers?: readonly AtomLayer[] | undefined;
   /** Raw source bodies by skill id (rendered through renderSkillTemplate like any template). */
@@ -252,7 +255,7 @@ export function loadPreloadSkillBody(id: string, ctx: PreloadRenderContext = {})
         `(offline / probe failed / user scope) — refusing to inline a body with an empty workspace`,
     );
   }
-  const rendered = renderSkillTemplate(raw, ctx.project ?? "", ctx.workspace ?? "", ctx.envVar ?? "PETBOX_API_KEY");
+  const rendered = renderSkillTemplate(raw, ctx.project ?? "", ctx.workspace ?? "", ctx.envVar ?? "PETBOX_API_KEY", ctx.baseUrl);
   return ensureManagedMarker ? ensureManagedMarkerInSkillBody(rendered) : rendered;
 }
 
