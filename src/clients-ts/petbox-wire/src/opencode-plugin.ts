@@ -121,6 +121,7 @@ import {
   tryLoadPreloadRuntime,
   type PreloadRuntimeFile,
 } from "./preloads.ts";
+import { wireLog } from "./wire-log.ts";
 
 // ---------------------------------------------------------------------------------------------
 // SHARED (version-independent) resolution and system-prompt block construction. Both the V1
@@ -543,10 +544,21 @@ export async function registerOpencodeChainHooks(
           map.set(`${m.providerID}/${m.id}`, new Set(vars));
         }
         variantsByModel = map;
+      } else {
+        console.error(
+          `[petbox-chains] model list UNREADABLE — ctx.model.list() returned ${models === null ? "null" : typeof models} instead of an array; candidate variants pass through unvalidated.`,
+        );
       }
-    } catch {
+    } catch (err) {
       variantsByModel = null;
+      console.error(
+        `[petbox-chains] model list UNREADABLE — ctx.model.list() threw (${err instanceof Error ? err.message : String(err)}); candidate variants pass through unvalidated.`,
+      );
     }
+  } else {
+    console.error(
+      "[petbox-chains] model list UNREADABLE — ctx.model.list() is not available on this plugin API; candidate variants pass through unvalidated.",
+    );
   }
   const effective = new Map<string, ChainRuntimeAgent>();
   for (const [agentId, entry] of Object.entries(runtime.agents)) {
@@ -554,15 +566,21 @@ export async function registerOpencodeChainHooks(
       if (c.variant === undefined || variantsByModel === null) return c;
       const declared = variantsByModel.get(`${c.providerID}/${c.id}`);
       if (declared === undefined || declared.has(c.variant)) return c;
+      // A silently dropped thinking level is a hidden degradation of the role's
+      // definition — say it out loud, once per dropped candidate, at registration.
+      console.error(
+        `[petbox-chains] variant DROPPED agent=petbox-${agentId} chain=${entry.chainId} candidate=${c.providerID}/${c.id} variant=${c.variant} — that model declares no such thinking level (declared: ${declared.size > 0 ? [...declared].join(",") : "none"}); the candidate is sent without a variant (model default applies).`,
+      );
       return { providerID: c.providerID, id: c.id };
     });
     effective.set(agentId, { ...entry, candidates });
   }
   // Runtime keys are roles.json role slugs; opencode agent ids are the emitted names
-  // (`petbox-<slug>`, agent-definition.ts emittedRoleName) — accept both spellings.
+  // (`petbox-<slug>`, agent-definition.ts emittedRoleName) — only emitted petbox-<slug>
+  // names match, like the preload hook.
   const lookup = (agent: unknown): ChainRuntimeAgent | undefined => {
-    if (typeof agent !== "string" || !agent) return undefined;
-    return effective.get(agent) ?? effective.get(agent.replace(/^petbox-/, "")) ?? effective.get(`petbox-${agent}`);
+    if (typeof agent !== "string" || !agent.startsWith("petbox-")) return undefined;
+    return effective.get(agent.slice("petbox-".length));
   };
   const triggersOf = (entry: ChainRuntimeAgent): readonly string[] => entry.triggers ?? ["user", "retry"];
   const itemsOf = (entry: ChainRuntimeAgent) =>
@@ -575,12 +593,11 @@ export async function registerOpencodeChainHooks(
   // Manual override: reset only while the current model is a chain candidate (providerID+id;
   // variant keeps the existing exact-match role in the already-at-chain[0] check below). A
   // current model outside the chain is a manual user switch — no-op (debug line), never clobber.
-  // Synthetic prompts: the installed v2 SessionPrompt type (@opencode/plugin 2.0.12) is
-  // {sessionID, messageID, prompt:{text,files?,agents?,skills?}, metadata?, delivery} — there is
-  // NO synthetic flag (synthetic exists only as a message/inbox type, not on this hook event),
-  // so a synthetic prompt (e.g. a subagent result) is indistinguishable from a user turn here
-  // and CAN reset — partially mitigated by the in-chain rule above: outside the chain, even a
-  // synthetic prompt no-ops.
+  // Synthetic prompts do NOT reset here — measured against the opencode v2.5.1 sources: the
+  // "prompt" hook fires only in session.prompt (real input from TUI / SDK / automation), while
+  // a synthetic prompt (e.g. a subagent result) enters through SessionInbox.admit with NO hook
+  // — so it never reaches this callback. The in-chain rule above still guards a manual override
+  // (outside the chain nothing is touched, real turn or not).
   await ctx.session.hook("prompt", async (event: any) => {
     try {
       if (typeof ctx.session.get !== "function" || typeof event?.sessionID !== "string") return;
@@ -713,58 +730,103 @@ export async function registerOpencodePreloadHooks(
   // Body cache, loaded lazily on first matching request and kept for the plugin
   // instance's life (skills are static per opencode process). `byName` covers skill
   // infos whose runtime id differs from the kit id the runtime file carries.
-  let bodiesPromise: Promise<ReadonlyMap<string, string>> | null = null;
+  //
+  // Failure is NOT cached forever: if every consulted SkillDomain call threw, the read is
+  // retried on the next matching request, up to LOAD_RETRY_BUDGET times; once the budget is
+  // spent the empty result IS cached for good, so a permanently broken domain costs one loud
+  // line and one read per session instead of a read per request. A SUCCESSFUL list that
+  // honestly returns nothing is cached immediately — an empty map from a working domain is an
+  // answer, not a failure.
+  const LOAD_RETRY_BUDGET = 3;
+  type Bodies = { readonly map: ReadonlyMap<string, string>; readonly failed: boolean };
+  let bodiesPromise: Promise<Bodies> | null = null;
+  let permanentBodies: Bodies | null = null;
+  let loadFailures = 0;
   const missingReported = new Set<string>();
-  let listFailureReported = false;
+  let domainFailureReported = false;
 
   const contentOf = (info: any): string | undefined => {
     const candidate = info && typeof info === "object" && "data" in info ? info.data : info;
     return typeof candidate?.content === "string" && candidate.content.trim() ? candidate.content : undefined;
   };
 
-  async function loadBodies(): Promise<ReadonlyMap<string, string>> {
+  async function readBodies(): Promise<Bodies> {
+    const map = new Map<string, string>();
+    const skill: any = (ctx as any).skill;
+    const hasGet = typeof skill?.get === "function";
+    const hasList = typeof skill?.list === "function";
+    // Runtime ids first: a direct get(id) wins when the API exposes it.
+    const wanted = new Set<string>();
+    for (const entry of Object.values(runtime.agents)) for (const id of entry.skills) wanted.add(id);
+    let getAttempts = 0;
+    let getFailures = 0;
+    if (hasGet) {
+      for (const id of wanted) {
+        getAttempts += 1;
+        try {
+          const text = contentOf(await skill.get(id));
+          if (text !== undefined) map.set(id, text);
+        } catch {
+          getFailures += 1;
+          /* fall through to list() below */
+        }
+      }
+    }
+    let listFailed = false;
+    let listError = "";
+    if (hasList) {
+      try {
+        const out: any = await skill.list();
+        const infos: any[] = Array.isArray(out) ? out : Array.isArray(out?.data) ? out.data : Array.isArray(out?.skills) ? out.skills : [];
+        for (const info of infos) {
+          const text = contentOf(info);
+          if (text === undefined) continue;
+          if (typeof info?.id === "string" && info.id) map.set(info.id, text);
+          if (typeof info?.name === "string" && info.name && !map.has(info.name)) map.set(info.name, text);
+        }
+      } catch (err) {
+        listFailed = true;
+        listError = err instanceof Error ? err.message : String(err);
+      }
+    } else if (!hasGet && !domainFailureReported) {
+      domainFailureReported = true;
+      console.error(
+        "[petbox-preload] no SkillDomain (ctx.skill.get/list) on this opencode plugin API — preloaded bodies will be skipped this session; requests continue without them.",
+      );
+    }
+    // The domain answered only if at least one consulted call resolved; an absent API is a
+    // permanent absence (cached, not retried), not a transient failure.
+    const domainFailed =
+      (hasGet || hasList) &&
+      (hasGet ? getFailures === getAttempts && getFailures > 0 : true) &&
+      (hasList ? listFailed : true);
+    if (domainFailed && !domainFailureReported) {
+      domainFailureReported = true;
+      console.error(
+        `[petbox-preload] SkillDomain read FAILED (${hasList && listFailed ? `skill list: ${listError}` : `skill get failed for ${getFailures}/${getAttempts} id(s)`}) — preloaded bodies are unavailable for now (retried on the next matching request, up to ${LOAD_RETRY_BUDGET} more times); requests continue without them.`,
+      );
+    }
+    return { map, failed: domainFailed };
+  }
+
+  async function loadBodies(): Promise<Bodies> {
+    if (permanentBodies !== null) return permanentBodies;
     if (bodiesPromise === null) {
-      bodiesPromise = (async () => {
-        const map = new Map<string, string>();
-        const skill: any = (ctx as any).skill;
-        // Runtime ids first: a direct get(id) wins when the API exposes it.
-        const wanted = new Set<string>();
-        for (const entry of Object.values(runtime.agents)) for (const id of entry.skills) wanted.add(id);
-        if (typeof skill?.get === "function") {
-          for (const id of wanted) {
-            try {
-              const text = contentOf(await skill.get(id));
-              if (text !== undefined) map.set(id, text);
-            } catch {
-              /* fall through to list() below */
-            }
-          }
+      bodiesPromise = (async (): Promise<Bodies> => {
+        const bodies = await readBodies();
+        if (!bodies.failed) {
+          permanentBodies = bodies;
+          return bodies;
         }
-        if (typeof skill?.list === "function") {
-          try {
-            const out: any = await skill.list();
-            const infos: any[] = Array.isArray(out) ? out : Array.isArray(out?.data) ? out.data : Array.isArray(out?.skills) ? out.skills : [];
-            for (const info of infos) {
-              const text = contentOf(info);
-              if (text === undefined) continue;
-              if (typeof info?.id === "string" && info.id) map.set(info.id, text);
-              if (typeof info?.name === "string" && info.name && !map.has(info.name)) map.set(info.name, text);
-            }
-          } catch (err) {
-            if (!listFailureReported) {
-              listFailureReported = true;
-              console.error(
-                `[petbox-preload] skill list FAILED (${err instanceof Error ? err.message : String(err)}) — preloaded bodies will be skipped this session; requests continue without them.`,
-              );
-            }
-          }
-        } else if (map.size === 0 && !listFailureReported) {
-          listFailureReported = true;
-          console.error(
-            "[petbox-preload] no SkillDomain (ctx.skill.get/list) on this opencode plugin API — preloaded bodies will be skipped this session; requests continue without them.",
-          );
+        loadFailures += 1;
+        if (loadFailures > LOAD_RETRY_BUDGET) {
+          // Budget spent: stop retrying and cache the empty result for the rest of the session.
+          permanentBodies = bodies;
+          return bodies;
         }
-        return map;
+        // A failed read is not cached — the next matching request tries the domain again.
+        bodiesPromise = null;
+        return bodies;
       })();
     }
     return bodiesPromise;
@@ -780,10 +842,12 @@ export async function registerOpencodePreloadHooks(
       const bodies = await loadBodies();
       const parts: SkillBodySource[] = [];
       for (const id of entry.skills) {
-        const text = bodies.get(id);
+        const text = bodies.map.get(id);
         if (text !== undefined) {
           parts.push({ id, text });
-        } else if (!missingReported.has(id)) {
+        } else if (!bodies.failed && !missingReported.has(id)) {
+          // Only an honest "domain answered, skill absent" is reported as missing; a failed
+          // read is already covered by the SkillDomain FAILED line above.
           missingReported.add(id);
           console.error(
             `[petbox-preload] skill '${id}' (preloaded for agent '${agent}') not found via SkillDomain — skipping its body this session; the request continues without it. ` +
@@ -938,8 +1002,13 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
       await registerOpencodeChainHooks(ctx as unknown as ChainHookContext, chainRuntime);
       if (process.env["PETBOX_CHAIN_DEBUG"]) console.error("[petbox-chains] hooks registered");
     }
-  } catch {
-    /* best-effort: never break plugin load */
+  } catch (err) {
+    // The plugin still loads (best-effort contract), but chains are inert for the whole
+    // session — Class-Б hidden breakage: loud on stderr AND traced in wire.log.
+    const message = err instanceof Error ? err.message : String(err);
+    const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+    console.error(`[petbox-chains] hook registration FAILED — chains inactive this session: ${message}`);
+    wireLog("opencode-plugin", `[petbox-chains] hook registration FAILED — chains inactive this session: ${detail}`);
   }
 
   // Preload runtime (card opencode-preload-context-hook): registered whenever a
@@ -970,8 +1039,12 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
       await registerOpencodePreloadHooks(ctx as unknown as PreloadHookContext, preloadRuntime);
       if (process.env["PETBOX_PRELOAD_DEBUG"]) console.error("[petbox-preload] hooks registered (context/compaction/generate)");
     }
-  } catch {
-    /* best-effort: never break plugin load */
+  } catch (err) {
+    // Same contract as the chain block above: the plugin still loads, the failure is loud.
+    const message = err instanceof Error ? err.message : String(err);
+    const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+    console.error(`[petbox-preload] hook registration FAILED — preloads inactive this session: ${message}`);
+    wireLog("opencode-plugin", `[petbox-preload] hook registration FAILED — preloads inactive this session: ${detail}`);
   }
 
   // Port of push-session: v1's `event` hook becomes a subscription to the public event stream

@@ -123,6 +123,116 @@ test("plugin: missing skill logs ONCE per load, system stays clean, request cont
   assert.match(ghostLogs[0]!, /not found via SkillDomain — skipping/);
 });
 
+test("plugin: a failed skill list is retried on the next matching request, not cached forever", async () => {
+  let calls = 0;
+  const { ctx, hooks } = mockPreloadCtx({
+    list: async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("SkillDomain not ready");
+      return { location: {}, data: [{ id: "marker-skill", name: "marker-skill", content: "MARKER-BODY-text" }] };
+    },
+  });
+  await registerOpencodePreloadHooks(ctx, RUNTIME);
+  const errors: string[] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "));
+  try {
+    const first = { agent: "petbox-worker", system: [{ type: "text", text: "<<BASE>>" }] };
+    await fire(hooks, "context", first);
+    assert.deepEqual(first.system, [{ type: "text", text: "<<BASE>>" }], "a failed read injects nothing");
+    assert.equal(calls, 1);
+    const preloadErrors = errors.filter((e) => e.includes("[petbox-preload]"));
+    assert.equal(preloadErrors.length, 1, `exactly one loud line for the failed read, got: ${errors.join(" | ")}`);
+    assert.ok(
+      preloadErrors[0]!.includes("SkillDomain read FAILED") && preloadErrors[0]!.includes("SkillDomain not ready"),
+      `names the failure: ${preloadErrors[0]}`,
+    );
+
+    const second = { agent: "petbox-worker", system: [{ type: "text", text: "<<BASE>>" }] };
+    await fire(hooks, "context", second);
+    assert.equal(calls, 2, "the failed read was not cached — the next matching request retried it");
+    assert.ok(
+      second.system.some(
+        (p) => p.text.includes("# Preloaded Skill: marker-skill") && p.text.includes("MARKER-BODY-text"),
+      ),
+      `body injected on the retry, got: ${second.system.map((p) => p.text).join(" | ")}`,
+    );
+
+    // A successful read IS cached: a third request does not re-read the domain.
+    const third = { agent: "petbox-worker", system: [{ type: "text", text: "<<BASE>>" }] };
+    await fire(hooks, "context", third);
+    assert.equal(calls, 2, "a successful read is cached for the plugin instance's life");
+    assert.ok(third.system.some((p) => p.text.includes("MARKER-BODY-text")));
+  } finally {
+    console.error = orig;
+  }
+});
+
+test("plugin: a permanently failing skill list is retried a bounded number of times, then cached empty", async () => {
+  let calls = 0;
+  const { ctx, hooks } = mockPreloadCtx({
+    list: async () => {
+      calls += 1;
+      throw new Error("SkillDomain down");
+    },
+  });
+  await registerOpencodePreloadHooks(ctx, RUNTIME);
+  const errors: string[] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "));
+  try {
+    for (let i = 0; i < 10; i++) {
+      const event = { agent: "petbox-worker", system: [{ type: "text", text: "<<BASE>>" }] };
+      await fire(hooks, "context", event);
+      assert.deepEqual(event.system, [{ type: "text", text: "<<BASE>>" }]);
+    }
+  } finally {
+    console.error = orig;
+  }
+  // LOAD_RETRY_BUDGET = 3 retries after the first attempt → 4 list calls over 10 requests,
+  // then the empty result is cached for good so a broken domain costs no further reads.
+  assert.equal(calls, 4, `list called budget+1 (4) times over 10 requests, got ${calls}`);
+  assert.equal(
+    errors.filter((e) => e.includes("SkillDomain read FAILED")).length,
+    1,
+    `exactly one loud line for the permanently broken domain, got: ${errors.join(" | ")}`,
+  );
+  assert.equal(
+    errors.filter((e) => e.includes("not found via SkillDomain")).length,
+    0,
+    "a failed read is never reported as a missing skill",
+  );
+});
+
+test("plugin: an honest empty skill list is cached — a missing skill is not re-read every request", async () => {
+  let calls = 0;
+  const { ctx, hooks } = mockPreloadCtx({
+    list: async () => {
+      calls += 1;
+      return { location: {}, data: [] };
+    },
+  });
+  await registerOpencodePreloadHooks(ctx, RUNTIME);
+  const errors: string[] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "));
+  try {
+    for (let i = 0; i < 5; i++) {
+      const event = { agent: "petbox-scout", system: [{ type: "text", text: "<<BASE>>" }] };
+      await fire(hooks, "context", event);
+      assert.deepEqual(event.system, [{ type: "text", text: "<<BASE>>" }]);
+    }
+  } finally {
+    console.error = orig;
+  }
+  assert.equal(calls, 1, "an empty map from a working domain is an answer — cached, never retried");
+  assert.equal(
+    errors.filter((e) => e.includes("not found via SkillDomain")).length,
+    1,
+    `missing skill reported once, got: ${errors.join(" | ")}`,
+  );
+});
+
 test("plugin: bodies resolve via skill.get(id) when the API exposes it; matched by name via list() fallback", async () => {
   const viaGet = mockPreloadCtx({
     get: async (id: string) => (id === "marker-skill" ? { id, name: id, content: "GET-BODY" } : undefined),

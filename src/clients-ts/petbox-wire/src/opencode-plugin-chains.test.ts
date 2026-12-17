@@ -3,12 +3,13 @@
 // Run: node --test src/opencode-plugin-chains.test.ts (via the package test script).
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { petboxPluginV2Setup, registerOpencodeChainHooks, type ChainHookContext } from "./opencode-plugin.ts";
 import type { ChainRuntimeFile } from "./chains.ts";
+import { readWireLogTail } from "./wire-log.ts";
 
 type Recorded = {
   hooks: Map<string, (event: any) => Promise<void>>;
@@ -96,7 +97,7 @@ test("retry hook: last candidate, non-retryable error, unknown agent/model all l
 
   const atLast: any = {
     sessionID: "s",
-    agent: "worker",
+    agent: "petbox-worker",
     model: { providerID: "opencode-go", id: "m3" },
     error: { status: 503 },
     attempt: 3,
@@ -107,7 +108,7 @@ test("retry hook: last candidate, non-retryable error, unknown agent/model all l
 
   const badRequest: any = {
     sessionID: "s",
-    agent: "worker",
+    agent: "petbox-worker",
     model: { providerID: "opencode-go", id: "m1" },
     error: { status: 400 },
     attempt: 1,
@@ -118,7 +119,7 @@ test("retry hook: last candidate, non-retryable error, unknown agent/model all l
 
   const stranger: any = {
     sessionID: "s",
-    agent: "scout",
+    agent: "petbox-scout",
     model: { providerID: "opencode-go", id: "m1" },
     error: { status: 429 },
     attempt: 1,
@@ -129,7 +130,7 @@ test("retry hook: last candidate, non-retryable error, unknown agent/model all l
   assert.equal(rec.switches.length, 0);
 });
 
-test("retry hook: a candidate whose declared variants lack the thinking level loses the variant", async () => {
+test("retry hook: a candidate whose declared variants lack the thinking level loses the variant (loud: one line per dropped candidate)", async () => {
   const { ctx, rec } = mockCtx({
     modelList: [
       { providerID: "opencode-go", id: "m1", variants: [] },
@@ -137,10 +138,19 @@ test("retry hook: a candidate whose declared variants lack the thinking level lo
       { providerID: "opencode-go", id: "m3", variants: [] },
     ],
   });
-  await registerOpencodeChainHooks(ctx, RUNTIME);
+  const lines: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+  } finally {
+    console.error = origError;
+  }
   const event: any = {
     sessionID: "s",
-    agent: "worker",
+    agent: "petbox-worker",
     model: { providerID: "opencode-go", id: "m1", variant: "low" },
     error: { status: 404 },
     attempt: 1,
@@ -148,6 +158,78 @@ test("retry hook: a candidate whose declared variants lack the thinking level lo
   };
   await rec.hooks.get("retry")!(event);
   assert.deepEqual(rec.switches, [{ sessionID: "s", model: { providerID: "other", id: "m2" } }]); // no variant key
+
+  // Candidate 1 (m1, variant "low") is dropped too — two dropped candidates, two loud lines.
+  const drops = lines.filter((l) => l.includes("[petbox-chains]") && l.includes("variant DROPPED"));
+  assert.equal(drops.length, 2, `one line per dropped candidate, got: ${lines.join(" | ")}`);
+  const m2Drops = drops.filter((l) => l.includes("candidate=other/m2") && l.includes("variant=high"));
+  assert.equal(m2Drops.length, 1, `exactly one line names the m2/high drop, got: ${lines.join(" | ")}`);
+  assert.ok(
+    m2Drops[0]!.includes("agent=petbox-worker") && m2Drops[0]!.includes("chain=fast"),
+    `line carries agent + chain, got: ${m2Drops[0]}`,
+  );
+  assert.equal(
+    drops.filter((l) => l.includes("candidate=opencode-go/m1") && l.includes("variant=low")).length,
+    1,
+    `exactly one line names the m1/low drop, got: ${lines.join(" | ")}`,
+  );
+});
+
+test("model list unreadable (list throws): one loud pass-through line, variants kept as declared", async () => {
+  const lines: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    const { ctx, rec } = mockCtx({
+      sessionModel: { providerID: "other", id: "m2", variant: "high" },
+      modelList: ALL_MODELS,
+    });
+    (ctx.model as any).list = async () => {
+      throw new Error("provider catalog offline");
+    };
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    await rec.hooks.get("prompt")!({ sessionID: "ses_unreadable" });
+    // Pass-through: the first candidate keeps its declared variant.
+    assert.deepEqual(rec.switches, [
+      { sessionID: "ses_unreadable", model: { providerID: "opencode-go", id: "m1", variant: "low" } },
+    ]);
+  } finally {
+    console.error = origError;
+  }
+  const unreadable = lines.filter((l) => l.includes("[petbox-chains] model list UNREADABLE"));
+  assert.equal(unreadable.length, 1, `exactly one unreadable-list line, got: ${lines.join(" | ")}`);
+  assert.ok(unreadable[0]!.includes("provider catalog offline"), `names the error: ${unreadable[0]}`);
+  assert.equal(
+    lines.filter((l) => l.includes("variant DROPPED")).length,
+    0,
+    "pass-through must not report drops",
+  );
+});
+
+test("lookup: only emitted petbox-<slug> names match — bare role names never switch or touch the decision", async () => {
+  for (const agent of ["worker", "scout"]) {
+    const { ctx, rec } = mockCtx({
+      sessionAgent: agent,
+      sessionModel: { providerID: "other", id: "m2", variant: "high" },
+      modelList: ALL_MODELS,
+    });
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    await rec.hooks.get("prompt")!({ sessionID: `ses_bare_${agent}` });
+    assert.equal(rec.switches.length, 0, `bare '${agent}' must not trigger a prompt reset`);
+    const event: any = {
+      sessionID: `ses_bare_${agent}`,
+      agent,
+      model: { providerID: "opencode-go", id: "m1", variant: "low" },
+      error: { status: 429 },
+      attempt: 1,
+      decision: { retry: false, delay: 5000 },
+    };
+    await rec.hooks.get("retry")!(event);
+    assert.equal(rec.switches.length, 0, `bare '${agent}' must not switch on retry`);
+    assert.deepEqual(event.decision, { retry: false, delay: 5000 }, `bare '${agent}' leaves the decision untouched`);
+  }
 });
 
 test("prompt hook: new user turn resets a fallen-back session to chain[0]; already-first is a no-op", async () => {
@@ -163,7 +245,7 @@ test("prompt hook: new user turn resets a fallen-back session to chain[0]; alrea
   ]);
 
   const fresh = mockCtx({
-    sessionAgent: "worker",
+    sessionAgent: "petbox-worker",
     sessionModel: { providerID: "opencode-go", id: "m1", variant: "low" },
     modelList: ALL_MODELS,
   });
@@ -244,6 +326,115 @@ test("v2 setup gate: unregistered project gets NO prompt/retry chain hooks even 
   }
 });
 
+test("v2 setup: a throwing hook registration is loud (stderr + wire.log) and the plugin still loads; the healthy path stays quiet", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "petbox-chains-regfail-home-")));
+  const projectDir = realpathSync(mkdtempSync(join(tmpdir(), "petbox-chains-regfail-proj-")));
+  const prevHome = process.env["HOME"];
+  const prevUserProfile = process.env["USERPROFILE"];
+  process.env["HOME"] = home;
+  process.env["USERPROFILE"] = home;
+  const errorLines: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errorLines.push(args.map(String).join(" "));
+  };
+  try {
+    mkdirSync(join(home, ".petbox", "wire-chains"), { recursive: true });
+    mkdirSync(join(home, ".petbox", "wire-preloads"), { recursive: true });
+    writeFileSync(
+      join(home, ".petbox", "projects.json"),
+      JSON.stringify({
+        entries: [{ prefix: projectDir, project: "regfail-proj", envVar: "PETBOX_REGFAIL_KEY", baseUrl: "http://127.0.0.1:9" }],
+      }),
+      "utf8",
+    );
+    writeFileSync(join(home, ".petbox", "keys.json"), JSON.stringify({ PETBOX_REGFAIL_KEY: "fake-key" }), "utf8");
+    writeFileSync(
+      join(home, ".petbox", "wire-chains", "regfail-proj.json"),
+      JSON.stringify({ version: 1, agents: { worker: { chainId: "fast", candidates: [{ providerID: "prov", id: "m1" }] } } }),
+      "utf8",
+    );
+    writeFileSync(
+      join(home, ".petbox", "wire-preloads", "regfail-proj.json"),
+      JSON.stringify({ version: 1, agents: { worker: { skills: ["marker-skill"] } } }),
+      "utf8",
+    );
+
+    const makeCtx = (failingHooks: ReadonlySet<string>) => {
+      const hookNames: string[] = [];
+      const ctx: any = {
+        location: { directory: projectDir },
+        session: {
+          hook: async (name: string) => {
+            if (failingHooks.has(name)) throw new Error(`hook '${name}' refused by test ctx`);
+            hookNames.push(name);
+            return {};
+          },
+          context: async () => [],
+          get: async () => ({ agent: "petbox-worker", model: { providerID: "prov", id: "m2" } }),
+          switchModel: async () => {},
+        },
+        model: { list: async () => [] },
+        skill: { list: async () => ({ data: [] }) },
+        event: { subscribe: async function* () {} },
+      };
+      return { ctx, hookNames };
+    };
+
+    // Failing path: chains registration (prompt) and preload registration (compaction) both throw.
+    const failing = makeCtx(new Set(["prompt", "retry", "compaction", "generate"]));
+    await petboxPluginV2Setup(failing.ctx); // must not throw — the plugin still loads
+    assert.ok(failing.hookNames.includes("context"), "the normal pull-memory context hook still registers");
+    const joined = errorLines.join("\n");
+    assert.ok(
+      joined.includes("[petbox-chains] hook registration FAILED — chains inactive this session: hook 'prompt' refused by test ctx"),
+      `loud chains registration failure, got: ${joined}`,
+    );
+    assert.ok(
+      joined.includes("[petbox-preload] hook registration FAILED — preloads inactive this session: hook 'compaction' refused by test ctx"),
+      `loud preload registration failure, got: ${joined}`,
+    );
+    const logLines = readWireLogTail(50, home);
+    assert.ok(
+      logLines.some(
+        (l) =>
+          l.includes("[opencode-plugin]") &&
+          l.includes("[petbox-chains] hook registration FAILED") &&
+          l.includes("refused by test ctx"),
+      ),
+      `wire.log traces the chain registration failure, got: ${logLines.join(" | ")}`,
+    );
+    assert.ok(
+      logLines.some(
+        (l) =>
+          l.includes("[opencode-plugin]") &&
+          l.includes("[petbox-preload] hook registration FAILED") &&
+          l.includes("refused by test ctx"),
+      ),
+      `wire.log traces the preload registration failure, got: ${logLines.join(" | ")}`,
+    );
+
+    // Healthy path: every hook registers and no hidden-breakage line is emitted.
+    errorLines.length = 0;
+    const healthy = makeCtx(new Set());
+    await petboxPluginV2Setup(healthy.ctx);
+    assert.ok(
+      ["context", "prompt", "retry", "compaction", "generate"].every((n) => healthy.hookNames.includes(n)),
+      `all hooks registered, saw: ${healthy.hookNames.join(",")}`,
+    );
+    const noisy = errorLines.filter((l) => l.includes("FAILED") || l.includes("UNREADABLE") || l.includes("DROPPED"));
+    assert.deepEqual(noisy, [], `healthy setup stays quiet, got: ${errorLines.join(" | ")}`);
+  } finally {
+    console.error = origError;
+    if (prevHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = prevHome;
+    if (prevUserProfile === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = prevUserProfile;
+    rmSync(home, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
 test("prompt hook debug: PETBOX_CHAIN_DEBUG logs the reset switch", async () => {
   const { ctx, rec } = mockCtx({
     sessionAgent: "petbox-worker",
@@ -278,7 +469,7 @@ test("triggers gate: a retry-only chain does not reset on prompt", async () => {
     agents: { worker: { ...RUNTIME.agents["worker"]!, triggers: ["retry"] } },
   };
   const { ctx, rec } = mockCtx({
-    sessionAgent: "worker",
+    sessionAgent: "petbox-worker",
     sessionModel: { providerID: "other", id: "m2" },
     modelList: ALL_MODELS,
   });
@@ -341,7 +532,7 @@ test("manual override: returning to a candidate resumes prompt reset to chain[0]
 
   const retryEvent: any = {
     sessionID: "s3",
-    agent: "worker",
+    agent: "petbox-worker",
     model: { providerID: "opencode-go", id: "m1" }, // current candidate fails retryably
     error: { status: 429 },
     attempt: 1,
@@ -361,7 +552,7 @@ test("retry hook: a failing model outside the chain leaves opencode's decision a
   await registerOpencodeChainHooks(ctx, RUNTIME);
   const event: any = {
     sessionID: "s",
-    agent: "worker", // known chain agent, but the current model is a manual override
+    agent: "petbox-worker", // known chain agent, but the current model is a manual override
     model: { providerID: "manual", id: "gpt-x" },
     error: { status: 429, message: "slow down" },
     attempt: 1,
