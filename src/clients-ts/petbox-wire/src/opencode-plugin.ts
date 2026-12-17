@@ -123,22 +123,43 @@ import {
 } from "./preloads.ts";
 
 // ---------------------------------------------------------------------------------------------
-// SHARED (version-independent) load-time resolution and system-prompt block construction. Both
-// the V1 `server` function and the V2 `setup` function call this ONCE at plugin load, given only
-// the instance's own directory — exactly the same inputs V1's PluginInput.directory always gave
-// it, and exactly what V2's ctx.location.directory gives it too.
+// SHARED (version-independent) resolution and system-prompt block construction. Both the V1
+// `server` function and the V2 `setup` function are given only the instance's own directory —
+// exactly the same inputs V1's PluginInput.directory always gave it, and exactly what V2's
+// ctx.location.directory gives it too.
+//
+// TWO RESOLUTIONS, ON PURPOSE (card opencode-banner-once-per-session):
+//
+//   resolveRegistry(dir)  — the project identity (registry longest-prefix match: project, base
+//                           URL, API key) + the unresolved-$VAR note. Local files only. This is
+//                           all hook REGISTRATION and the session PUSH need — both are decided
+//                           once, when the plugin instance is set up.
+//   resolveLoadState(dir) — the above PLUS everything the system-prompt banner carries: the
+//                           petbox-declared gate (opencode config), the definition cascade and
+//                           the skills index. Resolved LAZILY, PER SESSION, and memoised by
+//                           session id (see createSessionBanner) — so editing the opencode
+//                           config or the kit's definition layers becomes visible on the NEXT
+//                           session without restarting the opencode service.
 // ---------------------------------------------------------------------------------------------
 
-type LoadState = {
+type RegistryState = {
   readonly resolved: ResolvedProject | null;
+  readonly envRefNote: string;
+};
+
+type LoadState = RegistryState & {
   /** PetBox-layer gate (petbox-gate.ts): opencode config declares petbox. Banner-only — push is never gated. */
   readonly petboxDeclared: boolean;
-  readonly envRefNote: string;
   readonly agentDefinition: AgentDefinition;
   readonly defNote: string;
 };
 
-function resolveOnLoad(directory: string): LoadState {
+// Distinct unresolved-$VAR messages already reported on stderr in THIS process. The registry
+// resolve now runs once per setup AND once per session (lazy banner state) — a wiring defect is
+// worth one loud line, not one per session.
+const reportedEnvRefNotes = new Set<string>();
+
+function resolveRegistry(directory: string): RegistryState {
   // UnresolvedEnvRefError (registry.ts) is NOT the ordinary "not a registered project" case:
   // the project IS wired and a key SHOULD exist, so leaving `resolved` null the same silent way
   // would be indistinguishable from never having wired it (decision 2, card
@@ -153,44 +174,142 @@ function resolveOnLoad(directory: string): LoadState {
     resolved = resolveProject(directory);
   } catch (e) {
     if (e instanceof UnresolvedEnvRefError) {
-      console.error(e.message);
+      if (!reportedEnvRefNotes.has(e.message)) {
+        reportedEnvRefNotes.add(e.message);
+        console.error(e.message);
+      }
       envRefNote = `⚠ ${e.message}`;
     }
   }
+  return { resolved, envRefNote };
+}
 
-  // Resolve the banner's orchestrator notes ONCE at plugin load, from the FILE cascade
-  // base < user < project (definition-source.ts) — the same resolve `apply` compiles from, and
-  // no network at all. This used to be an HTTP fetch bounded by an ~8s timeout; the plugin
-  // instance is long-lived, so it was a one-time load-time cost, but it was also the reason a
-  // cold opencode start depended on PetBox being up (card wire-stops-fetching-definition).
+function resolveLoadState(directory: string): LoadState {
+  const registry = resolveRegistry(directory);
+
+  // Resolve the banner's orchestrator notes from the FILE cascade base < user < project
+  // (definition-source.ts) — the same resolve `apply` compiles from, and no network at all. This
+  // used to be an HTTP fetch bounded by an ~8s timeout; the plugin instance is long-lived, so it
+  // was a one-time load-time cost, but it was also the reason a cold opencode start depended on
+  // PetBox being up (card wire-stops-fetching-definition).
   // PetBox-layer gate (card role-prose-petbox-layer-split): after the registry resolve,
   // the opencode CONFIG must declare petbox (<project>/.opencode/opencode.json mcp.petbox,
   // else ~/.config/opencode/opencode.json) or the banner (protocol + canon) stays off.
-  // Computed once at load beside the definition resolve; push-session ignores it.
+  // Computed alongside the definition resolve; push-session ignores it.
   let petboxDeclared = false;
   let agentDefinition: AgentDefinition = DEFAULT_AGENT_DEFINITION;
   // Broken-layer marker (spec broken-layer-fails-loudly) — "" when the cascade resolved cleanly.
   // Otherwise a one-line marker naming the file that broke, pushed ahead of the protocol block in
   // the system prompt, same rationale as pull-memory.ts / droid-pull-memory.ts.
   let defNote = "";
-  if (resolved) {
+  if (registry.resolved) {
     const root = resolveApplyRoot(directory).root;
     petboxDeclared = declaresPetboxMcp("opencode", { projectDir: root, homeDir: homedir() }).declared;
     const got = resolveDefinitionForSession({
       root,
-      logSource: `opencode-plugin[${resolved.project}]`,
+      logSource: `opencode-plugin[${registry.resolved.project}]`,
     });
     agentDefinition = got.definition;
     defNote = got.note;
   }
 
-  return { resolved, petboxDeclared, envRefNote, agentDefinition, defNote };
+  return { ...registry, petboxDeclared, agentDefinition, defNote };
 }
 
-// Build the system-prompt blocks for ONE request, in order. Called on EVERY hook firing (no
-// once-per-session gate) — see the salience-index comment further down for why that is load-
-// bearing, not an oversight: opencode rebuilds the system prompt from scratch per request in
-// both V1 and V2.
+// ---------------------------------------------------------------------------------------------
+// PER-SESSION MEMO (card opencode-banner-once-per-session)
+//
+// What used to happen on EVERY request: the v2 `context` hook called buildSystemBlocks, which
+// fetched the memory canon over HTTP (bounded by an ~8s timeout), re-resolved the definition
+// cascade from disk, re-read the opencode config for the petbox gate, ran a git rev-list for the
+// stale-base warning and rebuilt the skills index. opencode fires that hook per model request,
+// and a session makes many — plus its own small-model session-title request, which shares the
+// session id.
+//
+// Both hooks now build the blocks ONCE PER SESSION and replay the SAME strings onto every
+// request of that session (`SessionContext` extends `SessionRequest`, which carries `sessionID`;
+// the v1 `experimental.chat.system.transform` input carries `sessionID` too). Bytes are identical
+// request to request — the replay, not a once-per-session SKIP, is what puts the blocks in every
+// prompt (opencode rebuilds the system prompt from scratch per request; a gate that returns
+// nothing on the second call is the bug opencode-skills-not-autoinjected fixed).
+//
+// The per-session LoadState is memoised in the same entry, so a NEW session re-reads the config
+// and the kit's definition layers from disk: editing `.opencode/opencode.json` or the definitions
+// is visible on the next session without `opencode service restart`.
+// ---------------------------------------------------------------------------------------------
+
+/** How many sessions' built banner blocks are remembered (least-recently-used eviction). */
+export const OPENCODE_SESSION_MEMO_LIMIT = 32;
+
+/** Bounded LRU memo for a per-session async value: the first use of a key computes it, every
+ * later use replays the SAME promise (and its value). A key whose compute REJECTED is dropped so
+ * a transient failure is retried on the next request instead of pinning that session to a
+ * rejected promise. */
+export class SessionMemo<T> {
+  readonly #limit: number;
+  readonly #entries = new Map<string, { promise: Promise<T> }>();
+
+  constructor(limit: number) {
+    if (!Number.isInteger(limit) || limit < 1) {
+      throw new RangeError(`SessionMemo limit must be a positive integer, got ${String(limit)}`);
+    }
+    this.#limit = limit;
+  }
+
+  get size(): number {
+    return this.#entries.size;
+  }
+
+  has(key: string): boolean {
+    return this.#entries.has(key);
+  }
+
+  /** Keys from least- to most-recently-used (the order eviction walks). */
+  keys(): string[] {
+    return [...this.#entries.keys()];
+  }
+
+  getOrCompute(key: string, compute: () => Promise<T>): Promise<T> {
+    const hit = this.#entries.get(key);
+    if (hit !== undefined) {
+      // Refresh recency: delete + re-set moves this key to the tail of the Map's insertion order.
+      this.#entries.delete(key);
+      this.#entries.set(key, hit);
+      return hit.promise;
+    }
+    const entry: { promise: Promise<T> } = { promise: compute() };
+    entry.promise = entry.promise.catch((err: unknown) => {
+      if (this.#entries.get(key) === entry) this.#entries.delete(key);
+      throw err;
+    });
+    this.#entries.set(key, entry);
+    while (this.#entries.size > this.#limit) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.#entries.delete(oldest);
+    }
+    return entry.promise;
+  }
+}
+
+/** Per-session banner cache: ONE build per opencode session, replayed on every request of that
+ * session. A request with no session id (never seen on a real opencode wire — both the v1 input
+ * and the v2 SessionContext carry one; only a test mock can omit it) builds fresh instead of
+ * pinning one shared slot for the whole process. */
+function createSessionBanner(directory: string): { blocksFor: (sessionID: unknown) => Promise<string[]> } {
+  const memo = new SessionMemo<string[]>(OPENCODE_SESSION_MEMO_LIMIT);
+  const build = async (): Promise<string[]> => buildSystemBlocks(resolveLoadState(directory), directory);
+  return {
+    blocksFor(sessionID: unknown): Promise<string[]> {
+      const id = typeof sessionID === "string" ? sessionID : "";
+      return id.length === 0 ? build() : memo.getOrCompute(id, build);
+    },
+  };
+}
+
+// Build the system-prompt blocks for ONE session, in order. Called ONCE per session by
+// createSessionBanner above and replayed verbatim onto every request of that session — see the
+// per-session-memo comment for why the replay (not a skip) is the contract.
 async function buildSystemBlocks(state: LoadState, directory: string): Promise<string[]> {
   const blocks: string[] = [];
   if (state.envRefNote) blocks.push(state.envRefNote);
@@ -214,33 +333,40 @@ async function buildSystemBlocks(state: LoadState, directory: string): Promise<s
       }),
     );
     // Append the curated memory canon when available (best-effort; degrades to nothing).
+    // Fetched ONCE per session (this build runs once per session — see createSessionBanner),
+    // not per request: a cold/blocked PetBox used to cost up to 8s on EVERY hook firing.
     const canon = await fetchCanonBlock(state.resolved);
     if (canon) blocks.push(canon);
   }
-  // Inject the petbox-* skills salience index (bug: opencode-skills-not-autoinjected) — on
-  // EVERY request, deliberately, NOT once per session. opencode builds the system prompt FRESH
-  // for every request, including its own small-model SESSION-TITLE generation call, which
-  // shares the session's id with the real chat request that follows it — a once-per-session gate
-  // is consumed by the title request and the agent's actual prompt never sees the block at all
-  // (measured live, opencode 1.18.25: system.length before the hook was 1 on both call 1 and
-  // call 2 of the same session). Cost of pushing every time is the honest one: ~810 B per
-  // request in this repo, an order of magnitude under the canon block already sitting next to
-  // it, and it buys the ONLY thing this injection is for — the index being in the prompt the
-  // agent actually answers from.
+  // Inject the petbox-* skills salience index (bug: opencode-skills-not-autoinjected). It must be
+  // present in EVERY request of a session: opencode builds the system prompt FRESH for every
+  // request, including its own small-model SESSION-TITLE generation call, which shares the
+  // session's id with the real chat request that follows it (measured live, opencode 1.18.25:
+  // system.length before the hook was 1 on both call 1 and call 2 of the same session). The old
+  // once-per-session GATE broke there — it consumed itself on the title request and the agent's
+  // actual prompt got nothing. The memo replays instead of skipping: the index is computed once
+  // per session and pushed onto every request of it. Consequence, stated: a skill added or
+  // re-digested mid-session shows up on the NEXT session, not mid-conversation.
   const skillsIndex = buildAutoSkillsIndex(directory);
   if (skillsIndex) blocks.push(skillsIndex);
   return blocks;
 }
 
 // ---------------------------------------------------------------------------------------------
-// V1 — unchanged shape, unchanged behaviour. Every existing test drives this function directly
+// V1 — unchanged shape. Every existing test drives this function directly
 // (`PetboxPlugin({client, directory})`), so it is untouched by the port: it now delegates its
 // content-building to the shared helpers above, but its hook keys, its output shape, and its
 // `pushSession` extraction logic over `client.session.messages()` are exactly what they were.
+// The system-prompt blocks are built once per SESSION (keyed by the hook input's `sessionID`,
+// see createSessionBanner) and replayed on every request of that session.
 // ---------------------------------------------------------------------------------------------
 
 export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
-  const state = resolveOnLoad(directory ?? "");
+  const dir = directory ?? "";
+  // Registration-time resolution, kept for the PUSH path only: whether this plugin pushes at
+  // all, and to which project/key. The system-prompt banner resolves its own state per session.
+  const boot = resolveRegistry(dir);
+  const banner = createSessionBanner(dir);
 
   // Avoid re-POSTing the same state when session.idle fires repeatedly.
   const lastPushed = new Map<string, string>();
@@ -249,7 +375,7 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
   const cursors = new Map<string, number>();
 
   async function pushSession(sessionID: string): Promise<void> {
-    if (!state.resolved || !sessionID) return;
+    if (!boot.resolved || !sessionID) return;
 
     const res = await client.session.messages({ path: { id: sessionID } });
     const messages = res.data;
@@ -279,10 +405,10 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
     // this would mean guessing a schema rather than reading one — left out rather than invented.
     const lastOrdinal = await pushTranscript(
       {
-        baseUrl: state.resolved.baseUrl,
-        project: state.resolved.project,
+        baseUrl: boot.resolved.baseUrl,
+        project: boot.resolved.project,
         sessionId: sessionID,
-        apiKey: state.resolved.apiKey,
+        apiKey: boot.resolved.apiKey,
         agent: "opencode",
         timeoutMs: 8000,
       },
@@ -299,9 +425,12 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
   // per-prompt pointer injection on Claude Code's UserPromptSubmit — has been removed entirely, and
   // opencode never had a clean equivalent of that hook to port it to.)
   const hooks: Hooks = {
-    // Port of pull-memory — make the memory protocol part of the system prompt.
-    "experimental.chat.system.transform": async (_input, output) => {
-      const blocks = await buildSystemBlocks(state, directory ?? "");
+    // Port of pull-memory — make the memory protocol part of the system prompt. The blocks
+    // (protocol + canon + skills index + notes) are built ONCE per session and replayed onto
+    // every request of that session — opencode rebuilds `output.system` per request, so the
+    // replay is what makes them reach the model every time.
+    "experimental.chat.system.transform": async (input, output) => {
+      const blocks = await banner.blocksFor(input.sessionID);
       output.system.push(...blocks);
     },
 
@@ -686,13 +815,18 @@ export async function registerOpencodePreloadHooks(
 
 export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   const directory = ctx.location.directory;
-  const state = resolveOnLoad(directory);
+  // Registration-time resolution, kept for what the hook REGISTRATION itself decides: chains
+  // and preloads pick their runtime file by project key, and push-session gates on a registered
+  // project. Everything the SYSTEM PROMPT BANNER carries (registry, petbox-declared gate,
+  // definition cascade, skills index) is resolved lazily per session — see createSessionBanner.
+  const boot = resolveRegistry(directory);
+  const banner = createSessionBanner(directory);
 
   const lastPushed = new Map<string, string>();
   const cursors = new Map<string, number>();
 
   async function pushSession(sessionID: string): Promise<void> {
-    if (!state.resolved || !sessionID) return;
+    if (!boot.resolved || !sessionID) return;
 
     const entries = await ctx.session.context({ sessionID });
     if (!Array.isArray(entries) || entries.length === 0) return;
@@ -730,10 +864,10 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
     // invented here that wasn't already true of the v1 port.
     const lastOrdinal = await pushTranscript(
       {
-        baseUrl: state.resolved.baseUrl,
-        project: state.resolved.project,
+        baseUrl: boot.resolved.baseUrl,
+        project: boot.resolved.project,
         sessionId: sessionID,
-        apiKey: state.resolved.apiKey,
+        apiKey: boot.resolved.apiKey,
         agent: "opencode",
         timeoutMs: 8000,
       },
@@ -750,9 +884,12 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   // "primary" only (compaction/title/generate are SEPARATE hook names in v2: "compaction",
   // "title", "generate"), so registering only on "context" naturally excludes the small-model
   // title-generation call that caused the v1 once-per-session-gate bug in the first place. That
-  // bug's actual fix (push every time, no gate) still applies unconditionally here regardless.
+  // bug's actual fix was to have the blocks in EVERY request; here that is done by building them
+  // ONCE PER SESSION and replaying the same strings onto each of that session's requests
+  // (createSessionBanner, keyed on event.sessionID — SessionContext extends SessionRequest, so
+  // every request carries the session's id), never by skipping the second call.
   await ctx.session.hook("context", async (event) => {
-    const blocks = await buildSystemBlocks(state, directory);
+    const blocks = await banner.blocksFor(event.sessionID);
     for (const text of blocks) event.system.push({ type: "text", text });
   });
 
@@ -760,7 +897,7 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   // registered ONLY when apply wrote a non-empty runtime file for THIS project
   // (~/.petbox/wire-chains/<projectKey>.json; user.json is the fallback when the project
   // has no file of its own) — a machine/project without chain bindings sees zero new
-  // hooks. Gated on a REGISTERED project (state.resolved, same gate as every other hook
+  // hooks. Gated on a REGISTERED project (boot.resolved, same gate as every other hook
   // here): without the gate a foreign session in an unwired directory whose agent happens
   // to be named e.g. `worker` would still get switchModel calls from chains it never
   // opted into. The legacy GLOBAL file (~/.petbox/wire-chains.json) is logged + IGNORED
@@ -776,20 +913,20 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
         `[petbox-chains] legacy chain runtime ${legacyChainRuntimePath(home)} is IGNORED — chain files are per-project now (~/.petbox/wire-chains/<projectKey>.json; user scope: user.json). It is not read and not migrated; run apply in the project to write its file, then delete the legacy file.`,
       );
     }
-    const selection = selectChainRuntimeFile(state.resolved?.project ?? null, home);
+    const selection = selectChainRuntimeFile(boot.resolved?.project ?? null, home);
     const chainPath =
       selection.kind === "project" || selection.kind === "user" ? selection.path : "";
     const chainRuntime = chainPath ? tryLoadChainRuntime(chainPath) : null;
     if (process.env["PETBOX_CHAIN_DEBUG"]) {
       console.error(
-        `[petbox-chains] setup selection=${selection.kind} chainPath=${chainPath || "-"} registered=${state.resolved !== null} runtime=${chainRuntime ? Object.keys(chainRuntime.agents).join(",") || "(empty)" : "null"}`,
+        `[petbox-chains] setup selection=${selection.kind} chainPath=${chainPath || "-"} registered=${boot.resolved !== null} runtime=${chainRuntime ? Object.keys(chainRuntime.agents).join(",") || "(empty)" : "null"}`,
       );
     }
     if (selection.kind === "unsafe") {
       console.error(
         `[petbox-chains] chain runtime REFUSED — ${selection.reason}; no chain hooks registered. Rename that registry project key (it must be usable as a single filename).`,
       );
-    } else if (!state.resolved && selection.kind === "none") {
+    } else if (!boot.resolved && selection.kind === "none") {
       const projectKeys = listChainRuntimeProjectKeys(home);
       if (projectKeys.length > 0) {
         console.error(
@@ -797,7 +934,7 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
         );
       }
     }
-    if (state.resolved && chainRuntime && Object.keys(chainRuntime.agents).length > 0) {
+    if (boot.resolved && chainRuntime && Object.keys(chainRuntime.agents).length > 0) {
       await registerOpencodeChainHooks(ctx as unknown as ChainHookContext, chainRuntime);
       if (process.env["PETBOX_CHAIN_DEBUG"]) console.error("[petbox-chains] hooks registered");
     }
@@ -807,7 +944,7 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
 
   // Preload runtime (card opencode-preload-context-hook): registered whenever a
   // per-project (or user fallback) preload file was selected and is non-empty —
-  // deliberately NO registered-project gate and NO state.resolved condition (the
+  // deliberately NO registered-project gate and NO boot.resolved condition (the
   // chain gate above exists because switchModel must never fire in a foreign
   // directory; preload injection is filtered by the emitted agent name inside the
   // hook instead, so an unregistered directory can only ever receive the user-scope
@@ -815,13 +952,13 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   // project key is refused loudly; load/registration failures are swallowed.
   try {
     const home = homedir();
-    const selection = selectPreloadRuntimeFile(state.resolved?.project ?? null, home);
+    const selection = selectPreloadRuntimeFile(boot.resolved?.project ?? null, home);
     const preloadPath =
       selection.kind === "project" || selection.kind === "user" ? selection.path : "";
     const preloadRuntime = preloadPath ? tryLoadPreloadRuntime(preloadPath) : null;
     if (process.env["PETBOX_PRELOAD_DEBUG"]) {
       console.error(
-        `[petbox-preload] setup selection=${selection.kind} preloadPath=${preloadPath || "-"} registered=${state.resolved !== null} runtime=${preloadRuntime ? Object.keys(preloadRuntime.agents).join(",") || "(empty)" : "null"}`,
+        `[petbox-preload] setup selection=${selection.kind} preloadPath=${preloadPath || "-"} registered=${boot.resolved !== null} runtime=${preloadRuntime ? Object.keys(preloadRuntime.agents).join(",") || "(empty)" : "null"}`,
       );
     }
     if (selection.kind === "unsafe") {
