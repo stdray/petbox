@@ -423,3 +423,55 @@ test("doctor retry-budget notice: printed for a 12-candidate chain, absent for a
     rmSync(proj, { recursive: true, force: true });
   }
 });
+
+test("doctor chain runtime: an OVERLAY profile-extended chain is NOT reported as drift by a plain doctor", () => {
+  const home = freshDir("petbox-doctor-runtime-overlay-home-");
+  const proj = makeGitWorkingTree(freshDir("petbox-doctor-runtime-overlay-proj-"));
+  const runtimePath = join(home, ".petbox", "wire-chains", `${PROJECT}.json`);
+  try {
+    setupChainProject(home, proj);
+    writeAliases(home, { a: { opencode: "prov/m1" }, b: { opencode: "prov/m2" }, c: { opencode: "prov/m3" } });
+    setOpencodeRoleModel(home, "worker", "chain:fast");
+
+    // A profile that lives in the OVERLAY layer (~/.petbox/overlay/profiles) — the same
+    // shape `profile derive` writes, moved out of the local profiles dir so only the overlay
+    // layer supplies it (the expectation set must scan overlay/public, not only local).
+    const savedProfile = runWire(["profile", "save", "extended", "--no-bindings"], home, proj);
+    assert.equal(savedProfile.status, WIRE_EXIT.ok, `profile save:\n${savedProfile.out}`);
+    const localPath = join(home, ".petbox", "profiles", "extended.json");
+    const profile = JSON.parse(readFileSync(localPath, "utf8")) as Record<string, any>;
+    profile["overrides"] = {
+      "chain:fast": { candidates: [{ alias: "a", thinking: "low" }, { alias: "b" }, { alias: "c" }] },
+    };
+    const overlayDir = join(home, ".petbox", "overlay", "profiles");
+    mkdirSync(overlayDir, { recursive: true });
+    writeFileSync(join(overlayDir, "extended.json"), JSON.stringify(profile, null, 2), "utf8");
+    // A present overlay layer must carry atoms.json — an empty catalog keeps the layer valid.
+    writeFileSync(join(home, ".petbox", "overlay", "atoms.json"), JSON.stringify({ atoms: [] }), "utf8");
+    rmSync(localPath, { force: true });
+
+    const applied = applyProject(home, proj, ["--profile", "extended"]);
+    assert.equal(applied.status, WIRE_EXIT.ok, `apply --profile (overlay) extended:\n${applied.out}`);
+    assert.ok(existsSync(runtimePath), `apply --profile wrote the runtime file:\n${applied.out}`);
+    assert.deepEqual(
+      JSON.parse(readFileSync(runtimePath, "utf8")).agents.worker.candidates.map((c: { id: string }) => c.id),
+      ["m1", "m2", "m3"],
+      "the overlay profile's extended candidate list is what landed in the runtime file",
+    );
+
+    // Plain doctor (no --profile flag) must include the overlay profile's chain override in
+    // its expectation set — otherwise it reports a false drift on a machine whose extension
+    // lives in the overlay layer.
+    const doctor = doctorOffline(home, proj);
+    assert.match(
+      doctor.out,
+      new RegExp(`doctor: chain runtime — MATCHES .*${PROJECT}\\.json`),
+      `an overlay-profile runtime file must not false-drift under a plain doctor. Output:\n${doctor.out}`,
+    );
+    assert.doesNotMatch(doctor.out, /doctor: chain runtime — DRIFT/, `Full output:\n${doctor.out}`);
+    assert.equal(doctor.status, WIRE_EXIT.ok, `Output:\n${doctor.out}`);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(proj, { recursive: true, force: true });
+  }
+});

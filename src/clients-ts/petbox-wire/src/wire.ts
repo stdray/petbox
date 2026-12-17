@@ -1192,9 +1192,9 @@ function doctorRuntimeFilesCheck(
 
   // ---- chain runtime -----------------------------------------------------------------------
   const overrideSets: Array<Readonly<Record<string, unknown>> | undefined> = [undefined];
-  for (const listed of listAtomProfiles(home)) {
+  for (const listed of listAtomProfiles(home, atomLayerDirs(home))) {
     try {
-      const profile = loadAtomProfile(listed.name, home);
+      const profile = loadAtomProfile(listed.name, home, atomLayerDirs(home));
       if (Object.keys(profile.overrides).some((k) => k.startsWith("chain:"))) overrideSets.push(profile.overrides);
     } catch {
       // A broken local profile is reported loudly by `--profile`; it must not sink doctor's
