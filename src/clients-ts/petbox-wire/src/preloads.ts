@@ -131,6 +131,21 @@ export function parsePreloadRuntime(raw: unknown): PreloadRuntimeFile | null {
   return { version: 1, agents };
 }
 
+/**
+ * Canonical string form of a preload-runtime file, for the doctor's expectation comparison:
+ * agent keys sorted, skills kept in declared order (the plugin injects them in that order).
+ * Same shape/normalization as parsePreloadRuntime, so a file that round-trips through the
+ * tolerant loader compares equal to the expectation built by buildPreloadRuntime.
+ */
+export function canonicalPreloadRuntime(file: PreloadRuntimeFile): string {
+  const agents: Record<string, unknown> = {};
+  for (const agent of Object.keys(file.agents).sort()) {
+    const a = file.agents[agent]!;
+    agents[agent] = { skills: [...a.skills] };
+  }
+  return JSON.stringify({ version: file.version, agents });
+}
+
 /** Tolerant loader for the plugin hot path: absent/broken → null (plugin registers no
  * preload hooks — a broken runtime file must never break a turn; apply rewrites it
  * every run). */

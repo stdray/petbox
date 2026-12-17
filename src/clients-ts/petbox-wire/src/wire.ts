@@ -154,21 +154,33 @@ import {
 } from "./preload-skills.ts";
 import { pullCatalog, CatalogPullError } from "./catalog-pull.ts";
 import {
+  buildChainRuntimeAgents,
+  buildChainRuntimeFile,
+  canonicalChainRuntime,
   chainRuntimeDir,
   chainRuntimePath,
   formatChainBindingReport,
   loadModelAliases,
+  OPENCODE_RETRY_BUDGET,
   parseChainRef,
   resolveChainBindings,
+  selectChainRuntimeFile,
+  tryLoadChainRuntime,
   USER_CHAIN_RUNTIME_KEY,
   type ChainBindingResolution,
+  type ChainRuntimeAgent,
+  type ModelAliases,
 } from "./chains.ts";
 import {
   buildPreloadRuntime,
+  canonicalPreloadRuntime,
   droppedProjectScopedPreloadIds,
   preloadRuntimeDir,
   preloadRuntimePath,
+  selectPreloadRuntimeFile,
+  tryLoadPreloadRuntime,
   USER_PRELOAD_RUNTIME_KEY,
+  type PreloadRuntimeScope,
 } from "./preloads.ts";
 import { userProfileCollision } from "./role-dir-collision.ts";
 import { cleanupLegacyArtifact, writeArtifact } from "./apply-write.ts";
@@ -1135,6 +1147,151 @@ function petboxGateForHarness(
   return gate.declared;
 }
 
+/**
+ * Doctor's opencode runtime-file freshness check (card opencode-runtime-hardening-pkg2,
+ * items #5/#8): compares the chain + preload runtime files the plugin will actually load for
+ * THIS project against what a fresh apply would write now, so a catalog/aliases/roles edit
+ * that was never re-applied is visible in doctor instead of at turn time. Informational:
+ * every finding is printed (the dangerous directions — a stale file whose chain was unbound,
+ * a missing file while a chain still resolves — on stderr), and NO branch touches doctor's
+ * exit code.
+ *
+ * Chains are compared against a SET of expectations, not one: a file written by
+ * `apply --profile <name>` holds the profile-extended candidates (a profile's chain:<id>
+ * overrides), so the expectation set is "no override" + every local atom profile carrying a
+ * chain override + an explicit --profile's own overrides. Drift is reported ONLY when none
+ * of them matches. user.json is compared only when selectChainRuntimeFile /
+ * selectPreloadRuntimeFile actually selects it for this project.
+ */
+function doctorRuntimeFilesCheck(
+  definition: AgentDefinition,
+  roles: RolesFile,
+  projectKey: string,
+  doctorChainOverrides: Readonly<Record<string, unknown>> | undefined,
+): void {
+  const home = homedir();
+  let layers: readonly AtomLayer[];
+  let aliases: ModelAliases;
+  try {
+    layers = buildAtomLayers({
+      definition,
+      templatesRoot: join(HERE, "templates"),
+      roles,
+      project: definition.name,
+      homeDir: home,
+    });
+    aliases = loadModelAliases(home);
+  } catch (e) {
+    // The chain-resolution section above already reported the unreadable source (and folded it
+    // into its hard error); this informational check just skips.
+    log(
+      `doctor: runtime files — check skipped (chain sources unreadable: ${e instanceof Error ? e.message : String(e)})`,
+    );
+    return;
+  }
+
+  // ---- chain runtime -----------------------------------------------------------------------
+  const overrideSets: Array<Readonly<Record<string, unknown>> | undefined> = [undefined];
+  for (const listed of listAtomProfiles(home)) {
+    try {
+      const profile = loadAtomProfile(listed.name, home);
+      if (Object.keys(profile.overrides).some((k) => k.startsWith("chain:"))) overrideSets.push(profile.overrides);
+    } catch {
+      // A broken local profile is reported loudly by `--profile`; it must not sink doctor's
+      // runtime check for the projects that have nothing to do with it.
+    }
+  }
+  if (doctorChainOverrides !== undefined) overrideSets.push(doctorChainOverrides);
+  const expectationKeys = new Set<string>();
+  let anyChainExpected = false;
+  for (const overrides of overrideSets) {
+    const expected = buildChainRuntimeFile(resolveChainBindings(roles, "opencode", layers, aliases, overrides));
+    if (Object.keys(expected.agents).length > 0) anyChainExpected = true;
+    expectationKeys.add(canonicalChainRuntime(expected));
+  }
+
+  const chainSelection = selectChainRuntimeFile(projectKey, home);
+  if (chainSelection.kind === "unsafe") {
+    console.error(
+      `doctor: chain runtime — project key ${JSON.stringify(projectKey)} cannot name a runtime file (${chainSelection.reason}); check skipped`,
+    );
+  } else if (chainSelection.kind === "none") {
+    if (anyChainExpected) {
+      console.error(
+        `doctor: chain runtime — MISSING ${chainRuntimePath(projectKey, home)}: opencode chain bindings resolve for this project ` +
+          `but no runtime file exists — run petbox-wire apply`,
+      );
+    } else {
+      log("doctor: chain runtime — none (no opencode chain bindings resolve and no runtime file exists)");
+    }
+  } else {
+    const path = chainSelection.path;
+    const loaded = tryLoadChainRuntime(path);
+    if (!anyChainExpected) {
+      console.error(
+        `doctor: chain runtime — STALE ${path}: no opencode chain binding resolves anymore, but the file is still there — ` +
+          `run petbox-wire apply (apply removes it)`,
+      );
+    } else if (loaded === null) {
+      console.error(
+        `doctor: chain runtime — DRIFT ${path}: the runtime file is unreadable or invalid JSON — ` +
+          `catalog/aliases/roles changed since the last apply — run petbox-wire apply`,
+      );
+    } else if (expectationKeys.has(canonicalChainRuntime(loaded))) {
+      log(`doctor: chain runtime — MATCHES ${path}`);
+    } else {
+      console.error(
+        `doctor: chain runtime — DRIFT ${path}: catalog/aliases/roles changed since the last apply — run petbox-wire apply`,
+      );
+    }
+  }
+
+  // ---- preload runtime ---------------------------------------------------------------------
+  const preloadSelection = selectPreloadRuntimeFile(projectKey, home);
+  if (preloadSelection.kind === "unsafe") {
+    console.error(
+      `doctor: preload runtime — project key ${JSON.stringify(projectKey)} cannot name a runtime file (${preloadSelection.reason}); check skipped`,
+    );
+    return;
+  }
+  // The expectation follows the scope whose file the plugin would actually pick: user.json is
+  // written with the user-scope filter (project-scoped ids dropped), never the project list.
+  const preloadScope: PreloadRuntimeScope = preloadSelection.kind === "user" ? "user" : "project";
+  const expectedPreload = buildPreloadRuntime(definition, preloadScope);
+  const preloadExpectedKey = canonicalPreloadRuntime(expectedPreload);
+  const anyPreloadExpected = Object.keys(expectedPreload.agents).length > 0;
+  if (preloadSelection.kind === "none") {
+    if (anyPreloadExpected) {
+      console.error(
+        `doctor: preload runtime — MISSING ${preloadRuntimePath(projectKey, home)}: roles preload skills for this project ` +
+          `but no runtime file exists — run petbox-wire apply`,
+      );
+    } else {
+      log("doctor: preload runtime — none (no role preloads skills and no runtime file exists)");
+    }
+  } else {
+    const path = preloadSelection.path;
+    const loaded = tryLoadPreloadRuntime(path);
+    if (!anyPreloadExpected) {
+      console.error(
+        `doctor: preload runtime — STALE ${path}: no role preloads skills anymore, but the file is still there — ` +
+          `run petbox-wire apply (apply removes it)`,
+      );
+    } else if (loaded === null) {
+      console.error(
+        `doctor: preload runtime — DRIFT ${path}: the runtime file is unreadable or invalid JSON — ` +
+          `catalog/aliases/roles changed since the last apply — run petbox-wire apply`,
+      );
+    } else if (canonicalPreloadRuntime(loaded) === preloadExpectedKey) {
+      log(`doctor: preload runtime — MATCHES ${path}`);
+    } else {
+      console.error(
+        `doctor: preload runtime — DRIFT ${path}: catalog/aliases/roles changed since the last apply — run petbox-wire apply`,
+      );
+    }
+  }
+}
+
 async function runDoctor(argv: string[]): Promise<void> {
   let offline = false;
   let doctorProfileName: string | undefined;
@@ -1600,12 +1757,42 @@ async function runDoctor(argv: string[]): Promise<void> {
           else console.error(`doctor: ${line}`);
         }
       }
+      // Retry-budget notice (card opencode-runtime-hardening-pkg2 #8): informational only, and
+      // opencode-only — claude-code renders the first candidate and has NO runtime fallback,
+      // so opencode's retry budget says nothing about it. The runtime file is NOT truncated to
+      // fit the budget; the owner gets the fact and decides. One line per chain id, not per role.
+      if (harness === "opencode") {
+        const reportedBudgets = new Set<string>();
+        for (const report of chainRes.reports) {
+          const candidates = report.resolution.resolved.length;
+          if (candidates <= OPENCODE_RETRY_BUDGET || reportedBudgets.has(report.chainId)) continue;
+          reportedBudgets.add(report.chainId);
+          log(
+            `doctor: chain '${report.chainId}' has ${candidates} candidates — opencode's per-request retry budget ` +
+              `(${OPENCODE_RETRY_BUDGET}, not configurable in 2.5.1) will not reach the tail in one turn; ` +
+              `the next user turn restarts at chain[0]`,
+          );
+        }
+      }
       if (chainRes.missingRequired.length > 0) doctorAtomHardError = true;
     }
   } catch (e) {
     doctorAtomHardError = true;
     console.error(
       `doctor: chain resolution — a chain source (atom layer / model-aliases.json) could not be read: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+
+  // Runtime-file freshness (card opencode-runtime-hardening-pkg2 #5): compares the opencode
+  // chain/preload runtime files the plugin loads for THIS project with what a fresh apply would
+  // write. Informational — every finding is printed, none of it changes the exit code below.
+  // Needs a resolved project key: the runtime files are per project, and without one there is no
+  // file this run could honestly hold a project to.
+  if (resolvedForSkillCheck) {
+    doctorRuntimeFilesCheck(definition, roles, resolvedForSkillCheck.project, doctorChainOverrides);
+  } else {
+    log(
+      `doctor: runtime files — check skipped (${skillCheckRoot} is not a registered project; run \`wire\` here first).`,
     );
   }
 
@@ -5614,10 +5801,7 @@ function writeChainRuntimeFile(
     );
     return true; // a REGISTERED project whose key cannot name its file: unintended incomplete
   }
-  let agents: Record<
-    string,
-    { chainId: string; triggers: string[]; candidates: Array<{ providerID: string; id: string; variant?: string }> }
-  >;
+  let agents: Record<string, ChainRuntimeAgent>;
   try {
     const layers = buildAtomLayers({
       definition,
@@ -5627,20 +5811,9 @@ function writeChainRuntimeFile(
       homeDir: homedir(),
     });
     const aliases = loadModelAliases(homedir());
-    const res = resolveChainBindings(rolesData, "opencode", layers, aliases, overrides);
-    agents = {};
-    for (const report of res.reports) {
-      if (report.resolution.resolved.length === 0) continue; // already reported missing-required at render
-      agents[report.role] = {
-        chainId: report.chainId,
-        triggers: [...report.triggers],
-        candidates: report.resolution.resolved.map((c) => ({
-          providerID: c.providerID!,
-          id: c.modelID!,
-          ...(c.thinking !== undefined ? { variant: c.thinking } : {}),
-        })),
-      };
-    }
+    // The agents map is built by chains.ts's ONE formula — the same helper doctor's runtime
+    // freshness check builds its expectation from (card opencode-runtime-hardening-pkg2).
+    agents = buildChainRuntimeAgents(resolveChainBindings(rolesData, "opencode", layers, aliases, overrides));
   } catch (err) {
     console.error(
       `${label}: chain runtime NOT written — ${err instanceof Error ? err.message : String(err)}; ` +

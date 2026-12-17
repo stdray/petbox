@@ -733,6 +733,70 @@ export type ChainRuntimeFile = {
   readonly agents: Readonly<Record<string, ChainRuntimeAgent>>;
 };
 
+/**
+ * opencode's per-request model-retry budget. Hardcoded as `Schedule.recurs(10)` in opencode
+ * v2.5.1 (core/src/model-retry.ts) and NOT configurable in that version — the chain runtime
+ * cannot raise it, so a chain with more candidates than this cannot reach its tail in ONE
+ * turn through retries alone (the decided routes still work: the next user turn restarts at
+ * chain[0], and the plugin's own retry hook advances per request). Doctor reports a chain
+ * that exceeds it as informational; the runtime file is never truncated to fit. */
+export const OPENCODE_RETRY_BUDGET = 10;
+
+/**
+ * The chain-runtime `agents` map for ONE resolution — the ONE formula both the writer
+ * (wire.ts writeChainRuntimeFile) and doctor's runtime-freshness check build their
+ * expectation through, so the file apply writes and the content doctor expects can never
+ * drift into two copies. Roles with zero resolved candidates are omitted (they were already
+ * reported missing-required at render/doctor).
+ */
+export function buildChainRuntimeAgents(
+  resolution: ChainBindingResolution,
+): Record<string, ChainRuntimeAgent> {
+  const agents: Record<string, ChainRuntimeAgent> = {};
+  for (const report of resolution.reports) {
+    if (report.resolution.resolved.length === 0) continue;
+    agents[report.role] = {
+      chainId: report.chainId,
+      triggers: [...report.triggers],
+      candidates: report.resolution.resolved.map((c) => ({
+        providerID: c.providerID!,
+        id: c.modelID!,
+        ...(c.thinking !== undefined ? { variant: c.thinking } : {}),
+      })),
+    };
+  }
+  return agents;
+}
+
+/** The whole runtime document apply writes for a project: `{ version: 1, agents }`. */
+export function buildChainRuntimeFile(resolution: ChainBindingResolution): ChainRuntimeFile {
+  return { version: 1, agents: buildChainRuntimeAgents(resolution) };
+}
+
+/**
+ * Canonical string form of a chain-runtime file, for the doctor's expectation comparison:
+ * agent keys in sorted order, candidate objects rebuilt in a fixed field order, `triggers`
+ * defaulted the way the plugin reads them (absent = ["user", "retry"], see ChainPayload) —
+ * so two files that mean the same thing to the plugin compare equal regardless of key order
+ * or of an omitted default list.
+ */
+export function canonicalChainRuntime(file: ChainRuntimeFile): string {
+  const agents: Record<string, unknown> = {};
+  for (const agent of Object.keys(file.agents).sort()) {
+    const a = file.agents[agent]!;
+    agents[agent] = {
+      chainId: a.chainId,
+      triggers: [...(a.triggers ?? ["user", "retry"])],
+      candidates: a.candidates.map((c) => ({
+        providerID: c.providerID,
+        id: c.id,
+        ...(c.variant !== undefined ? { variant: c.variant } : {}),
+      })),
+    };
+  }
+  return JSON.stringify({ version: file.version, agents });
+}
+
 export function parseChainRuntime(raw: unknown): ChainRuntimeFile | null {
   if (!isPlainObject(raw) || raw["version"] !== 1 || !isPlainObject(raw["agents"])) return null;
   const agents: Record<string, ChainRuntimeAgent> = {};
