@@ -11,16 +11,27 @@ import { join } from "node:path";
 import { test } from "bun:test";
 
 import {
+	allowanceRatio,
 	buildProviders2Snippet,
 	buildVirtualExtension,
+	CAPS_TTL_MS,
 	capForModel,
+	capacityTokens,
 	decideRoute,
 	estimateMonthlyUsd,
 	formatActivity,
 	formatMeters,
+	formatMultiplier,
+	formatMultipliers,
 	formatTopModels,
+	hasMultiplier,
+	isCapsCacheFresh,
 	microToUsd,
+	MODELS_URL,
 	parseFrontmatter,
+	parseGoModels,
+	renderCapsTable,
+	renderEmbeddedCaps,
 	resolveRoles,
 } from "../skills/model-tuning/model-tune.mjs";
 
@@ -331,4 +342,164 @@ test("buildVirtualExtension embeds decideRoute source and registers each role", 
 	assert.ok(src.includes('"opencode-go/glm-5.3"'), src);
 	assert.ok(src.includes("modelRegistry.find"), src);
 	assert.ok(src.includes('throw new Error("model-tuning: model not found: "'), src);
+});
+
+// --- live Go caps (/inference/go/v1/models) ----------------------------------
+
+// Inline fixture shaped like the real payload (measured live 2026-12-18):
+// {object:"list", data:[...]} with go.monthly_usage.go, cost.text.*, cost.multipliers.
+const MODELS_FIXTURE = {
+	object: "list",
+	data: [
+		{
+			id: "deepseek-v4.1-flash",
+			object: "model",
+			type: "chat",
+			capabilities: { reasoning: { supported: true, effort: ["low", "high", "max"] } },
+			cost: {
+				text: {
+					input: { price: 0.15, cache: { read: 0.003 } },
+					output: { price: 0.6 },
+				},
+				multipliers: [
+					{
+						when: {
+							utc_days: { in: ["mon", "tue", "wed", "thu", "fri"] },
+							any: [
+								{ all: [{ utc_hours: { gte: "01:00" } }, { utc_hours: { lt: "04:00" } }] },
+								{ all: [{ utc_hours: { gte: "06:00" } }, { utc_hours: { lt: "10:00" } }] },
+							],
+						},
+						factor: 2,
+					},
+				],
+			},
+			go: { monthly_usage: { go: 100, "go-plus": 200 }, zdr: true, training: false, limited_regions: false },
+		},
+		{
+			id: "subq-savant-1.4-free",
+			object: "model",
+			type: "chat",
+			capabilities: { reasoning: { supported: true, effort: ["low", "high", "max"] } },
+			cost: { text: { input: { price: 0, cache: { read: 0 } }, output: { price: 0 } } },
+			go: { monthly_usage: null, zdr: false, training: false, limited_regions: true },
+		},
+		// Sparse model: no go/cost/capabilities -> defaults, not throws.
+		{ id: "sparse-model", type: "chat" },
+		// Invalid entry (no id) is skipped.
+		{ type: "chat" },
+	],
+};
+
+test("parseGoModels maps cap, prices, multipliers, flags and efforts from the live payload shape", () => {
+	const models = parseGoModels(MODELS_FIXTURE) as any[];
+	assert.equal(models.length, 3);
+	const flash = models[0];
+	assert.equal(flash.id, "deepseek-v4.1-flash");
+	assert.equal(flash.type, "chat");
+	assert.equal(flash.cap, 100);
+	assert.equal(flash.priceIn, 0.15);
+	assert.equal(flash.priceOut, 0.6);
+	assert.equal(flash.cacheRead, 0.003);
+	assert.equal(flash.zdr, true);
+	assert.equal(flash.training, false);
+	assert.equal(flash.limitedRegions, false);
+	assert.deepEqual(flash.efforts, ["low", "high", "max"]);
+	assert.deepEqual(flash.multipliers, [
+		{ factor: 2, days: ["mon", "tue", "wed", "thu", "fri"], windows: ["01:00-04:00", "06:00-10:00"] },
+	]);
+	// Free model: cap null, zero prices, region-limited.
+	const free = models[1];
+	assert.equal(free.cap, null);
+	assert.equal(free.priceIn, 0);
+	assert.equal(free.limitedRegions, true);
+	assert.deepEqual(free.multipliers, []);
+	// Sparse model defaults.
+	const sparse = models[2];
+	assert.equal(sparse.cap, null);
+	assert.equal(sparse.priceIn, 0);
+	assert.equal(sparse.priceOut, 0);
+	assert.equal(sparse.cacheRead, 0);
+	assert.deepEqual(sparse.multipliers, []);
+	assert.deepEqual(sparse.efforts, []);
+	assert.equal(sparse.zdr, false);
+});
+
+test("parseGoModels tolerates a bare array and an empty payload", () => {
+	assert.equal((parseGoModels([]) as any[]).length, 0);
+	assert.equal((parseGoModels({}) as any[]).length, 0);
+	assert.equal((parseGoModels(undefined) as any[]).length, 0);
+	assert.equal((parseGoModels([{ id: "only", go: { monthly_usage: { go: 20 } } }]) as any[])[0].cap, 20);
+});
+
+test("allowanceRatio is monthlyAllowance / cap (the measured live ratios)", () => {
+	assert.equal(allowanceRatio(100, 60), 0.6);
+	assert.equal(allowanceRatio(200, 60), 0.3);
+	assert.equal(allowanceRatio(60, 60), 1);
+	assert.equal(allowanceRatio(15, 60), 4);
+	assert.equal(allowanceRatio(20, 60), 3);
+	// Free (cap null) / bogus inputs -> null, never NaN.
+	assert.equal(allowanceRatio(null, 60), null);
+	assert.equal(allowanceRatio(0, 60), null);
+	assert.equal(allowanceRatio(100, null), null);
+	assert.equal(allowanceRatio(100, Number.NaN), null);
+});
+
+test("capacityTokens = cap / price per 1M tokens; free = Infinity; unknown cap = null", () => {
+	const tokens = capacityTokens(100, 0.15);
+	assert.ok(Math.abs(tokens - 666666666.6666667) < 1, `tokens=${tokens}`);
+	assert.ok(Math.abs(capacityTokens(60, 0.6) - 1e8) < 1);
+	assert.equal(capacityTokens(null, 0), Infinity);
+	assert.equal(capacityTokens(null, 0.15), null);
+	assert.equal(capacityTokens(100, 0), Infinity);
+	assert.equal(capacityTokens(100, 0.003), (100 / 0.003) * 1e6);
+});
+
+test("multiplier detection and formatting", () => {
+	const models = parseGoModels(MODELS_FIXTURE) as any[];
+	assert.equal(hasMultiplier(models[0]), true);
+	assert.equal(hasMultiplier(models[1]), false);
+	assert.equal(formatMultipliers(models[0].multipliers), "x2 mon-fri 01:00-04:00,06:00-10:00 UTC");
+	assert.equal(formatMultipliers(models[1].multipliers), "");
+	// Day compression: all seven -> "all", single day -> that day, non-contiguous -> joined.
+	assert.equal(formatMultiplier({ factor: 2, days: ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], windows: [] }), "x2 all");
+	assert.equal(formatMultiplier({ factor: 1.5, days: ["sat"], windows: ["00:00-24:00"] }), "x1.5 sat 00:00-24:00 UTC");
+	assert.equal(formatMultiplier({ factor: 2, days: ["mon", "wed"], windows: [] }), "x2 mon,wed");
+});
+
+test("renderCapsTable renders cap, prices, ratio, Mtok capacity and flags", () => {
+	const models = parseGoModels(MODELS_FIXTURE) as any[];
+	const out = renderCapsTable(models, 60);
+	assert.ok(out.includes("| model | cap$ | in$ | out$ | cacheRead$ | ratio | Mtok in/out/cacheRead | flags |"), out);
+	assert.ok(
+		out.includes(
+			"| deepseek-v4.1-flash | $100.00 | $0.15 | $0.6 | $0.003 | 0.60 | 666.7/166.7/33333 | zdr x2 mon-fri 01:00-04:00,06:00-10:00 UTC |",
+		),
+		out,
+	);
+	assert.ok(out.includes("| subq-savant-1.4-free | free | $0 | $0 | $0 | - | ∞/∞/∞ | region |"), out);
+	assert.ok(out.includes("| sparse-model | free | $0 | $0 | $0 | - | ∞/∞/∞ | - |"), out);
+	// Unknown monthly allowance: ratio column degrades to "-", caps still render.
+	const noAllowance = renderCapsTable(models, null);
+	assert.ok(noAllowance.includes("| deepseek-v4.1-flash | $100.00 | $0.15 | $0.6 | $0.003 | - |"), noAllowance);
+});
+
+test("isCapsCacheFresh honors the 12h TTL and rejects malformed caches", () => {
+	const now = Date.parse("2026-12-18T12:00:00.000Z");
+	const fresh = { fetchedAt: "2026-12-18T01:00:00.000Z", models: [] };
+	const stale = { fetchedAt: "2026-12-17T23:00:00.000Z", models: [] };
+	assert.equal(CAPS_TTL_MS, 12 * 60 * 60 * 1000);
+	assert.equal(isCapsCacheFresh(fresh, now), true);
+	assert.equal(isCapsCacheFresh(stale, now), false);
+	assert.equal(isCapsCacheFresh({ fetchedAt: "2026-12-18T01:00:00.000Z" }, now), false);
+	assert.equal(isCapsCacheFresh({ models: [] }, now), false);
+	assert.equal(isCapsCacheFresh(undefined, now), false);
+	assert.equal(isCapsCacheFresh(fresh, Date.parse(fresh.fetchedAt) + CAPS_TTL_MS), false);
+});
+
+test("MODELS_URL points at the live endpoint and the embedded fallback names itself stale", () => {
+	assert.equal(MODELS_URL, "https://opencode.ai/inference/go/v1/models");
+	const embedded = renderEmbeddedCaps();
+	assert.ok(embedded.includes("stale"), embedded);
+	assert.ok(embedded.includes("glm-5.3: $200"), embedded);
 });

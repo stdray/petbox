@@ -9,6 +9,10 @@
 // (opencode-go entry) and $OPENCODE_GO_KEY2, and are NEVER printed. Subscription
 // output selects fields explicitly — subscriber/org/workspace ids and emails in
 // the API payloads are never copied to stdout.
+//
+// Live Go caps/prices come from GET https://opencode.ai/inference/go/v1/models
+// (cached at <piHome>/model-caps-cache.json, 12h TTL, `caps --refresh` bypasses).
+// The embedded GO_CAPS table below is a stale offline fallback only.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -24,10 +28,14 @@ export const CHROME_UA =
 
 const STATUS_URL = "https://opencode.ai/console/api/go/status";
 const ACTIVITY_URL = "https://opencode.ai/console/api/activity/go";
+export const MODELS_URL = "https://opencode.ai/inference/go/v1/models";
+export const CAPS_TTL_MS = 12 * 60 * 60 * 1000;
 
-// Go per-model monthly caps in USD (nominal). Source: owner plan table screenshots
-// 2026-12-12, Go tier — re-verify in the console before trusting a flag.
-// Default cap applies to every Go model not listed here.
+// STALE OFFLINE FALLBACK ONLY. Hardcoded Go per-model monthly caps in USD from
+// owner plan table screenshots 2026-12-12. They are wrong by up to 6.7x against
+// the live endpoint (e.g. deepseek-v4.1-flash is $100 live, not the $15 default).
+// `caps` fetches the live table; `costs` uses it when cached and says so when it
+// had to fall back to this table. Default cap applies to every unlisted model.
 export const GO_DEFAULT_CAP = 15;
 export const GO_CAPS = {
   "glm-5.3": 200,
@@ -273,6 +281,242 @@ export function estimateMonthlyUsd(a, b, c, d, e, f) {
   const costIn = num(o.costInput ?? o.inputPrice ?? o.pin);
   const costOut = num(o.costOutput ?? o.outputPrice ?? o.pout);
   return (days * req * (num(o.inputPerRequest) * costIn + num(o.outputPerRequest) * costOut)) / 1e6;
+}
+
+// ---------------------------------------------------------------------------
+// Live Go caps (/inference/go/v1/models)
+// ---------------------------------------------------------------------------
+
+// The live payload splits one window into two utc_hours clauses inside an
+// `all` group ({all:[{utc_hours:{gte:"01:00"}},{utc_hours:{lt:"04:00"}}]}), so
+// gte/lt are collected per group and paired into a single HH:MM-HH:MM window.
+function hourBounds(node, acc) {
+  if (Array.isArray(node)) {
+    for (const item of node) hourBounds(item, acc);
+    return;
+  }
+  if (!isObject(node) || !isObject(node.utc_hours)) return;
+  if (typeof node.utc_hours.gte === "string" && acc.gte === undefined) acc.gte = node.utc_hours.gte;
+  if (typeof node.utc_hours.lt === "string" && acc.lt === undefined) acc.lt = node.utc_hours.lt;
+}
+
+function collectHourWindows(node, out) {
+  if (Array.isArray(node)) {
+    for (const item of node) collectHourWindows(item, out);
+    return;
+  }
+  if (!isObject(node)) return;
+  if (Array.isArray(node.any)) {
+    for (const branch of node.any) collectHourWindows(branch, out);
+    return;
+  }
+  if (Array.isArray(node.all)) {
+    const acc = {};
+    hourBounds(node.all, acc);
+    if (acc.gte !== undefined || acc.lt !== undefined) {
+      out.push(`${acc.gte ?? "00:00"}-${acc.lt ?? "24:00"}`);
+    }
+    return;
+  }
+  if (isObject(node.utc_hours)) {
+    const gte = typeof node.utc_hours.gte === "string" ? node.utc_hours.gte : undefined;
+    const lt = typeof node.utc_hours.lt === "string" ? node.utc_hours.lt : undefined;
+    if (gte !== undefined || lt !== undefined) out.push(`${gte ?? "00:00"}-${lt ?? "24:00"}`);
+  }
+}
+
+/** Normalize `cost.multipliers` to [{factor, days, windows}] (windows are UTC HH:MM-HH:MM). */
+function normalizeMultipliers(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const entry of raw) {
+    if (!isObject(entry)) continue;
+    const factor = asNonNegNumber(entry.factor);
+    if (factor === undefined || factor === 1) continue;
+    const when = isObject(entry.when) ? entry.when : {};
+    const dayList = Array.isArray(when.utc_days?.in)
+      ? when.utc_days.in.filter((d) => typeof d === "string")
+      : [];
+    const windows = [];
+    collectHourWindows(when, windows);
+    out.push({ factor, days: [...new Set(dayList)], windows: [...new Set(windows)].sort() });
+  }
+  return out;
+}
+
+/**
+ * Pure parser for the Go models payload ({object, data:[...]} or a bare array).
+ * Returns [{id, type, cap, priceIn, priceOut, cacheRead, multipliers, zdr,
+ * training, limitedRegions, efforts}]. cap is USD/month (null = free model).
+ */
+export function parseGoModels(payload) {
+  const list = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+  const out = [];
+  for (const raw of list) {
+    if (!isObject(raw) || typeof raw.id !== "string" || raw.id === "") continue;
+    const go = isObject(raw.go) ? raw.go : {};
+    const cap = asNonNegNumber(go.monthly_usage?.go) ?? null;
+    const text = isObject(raw.cost?.text) ? raw.cost.text : {};
+    const effort = raw.capabilities?.reasoning?.effort;
+    out.push({
+      id: raw.id,
+      type: typeof raw.type === "string" && raw.type !== "" ? raw.type : "chat",
+      cap,
+      priceIn: asNonNegNumber(text.input?.price) ?? 0,
+      priceOut: asNonNegNumber(text.output?.price) ?? 0,
+      cacheRead: asNonNegNumber(text.input?.cache?.read) ?? 0,
+      multipliers: normalizeMultipliers(raw.cost?.multipliers),
+      zdr: go.zdr === true,
+      training: go.training === true,
+      limitedRegions: go.limited_regions === true,
+      efforts: Array.isArray(effort) ? effort.filter((e) => typeof e === "string") : [],
+    });
+  }
+  return out;
+}
+
+/**
+ * Allowance ratio for a model: allowance debit = list cost * ratio, where
+ * ratio = monthlyAllowance / cap (measured exactly: 60/100=0.6, 60/200=0.3,
+ * 60/60=1, 60/15=4, 60/20=3). null when cap/allowance are unusable (free model).
+ */
+export function allowanceRatio(cap, monthlyAllowance) {
+  if (typeof cap !== "number" || !Number.isFinite(cap) || cap <= 0) return null;
+  if (typeof monthlyAllowance !== "number" || !Number.isFinite(monthlyAllowance)) return null;
+  return monthlyAllowance / cap;
+}
+
+/**
+ * Tokens per month at the full cap: cap / price * 1e6 (price is USD per 1M
+ * tokens). null when the cap is unknown (free/missing), Infinity when the price
+ * is 0 (free model — unlimited by allowance).
+ */
+export function capacityTokens(cap, price) {
+  if (typeof price !== "number" || !Number.isFinite(price)) return null;
+  if (price <= 0) return Infinity;
+  if (typeof cap !== "number" || !Number.isFinite(cap) || cap <= 0) return null;
+  return (cap / price) * 1e6;
+}
+
+const WEEK_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+function compressDays(days) {
+  const idx = days.map((d) => WEEK_DAYS.indexOf(d));
+  if (idx.length === 0 || idx.some((i) => i < 0)) return days.join(",");
+  const sorted = [...idx].sort((a, b) => a - b);
+  if (!sorted.every((v, i) => i === 0 || v === sorted[i - 1] + 1)) return days.join(",");
+  if (sorted.length === 7) return "all";
+  if (sorted.length === 1) return WEEK_DAYS[sorted[0]];
+  return `${WEEK_DAYS[sorted[0]]}-${WEEK_DAYS[sorted[sorted.length - 1]]}`;
+}
+
+/** Compact text for one normalized multiplier, e.g. "x2 mon-fri 01:00-04:00,06:00-10:00 UTC". */
+export function formatMultiplier(m) {
+  if (!isObject(m)) return "";
+  const factor = asNonNegNumber(m.factor);
+  if (factor === undefined) return "";
+  const parts = [`x${Number.isInteger(factor) ? factor : Number(factor.toFixed(2))}`];
+  parts.push(Array.isArray(m.days) && m.days.length ? compressDays(m.days) : "all");
+  if (Array.isArray(m.windows) && m.windows.length) parts.push(`${m.windows.join(",")} UTC`);
+  return parts.join(" ");
+}
+
+/** True when the model has any non-1 peak multiplier (nominal estimate is wrong inside those windows). */
+export function hasMultiplier(m) {
+  return Array.isArray(m?.multipliers) && m.multipliers.length > 0;
+}
+
+export function formatMultipliers(list) {
+  if (!Array.isArray(list)) return "";
+  return list.map(formatMultiplier).filter(Boolean).join("; ");
+}
+
+function fmtPrice(n) {
+  if (typeof n !== "number" || !Number.isFinite(n)) return "-";
+  return `$${String(Number(n.toFixed(4)))}`;
+}
+
+function fmtMtok(tokens) {
+  if (tokens === null) return "-";
+  if (!Number.isFinite(tokens)) return "∞";
+  const m = tokens / 1e6;
+  return m >= 1000 ? String(Math.round(m)) : m.toFixed(1);
+}
+
+function capsFlags(m) {
+  const flags = [];
+  if (m.zdr === true) flags.push("zdr");
+  if (m.training === true) flags.push("30d");
+  if (m.limitedRegions === true) flags.push("region");
+  const mult = formatMultipliers(m.multipliers);
+  if (mult) flags.push(mult);
+  return flags.join(" ") || "-";
+}
+
+/** Markdown table for `caps`: model | cap$ | in$ | out$ | cacheRead$ | ratio | Mtok in/out/cacheRead | flags. */
+export function renderCapsTable(models, monthlyAllowance) {
+  const lines = [
+    "| model | cap$ | in$ | out$ | cacheRead$ | ratio | Mtok in/out/cacheRead | flags |",
+    "|---|---|---|---|---|---|---|---|",
+  ];
+  for (const m of Array.isArray(models) ? models : []) {
+    if (!isObject(m)) continue;
+    const ratio = allowanceRatio(m.cap, monthlyAllowance);
+    const mtok = `${fmtMtok(capacityTokens(m.cap, m.priceIn))}/${fmtMtok(capacityTokens(m.cap, m.priceOut))}/${fmtMtok(capacityTokens(m.cap, m.cacheRead))}`;
+    lines.push(
+      `| ${mdCell(m.id)} | ${typeof m.cap === "number" && Number.isFinite(m.cap) ? fmtUsd(m.cap) : "free"} | ${fmtPrice(m.priceIn)} | ${fmtPrice(m.priceOut)} | ${fmtPrice(m.cacheRead)} | ${ratio === null ? "-" : ratio.toFixed(2)} | ${mtok} | ${mdCell(capsFlags(m))} |`,
+    );
+  }
+  return lines.join("\n");
+}
+
+export function capsCachePath(home = piHome()) {
+  return join(home, "model-caps-cache.json");
+}
+
+/** True when a cached caps payload exists, has models, and is younger than ttlMs. */
+export function isCapsCacheFresh(cache, nowMs = Date.now(), ttlMs = CAPS_TTL_MS) {
+  if (!isObject(cache) || !Array.isArray(cache.models)) return false;
+  const t = typeof cache.fetchedAt === "string" ? Date.parse(cache.fetchedAt) : NaN;
+  if (!Number.isFinite(t)) return false;
+  const age = nowMs - t;
+  return age >= 0 && age < ttlMs;
+}
+
+function readCapsCache(home) {
+  const cache = readJsonFile(capsCachePath(home));
+  return isObject(cache) && Array.isArray(cache.models) ? cache : undefined;
+}
+
+async function fetchLiveCaps(key, fetchImpl) {
+  const payload = await fetchJson(MODELS_URL, key, fetchImpl);
+  const models = parseGoModels(payload);
+  let monthlyAllowance = null;
+  try {
+    const status = await fetchJson(STATUS_URL, key, fetchImpl);
+    const meters = isObject(status?.access?.meters)
+      ? status.access.meters
+      : isObject(status?.meters)
+        ? status.meters
+        : {};
+    const month = meters.month;
+    if (isObject(month)) {
+      const raw = typeof month.limitMicroCents === "string" ? Number(month.limitMicroCents) : month.limitMicroCents;
+      if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) monthlyAllowance = microToUsd(raw);
+    }
+  } catch {
+    // Allowance unknown — the ratio column prints "-"; caps/prices still render.
+  }
+  return { fetchedAt: new Date().toISOString(), monthlyAllowance, models };
+}
+
+/** Stale embedded fallback table as text (only used when live fetch AND cache are both unavailable). */
+export function renderEmbeddedCaps() {
+  const lines = [
+    `embedded stale Go caps table (owner screenshots 2026-12-12; default $${GO_DEFAULT_CAP} for unlisted models):`,
+  ];
+  for (const [id, cap] of Object.entries(GO_CAPS)) lines.push(`- ${id}: $${cap}`);
+  return lines.join("\n");
 }
 
 /** Leading `---` frontmatter block as a plain object; quoted values unwrapped. */
@@ -703,16 +947,22 @@ function cmdCosts(opts) {
     console.error("costs: --requests-per-day N --input-per-request K --output-per-request K [--days 30] are required numbers");
     return 2;
   }
-  const { providers } = loadCatalog();
+  const home = piHome();
+  const { providers } = loadCatalog(home);
   const go = providers.find((p) => p.id === "opencode-go");
   const lines = [
-    "| model | est $/month (nominal) | Go cap $ | % of cap | flag |",
-    "|---|---|---|---|---|",
+    "| model | est $/month (nominal) | Go cap $ | % of cap | flag | multiplier |",
+    "|---|---|---|---|---|---|",
   ];
   const caveat =
     "Note: nominal cost != allowance debit — per-model allowance rates differ; the subscription meters are the truth.";
+  const cache = readCapsCache(home);
+  const liveById = cache ? new Map(cache.models.map((m) => [m.id, m])) : null;
+  const capsNote = cache
+    ? `Go caps: live cache (fetchedAt ${cache.fetchedAt}${typeof cache.monthlyAllowance === "number" ? `, monthlyAllowance ${fmtUsd(cache.monthlyAllowance)}` : ""}); ratio = monthlyAllowance/cap.`
+    : `Go caps: NO live cache at ${capsCachePath(home)} — fell back to the embedded STALE table; run \`caps\` to refresh.`;
   if (!go) {
-    console.log(`no opencode-go models in catalog\n${caveat}`);
+    console.log(`no opencode-go models in catalog\n${caveat}\n${capsNote}`);
     return 0;
   }
   const rows = go.models
@@ -725,16 +975,78 @@ function cmdCosts(opts) {
         costOutput: m.cost.output,
         days,
       });
-      const cap = capForModel(m.id);
-      return { m, est, cap, pct: cap > 0 ? (est / cap) * 100 : 0 };
+      const live = liveById?.get(m.id);
+      const cap = live && typeof live.cap === "number" ? live.cap : live ? null : capForModel(m.id);
+      const mult = live ? formatMultipliers(live.multipliers) : "";
+      return {
+        m,
+        est,
+        cap,
+        mult,
+        pct: typeof cap === "number" && cap > 0 ? (est / cap) * 100 : null,
+      };
     })
     .sort((a, b) => b.est - a.est);
   for (const r of rows) {
-    const flag = r.est > 0.8 * r.cap ? "OVER-80%" : "";
-    lines.push(`| ${mdCell(r.m.id)} | ${r.est.toFixed(2)} | ${r.cap} | ${r.pct.toFixed(1)}% | ${flag} |`);
+    const flag = r.cap === null ? "FREE" : r.est > 0.8 * r.cap ? "OVER-80%" : "";
+    lines.push(
+      `| ${mdCell(r.m.id)} | ${r.est.toFixed(2)} | ${r.cap === null ? "free" : r.cap} | ${r.pct === null ? "-" : `${r.pct.toFixed(1)}%`} | ${flag} | ${mdCell(r.mult || "-")} |`,
+    );
   }
-  lines.push("", caveat);
+  lines.push("", caveat, capsNote);
+  if (rows.some((r) => r.mult)) {
+    lines.push("Note: the multiplier column lists cost.multipliers windows — inside them the nominal estimate is off by that factor.");
+  }
   console.log(lines.join("\n"));
+  return 0;
+}
+
+async function cmdCaps(opts, fetchImpl = globalThis.fetch) {
+  const home = piHome();
+  const cachePath = capsCachePath(home);
+  let cache = readCapsCache(home);
+  let note;
+  if (!opts.refresh && cache && isCapsCacheFresh(cache)) {
+    note = `cached ${cache.fetchedAt}`;
+  } else {
+    const account = accountsFrom(home)[0];
+    if (!account) {
+      if (cache) {
+        note = `no opencode-go key; showing stale cache from ${cache.fetchedAt}`;
+      } else {
+        console.error(`caps: no opencode-go key found (auth.json opencode-go / OPENCODE_GO_KEY2) and no cache at ${cachePath}`);
+        console.log(renderEmbeddedCaps());
+        return 1;
+      }
+    } else {
+      try {
+        const live = await fetchLiveCaps(account.key, fetchImpl);
+        cache = live;
+        mkdirSync(home, { recursive: true });
+        writeFileSync(cachePath, JSON.stringify(live, null, 2) + "\n", "utf8");
+        note = `live (fetchedAt ${live.fetchedAt})`;
+      } catch (e) {
+        if (cache) {
+          note = `live fetch failed (${e?.message ?? "error"}); showing stale cache from ${cache.fetchedAt}`;
+        } else {
+          console.error(`caps: live fetch failed (${e?.message ?? "error"}) and no cache at ${cachePath}`);
+          console.log(renderEmbeddedCaps());
+          return 1;
+        }
+      }
+    }
+  }
+  const monthlyAllowance =
+    typeof cache?.monthlyAllowance === "number" && Number.isFinite(cache.monthlyAllowance) ? cache.monthlyAllowance : null;
+  const models = Array.isArray(cache?.models) ? cache.models : [];
+  if (opts.json) {
+    console.log(JSON.stringify({ source: note, fetchedAt: cache?.fetchedAt ?? null, monthlyAllowance, models }, null, 2));
+    return 0;
+  }
+  const header = `caps: ${note} — monthlyAllowance ${monthlyAllowance === null ? "unknown" : fmtUsd(monthlyAllowance)}; flags: zdr (zero data retention), 30d (training), region (limited regions), xN (peak multiplier)`;
+  const legend =
+    "ratio = monthlyAllowance / cap — allowance debit = list cost x ratio; Mtok = cap / list price per 1M tokens (∞ = free).";
+  console.log([header, "", renderCapsTable(models, monthlyAllowance), "", legend].join("\n"));
   return 0;
 }
 
@@ -862,6 +1174,7 @@ const USAGE = `usage: model-tune.mjs <command> [options]
 commands:
   catalog [--json]
   subscription
+  caps [--json] [--refresh]
   costs --requests-per-day N --input-per-request K --output-per-request K [--days 30]
   roles [--cwd DIR]
   report [--cwd DIR]
@@ -871,7 +1184,7 @@ commands:
 
 function parseOpts(argv) {
   const opts = { _: [] };
-  const booleans = new Set(["json", "apply", "help"]);
+  const booleans = new Set(["json", "apply", "help", "refresh"]);
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a.startsWith("--")) {
@@ -906,6 +1219,8 @@ export async function main(argv = process.argv.slice(2)) {
       return cmdCatalog(opts);
     case "subscription":
       return cmdSubscription();
+    case "caps":
+      return cmdCaps(opts);
     case "costs":
       return cmdCosts(opts);
     case "roles":
