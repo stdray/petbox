@@ -278,8 +278,9 @@ test("doctor preload runtime: MATCHES after apply, DRIFT after a layer edit with
     writeFileSync(join(proj, ".claude", "skills", "petbox-methodology", "SKILL.md"), "# petbox-methodology\n", "utf8");
 
     const applied = runWire(["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project"], home, proj);
-    // --offline skips the skills step, so apply blocks the preloading role (exit 3) — the
-    // preload runtime file is still written from the definition, which is what doctor checks.
+    // --offline skips the skills step, but the preload body IS materialized on disk above, so the
+    // preload gate counts it and does not block the role (card wire-offline-preload-block). The
+    // preload runtime file is written from the definition either way — that is what doctor checks.
     assert.ok(existsSync(runtimePath), `apply wrote the preload runtime file:\n${applied.out}`);
 
     const matched = doctorOffline(home, proj);

@@ -148,8 +148,10 @@ import {
 import { assertDeriveDestinationFree, deriveAtomProfile } from "./profile-derive.ts";
 import { buildCatalogSkillReports, catalogSkillMaterializations, renderableSkillIds } from "./catalog-skills.ts";
 import {
+  deliveredPreloadSkillIds,
   diskMaterializedSkillIds,
   preloadSkillIds,
+  preloadSkillsOfflineDetail,
   type PreloadRenderContext,
 } from "./preload-skills.ts";
 import { pullCatalog, CatalogPullError } from "./catalog-pull.ts";
@@ -302,7 +304,12 @@ import {
   type ModelValidity,
 } from "./model-validity.ts";
 import { buildTelemetryOtlpEnv } from "./telemetry-settings.ts";
-import { checkTruthfulness, formatViolations, kitDeliveredSkillIds } from "./truthfulness.ts";
+import {
+  briefViolationReason,
+  checkTruthfulness,
+  formatViolations,
+  kitDeliveredSkillIds,
+} from "./truthfulness.ts";
 // DEFAULT_BASE_URL lives in registry.ts (one source, card wire-base-url-param); this module's
 // own base-URL resolution — flag > existing registry entry > ~/.petbox/wire.json > default —
 // is resolveRunBaseUrl below. The test loopback seam (next section) overrides the NETWORK
@@ -2226,6 +2233,17 @@ async function performApply(opts: {
   const writtenHarnesses: string[] = [];
   const partialHarnesses: string[] = [];
   const blockedHarnesses: string[] = [];
+  // Per-harness WHY for the `result ...` line (card wire-offline-preload-block): the
+  // multi-line formatApplyBlocked report goes to stderr above, but the single result line an
+  // operator/automation greps first used to name only the blocked harnesses. Collected from
+  // the SAME plan.violations / chain-resolution outcome that blocked the harness, and printed
+  // as `blocked-reasons=[<harness>: <reason>; ...]` on that line.
+  const blockedReasons = new Map<string, string[]>();
+  const addBlockedReason = (harness: string, reason: string): void => {
+    const list = blockedReasons.get(harness) ?? [];
+    if (!list.includes(reason)) list.push(reason);
+    blockedReasons.set(harness, list);
+  };
   // Any writeArtifact refusal (bug: apply-clobbers-user-agent-files) — a real file that is not
   // ours sat where we needed to write. Distinct from the truthfulness gate: it can happen even
   // when every role is capability/model-clean, so it needs its own signal into the exit code.
@@ -2308,17 +2326,20 @@ async function performApply(opts: {
     // unpriceable body is reported by atoms/delivery, never as a blocked role.
     // The probe result is reused by the skills step below (one network call).
     // Phase 6 P2: the preload gate must model what THIS run delivers. If the skills
-    // step will not execute in this run — component not selected, --offline, or the
-    // project is not registered — no skill is delivered by this run, so every preload
-    // id is missing (loudly, with this reason attached). A workspace-probe failure
-    // below lands in the same bucket: the skills step cannot write without it either.
+    // step will not execute in this run — component not selected, or the project is not
+    // registered — no skill is delivered by this run, so every preload id is missing
+    // (loudly, with this reason attached). A workspace-probe failure below lands in the
+    // same bucket: the skills step cannot write without it either.
+    // `--offline` is the ONE exception (card wire-offline-preload-block): the skills step
+    // still writes nothing, but unlike those skips the SKILL.md bodies a previous apply
+    // materialized on a skill surface are STILL there at spawn — so the gate counts those
+    // (diskMaterializedSkillIds, the probe doctor uses) instead of collapsing to an empty
+    // set. Applied right after the context is built below.
     const skillsStepSkipReason = !selectedComponents.has("skills")
       ? "skills component not selected (--only/--except)"
-      : opts.offline
-        ? "--offline (the skills refresh needs a live workspace probe)"
-        : resolvedForSkills === null
-          ? `${root} is not a registered project; run \`wire\` here first`
-          : undefined;
+      : !opts.offline && resolvedForSkills === null
+        ? `${root} is not a registered project; run \`wire\` here first`
+        : undefined;
     applyPreloadCtx = preloadContextForApply({
       atomProfile: opts.atomProfile,
       definition,
@@ -2328,6 +2349,25 @@ async function performApply(opts: {
       baseUrl: resolvedForSkills?.baseUrl ?? undefined,
       skillsStepSkippedReason: skillsStepSkipReason,
     });
+    // card wire-offline-preload-block: under `--offline` the skills step writes no SKILL.md,
+    // so this run delivers nothing new — what the gate may count is what is already ON DISK:
+    // a skill whose body a previous apply materialized on a skill surface is present at
+    // spawn, so writing the role keeps its promise. Intersected with this run's deliverable
+    // universe (kit, or the profile selection) — a catalog body that was never materialized
+    // is NOT counted (materializing skill bodies offline is card wire-offline-atoms, not the
+    // gate's business), and such an id still blocks with the skill named.
+    if (opts.offline && selectedComponents.has("skills")) {
+      const universe = deliveredPreloadSkillIds(applyPreloadCtx);
+      applyPreloadCtx = {
+        ...applyPreloadCtx,
+        offlineSkills: {
+          available: diskMaterializedSkillIds(root, universe, { homeDir: homedir() }),
+          missingDetail: preloadSkillsOfflineDetail(
+            "--offline (the skills refresh needs a live workspace probe)",
+          ),
+        },
+      };
+    }
     // Probe early whenever a role preloads (not only when a body needs {{WORKSPACE}}):
     // whether the skills step can deliver at all is decided by this probe, and the
     // preload gate above needs that answer BEFORE roles render. The skills step below
@@ -2357,6 +2397,9 @@ async function performApply(opts: {
       try {
         const chainRes = resolveChainsForRender(definition, rolesData, harness, opts.label, opts.atomProfile?.overrides);
         if (chainRes.missingRequired.length > 0) {
+          for (const miss of chainRes.missingRequired) {
+            addBlockedReason(harness, `role '${miss.role}' chain:${miss.chainId} ${miss.status}`);
+          }
           blockedHarnesses.push(harness);
           continue;
         }
@@ -2365,6 +2408,7 @@ async function performApply(opts: {
         console.error(
           `${opts.label}: chain resolution failed for ${harness} — ${err instanceof Error ? err.message : String(err)}; roles for this harness NOT rendered`,
         );
+        addBlockedReason(harness, "chain resolution failed");
         blockedHarnesses.push(harness);
         continue;
       }
@@ -2448,6 +2492,7 @@ async function performApply(opts: {
 
       if (plan.violations.length > 0 || clobberedThisHarness) {
         if (plan.violations.length > 0) {
+          for (const v of plan.violations) addBlockedReason(plan.harness, briefViolationReason(v));
           console.error(formatApplyBlocked(plan.violations, plan.harness, plan.skippedRoles));
         }
         if (writtenThisHarness > 0) partialHarnesses.push(plan.harness);
@@ -2789,11 +2834,20 @@ async function performApply(opts: {
   // that identity is the whole point of the module, and it is what the "would write" counting
   // test asserts (apply-ledger.test.ts / apply-all-registry.test.ts).
   log(formatSummaryLine(opts.label, summaryCounts, dryRun));
+  // Why the result line is not just a list of harness names (card wire-offline-preload-block):
+  // every partial/blocked harness that HAS a collected reason names it right there — a preload
+  // violation names the skill id it is missing.
+  const reasonParts: string[] = [];
+  for (const harness of [...partialHarnesses, ...blockedHarnesses]) {
+    const reasons = blockedReasons.get(harness);
+    if (reasons !== undefined && reasons.length > 0) reasonParts.push(`${harness}: ${reasons.join("; ")}`);
+  }
   log(
     `${opts.label}: result roleScope=${roleScope} ` +
       `ok=[${writtenHarnesses.join(",")}] ` +
       `partial=[${partialHarnesses.join(",")}] ` +
       `blocked=[${blockedHarnesses.join(",")}]` +
+      (reasonParts.length > 0 ? ` blocked-reasons=[${reasonParts.join(" | ")}]` : "") +
       (summaryCounts.refusedPaths.length > 0
         ? ` clobber-refused=[${summaryCounts.refusedPaths.join(",")}]`
         : ""),

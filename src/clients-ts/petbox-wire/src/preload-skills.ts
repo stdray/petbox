@@ -80,13 +80,46 @@ export type PreloadRenderContext = {
   readonly deliveredSkillIds?: ReadonlySet<string> | undefined;
   /**
    * Why THIS run's skills step will not deliver any skill (phase 6 P2): the skills
-   * component was not selected, the run is --offline, the project is not registered,
-   * or the workspace probe failed. When set, the delivered set is EMPTY by definition —
-   * the gate models what this run actually delivers, not what it could deliver — and
-   * the reason rides into every missing-skill violation's detail.
+   * component was not selected, the project is not registered, or the workspace probe
+   * failed. When set, the delivered set is EMPTY by definition — the gate models what
+   * this run actually delivers, not what it could deliver — and the reason rides into
+   * every missing-skill violation's detail. NOTE: `--offline` is deliberately NOT this
+   * case — see `offlineSkills` below.
    */
   readonly skillsStepSkippedReason?: string | undefined;
+  /**
+   * `--offline` apply (card wire-offline-preload-block): the skills step writes nothing,
+   * but unlike the other skipped-step cases (`skillsStepSkippedReason`, which empties the
+   * delivered set) the SKILL.md bodies a previous apply (or any other tool) materialized
+   * on a skill surface are still there at spawn. The gate therefore counts exactly those
+   * bodies — `deliveredPreloadSkillIds` returns `offlineSkills.available`, and a missing
+   * id carries `offlineSkills.missingDetail`. The caller passes the disk-materialized set
+   * (preload-skills.ts `diskMaterializedSkillIds`, the same probe doctor uses), never the
+   * whole deliverable universe: a skill absent from disk would be a preload promise with
+   * no body behind it.
+   */
+  readonly offlineSkills?: OfflinePreloadAvailability | undefined;
 };
+
+/** Delivered-set replacement for an `--offline` run — see PreloadRenderContext.offlineSkills. */
+export type OfflinePreloadAvailability = {
+  /** Skill ids whose SKILL.md is physically materialized on a skill surface right now. */
+  readonly available: ReadonlySet<string>;
+  /** The sentence every missing-skill violation carries when the id is not on disk. */
+  readonly missingDetail: string;
+};
+
+/** The detail sentence a missing-skill violation carries under `--offline`: the skills step
+ * writes nothing, so only bodies already on disk count — this id is not one of them. */
+export function preloadSkillsOfflineDetail(reason: string): string {
+  return (
+    `This run is offline: its skills step writes no SKILL.md (${reason}), so the gate counts ` +
+    `only preload bodies already materialized on a skill surface (project .claude/skills / ` +
+    `.pi/skills, or a HOME skills surface). This skill's body is not on disk, so a preloaded ` +
+    `body would not exist at spawn — run an online apply to deliver it first, or drop it from ` +
+    `preloadSkills.`
+  );
+}
 
 /** The detail sentence every missing-skill violation carries when the skills step is skipped. */
 export function preloadSkillsStepDetail(reason: string): string {
@@ -153,6 +186,7 @@ export function deliveredPreloadSkillIds(ctx: PreloadRenderContext = {}): Readon
   // universe would have been — the explicit set/profile set only says what COULD be
   // delivered, and the gate must model this run.
   if (ctx.skillsStepSkippedReason !== undefined) return new Set();
+  if (ctx.offlineSkills !== undefined) return ctx.offlineSkills.available;
   if (ctx.deliveredSkillIds !== undefined) return ctx.deliveredSkillIds;
   const ids = new Set(PROJECT_SKILLS.map((s) => s.dir));
   if (ctx.layers !== undefined) {

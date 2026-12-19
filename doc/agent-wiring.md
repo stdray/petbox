@@ -631,6 +631,20 @@ unconditionally. It used to be gated on a server-sourced definition, because a d
 resolve could legitimately hold fewer roles than the project really has; a file cascade either reads
 or refuses, so that state no longer exists.
 
+**`preloadSkills` and the truthfulness gate** (card `wire-offline-preload-block`). A role may name
+skill ids whose bodies must be in its context at start. `apply` blocks a role whose preloaded id is
+not in the set THIS run can promise — kit skills plus, under `--profile`, the profile's selected
+catalog skills. `--offline` is the one case that does not mean "delivers no skills": the skills
+step still writes no `SKILL.md`, but the bodies a previous apply (or anything else) materialized on
+a skill surface are present at spawn, so the gate counts exactly those (project `.claude/skills` /
+`.pi/skills`, or a HOME skills surface — the same disk probe `doctor` uses). A preload body already
+on disk does not block; an id whose body is NOT on disk still blocks — with the skill named. Body
+materialization from a local atom catalog is NOT part of this gate (card `wire-offline-atoms`), so
+until that lands an `--offline` apply of a preload id never yet delivered is blocked: run an online
+`apply` first. The `result ...` line carries a `blocked-reasons=[<harness>: <reason>; ...]` field
+for every partial/blocked harness that had truthfulness violations (a missing preload is named
+`role '<slug>' preload skill '<id>' missing`), so `blocked=[opencode]` is never the whole story.
+
 ## 2e. What lives under `~/.petbox/`
 
 | Path | Owner / contents |

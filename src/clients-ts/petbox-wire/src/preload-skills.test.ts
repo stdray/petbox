@@ -34,8 +34,8 @@ import {
 } from "./agent-definition.ts";
 import { estimateTokens } from "./delivery-components.ts";
 import { resolveDefinitionLayers } from "./layer-cascade.ts";
-import { diskMaterializedSkillIds, preloadInlineChars, preloadSkillSections, type PreloadRenderContext } from "./preload-skills.ts";
-import { checkTruthfulness, formatViolations, isPreloadViolation } from "./truthfulness.ts";
+import { diskMaterializedSkillIds, preloadInlineChars, preloadSkillSections, preloadSkillsOfflineDetail, type PreloadRenderContext } from "./preload-skills.ts";
+import { briefViolationReason, checkTruthfulness, formatViolations, isPreloadViolation } from "./truthfulness.ts";
 import { makeGitWorkingTree } from "./test-git-tree.ts";
 import { WIRE_EXIT } from "./wire-exit.ts";
 
@@ -468,4 +468,137 @@ test("planApply: a clean preload role writes on both harnesses, each in its own 
   assert.equal(oc.violations.length, 0, formatViolations(oc.violations));
   assert.ok(!(oc.files[0]?.content ?? "").includes("Preloaded Skill"), "opencode role file is plain — bodies arrive via the plugin");
   assert.equal(oc.files[0]?.content, renderAgentMarkdown(d.roles[0]!, undefined, { harness: "opencode", preloadCtx: ctx }));
+});
+
+// ── wire-offline-preload-block: the offline gate + the result-line reason ────
+
+test("offline gate: a preload id whose body is on disk passes; one NOT on disk blocks with the offline detail", () => {
+  const d = def(role({ preloadSkills: ["petbox-write-economy"] }));
+  const detail = preloadSkillsOfflineDetail("--offline (test)");
+  const present: PreloadRenderContext = {
+    templatesRoot: TEMPLATES,
+    offlineSkills: { available: new Set(["petbox-write-economy"]), missingDetail: detail },
+  };
+  for (const harness of ["claude-code", "opencode"]) {
+    const plan = planApply(d, harness, harness === "claude-code" ? BOUND : {}, present);
+    assert.equal(plan.violations.length, 0, formatViolations(plan.violations));
+    assert.equal(plan.files.length, 1, `${harness}: the role writes when its preload body is materialized on disk`);
+  }
+  const absent: PreloadRenderContext = {
+    templatesRoot: TEMPLATES,
+    offlineSkills: { available: new Set<string>(), missingDetail: detail },
+  };
+  for (const harness of ["claude-code", "opencode"]) {
+    const plan = planApply(d, harness, harness === "claude-code" ? BOUND : {}, absent);
+    assert.equal(plan.files.length, 0, `${harness}: a body that is not on disk must block the role`);
+    assert.deepEqual(plan.skippedRoles, ["worker"]);
+    const v = plan.violations.find(isPreloadViolation);
+    assert.ok(v && v.reason === "missing-skill" && v.skill === "petbox-write-economy", formatViolations(plan.violations));
+    assert.match(v.detail ?? "", /This run is offline/, "the detail names the offline path, not 'this run delivers no skills'");
+    assert.match(formatViolations(plan.violations), /offline/);
+  }
+  // skillsStepSkippedReason still wins when both are set — the documented precedence.
+  const skipped: PreloadRenderContext = {
+    ...present,
+    skillsStepSkippedReason: "skills component not selected (--only/--except)",
+  };
+  const planSkipped = planApply(d, "opencode", {}, skipped);
+  assert.equal(planSkipped.files.length, 0);
+  assert.match(planSkipped.violations.find(isPreloadViolation)?.detail ?? "", /delivers no skills/);
+});
+
+test("briefViolationReason: one line per violation; a missing preload always names the skill id", () => {
+  const d = def(role({ preloadSkills: ["no-such-skill"] }));
+  const plan = planApply(d, "opencode", {});
+  const v = plan.violations.find(isPreloadViolation);
+  assert.ok(v);
+  const reason = briefViolationReason(v);
+  assert.match(reason, /role 'worker'/);
+  assert.match(reason, /'no-such-skill'/, "the result-line reason must name the missing skill");
+  assert.match(briefViolationReason({ role: "w", harness: "claude-code", capability: "spawn_subagents" }), /requires capability 'spawn_subagents'/);
+  assert.match(
+    briefViolationReason({ role: "w", harness: "claude-code", model: "opencode/x", allowedModels: [] }),
+    /bound to foreign-harness model 'opencode\/x'/,
+  );
+  assert.match(briefViolationReason({ role: "w", harness: "claude-code" }), /no local model binding for harness 'claude-code'/);
+  assert.match(
+    briefViolationReason({ kind: "preload", role: "w", harness: "claude-code", reason: "claude-code-limit", preloadCount: 33 }),
+    /preloads 33 skill\(s\).*first 32/,
+  );
+});
+
+/** Self-contained one-role roster (mode "replace") — keeps the offline CLI tests focused on the
+ * preload gate: no other default-roster role can turn the result line partial. */
+function writeSinglePreloadRoleProject(projectDir: string): void {
+  const dir = join(projectDir, ".petbox", "agents");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "layer.json"), JSON.stringify({ name: "project", mode: "replace" }), "utf8");
+  writeFileSync(
+    join(dir, "petbox-worker.json"),
+    JSON.stringify({
+      slug: "worker",
+      tier: "leaf",
+      requiredCapabilities: [],
+      spawn: { allowed: false },
+      escalation: { available: false },
+      preloadSkills: ["petbox-write-economy"],
+    }),
+    "utf8",
+  );
+}
+
+function runApplyOfflineOpencode(cwd: string, homeDir: string): { out: string; status: number | null } {
+  const res = spawnSync(process.execPath, [WIRE_TS, "apply", "--harness", "opencode", "--offline", "--roles=project"], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, USERPROFILE: homeDir, HOME: homeDir, HOMEDRIVE: undefined, HOMEPATH: undefined },
+  });
+  return { out: (res.stdout ?? "") + (res.stderr ?? ""), status: res.status };
+}
+
+test("CLI --offline: preload role WRITES (exit 0) when its body is already materialized on disk", () => {
+  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-offline-home-")));
+  const projectDir = makeGitWorkingTree(realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-offline-proj-"))));
+  try {
+    writeSinglePreloadRoleProject(projectDir);
+    const skillDir = join(projectDir, ".claude", "skills", "petbox-write-economy");
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(join(skillDir, "SKILL.md"), "# body from a previous apply\n", "utf8");
+
+    const { out, status } = runApplyOfflineOpencode(projectDir, homeDir);
+    assert.equal(status, WIRE_EXIT.ok, `a preload body present on disk must not block an --offline apply. Full output:\n${out}`);
+    assert.ok(
+      existsSync(join(projectDir, ".opencode", "agent", "petbox-worker.md")),
+      `the preload role file must be written. Full output:\n${out}`,
+    );
+    assert.match(out, /result roleScope=project ok=\[opencode\] partial=\[\] blocked=\[\]/, `Full output:\n${out}`);
+    assert.doesNotMatch(out, /blocked-reasons=/, `no block reason when nothing was blocked. Full output:\n${out}`);
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test("CLI --offline: preload role BLOCKS (exit 3) when the body is not on disk — the result line names the missing skill", () => {
+  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-offline-home-")));
+  const projectDir = makeGitWorkingTree(realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-offline-proj-"))));
+  try {
+    writeSinglePreloadRoleProject(projectDir);
+
+    const { out, status } = runApplyOfflineOpencode(projectDir, homeDir);
+    assert.equal(status, WIRE_EXIT.truthfulness, `Full output:\n${out}`);
+    assert.ok(
+      !existsSync(join(projectDir, ".opencode", "agent", "petbox-worker.md")),
+      "the blocked role file must not be written",
+    );
+    assert.match(
+      out,
+      /result roleScope=project ok=\[\] partial=\[\] blocked=\[opencode\] blocked-reasons=\[opencode: role 'worker' preload skill 'petbox-write-economy' missing\]/,
+      `the result line itself must name the missing preload skill. Full output:\n${out}`,
+    );
+    assert.match(out, /skills step writes no SKILL\.md \(--offline/, `the stderr report keeps the offline detail. Full output:\n${out}`);
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
 });
