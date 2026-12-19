@@ -397,6 +397,19 @@ function splitProviderModelId(model: string): { providerID: string; modelID: str
 }
 
 /**
+ * The value shape a skip message suggests for a harness's alias mapping. It MUST be a shape
+ * that harness actually accepts: advising `provider/model` for claude-code would be a closed
+ * loop — that shape is `foreign` there and the kit's own model gate refuses the render
+ * (harness-models.ts classifyModel / apply-artifacts.ts), so following the advice could never
+ * produce a written file.
+ */
+function aliasValuePlaceholder(harness: string): string {
+  if (harness === "opencode") return "<provider/model>";
+  if (harness === "claude-code") return "<claude-code model id, e.g. sonnet>";
+  return `<${harness} model id>`;
+}
+
+/**
  * Resolve a chain payload's candidates for ONE harness through the alias catalog.
  * Unresolved candidates are skipped WITH a reason — never thrown (a chain whose first
  * alias is unmapped on this machine still serves its remaining candidates; only a fully
@@ -453,7 +466,7 @@ export function resolveChainCandidates(
         alias: candidate.alias,
         reason:
           `alias '${candidate.alias}' is not in ~/.petbox/model-aliases.json — add ` +
-          `{"${candidate.alias}": {"${harness}": "<provider/model>"}} there` +
+          `{"${candidate.alias}": {"${harness}": "${aliasValuePlaceholder(harness)}"}} there` +
           (harness === "opencode" ? ", or write the candidate as a full provider/model id" : ""),
       });
       continue;
@@ -466,7 +479,7 @@ export function resolveChainCandidates(
         alias: candidate.alias,
         reason:
           `alias '${candidate.alias}' has no '${harness}' mapping in ~/.petbox/model-aliases.json — ` +
-          `add "${harness}": "<model id>" to that alias's entry there`,
+          `add "${harness}": "${aliasValuePlaceholder(harness)}" to that alias's entry there`,
       });
       continue;
     }
@@ -633,15 +646,22 @@ export function formatChainBindingReport(report: ChainBindingReport): string[] {
   if (report.status === "missing-chain") {
     lines.push(`${head}: no chain atom '${report.chainId}' in any layer (kit/public/overlay/local) — binding is missing-required`);
   } else if (report.status === "unresolved") {
-    // Name the aliases that did not resolve: the skip lines below carry the per-candidate
-    // reason, but this head line has to be actionable on its own (work
-    // wire-chain-alias-full-id — it used to say only "add the aliases", never which).
-    const skippedAliases = report.resolution.skipped.map((s) => `'${s.alias}'`).join(", ");
-    lines.push(
-      `${head}: chain resolves to ZERO candidates for ${report.harness} — binding is missing-required ` +
-        `(add the aliases to ~/.petbox/model-aliases.json${skippedAliases ? `: ${skippedAliases}` : ""}; ` +
-        `each skip reason below names its own gap)`,
-    );
+    // The head line must be true for WHATEVER produced the zero (work wire-chain-alias-full-id,
+    // review P2). Two cases it used to lie about: (a) a skip is not always a missing alias —
+    // candidate/alias `harnesses` marks skip a candidate that needs no new alias at all; (b) a
+    // broken profile chain override (or an invalid hand-built payload) fails closed in
+    // resolveChainBindings with `skipped` EMPTY, so there are no skip lines to defer to and
+    // model-aliases.json is not the thing to fix. So: name the candidates that did not resolve
+    // when there are any, and say so plainly when none was even evaluated.
+    const skipped = report.resolution.skipped;
+    const detail =
+      skipped.length === 0
+        ? "no candidate was evaluated — the chain's candidate list (the atom's payload, or the " +
+          "active profile's chain override that replaced it) did not validate and the binding fails " +
+          "closed; fix that source, not model-aliases.json"
+        : `candidates that did not resolve: ${skipped.map((s) => `'${s.alias}'`).join(", ")} — ` +
+          "each skip reason below names its own gap";
+    lines.push(`${head}: chain resolves to ZERO candidates for ${report.harness} — binding is missing-required (${detail})`);
   } else {
     const first = report.resolution.resolved[0]!;
     if (report.harness === "claude-code") {

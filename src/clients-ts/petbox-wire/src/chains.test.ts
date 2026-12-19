@@ -471,7 +471,16 @@ test("resolveChainCandidates: full provider/model candidates resolve with NO mod
     assert.equal(cc.resolved.length, 0);
     assert.equal(cc.skipped.length, 2);
     assert.match(cc.skipped[0]!.reason, /alias 'opencode-go\/deepseek-v4\.1-flash' is not in .*model-aliases\.json/);
-    assert.match(cc.skipped[0]!.reason, /add \{"opencode-go\/deepseek-v4\.1-flash": \{"claude-code": /);
+    // …and the advice is a value claude-code actually ACCEPTS: the `provider/model` placeholder
+    // would be a closed loop (classifyModel calls that shape foreign and the kit's own gate
+    // refuses the render), so the reason must not suggest it (review P2).
+    assert.match(
+      cc.skipped[0]!.reason,
+      /add \{"opencode-go\/deepseek-v4\.1-flash": \{"claude-code": "<claude-code model id, e\.g\. sonnet>"\}\} there/,
+    );
+    assert.doesNotMatch(cc.skipped[0]!.reason, /<provider\/model>/);
+    assert.equal(classifyModel("claude-code", "anthropic/claude-sonnet-4"), "foreign");
+    assert.notEqual(classifyModel("claude-code", "sonnet"), "foreign");
 
     // A mapping that is not a provider/model id is still refused, and the message says how to fix it.
     const bad = resolveChainCandidates(
@@ -517,7 +526,8 @@ test("resolveChainBindings: a chain of full ids resolves without model-aliases.j
     ]);
     assert.match(formatChainBindingReport(report).join("\n"), /renders first candidate 'opencode-go\/deepseek-v4\.1-flash'; 1 fallback/);
 
-    // Unresolved: the report NAMES the alias and where to add it.
+    // Unresolved: the report NAMES the alias that did not resolve, and the per-candidate skip
+    // line names the alias AND the file to add it to.
     const bad = resolveChainBindings(
       rolesWith({ opencode: { worker: "chain:one-missing" } }),
       "opencode",
@@ -526,11 +536,79 @@ test("resolveChainBindings: a chain of full ids resolves without model-aliases.j
     );
     assert.deepEqual(bad.missingRequired.map((r) => r.role), ["worker"]);
     assert.equal(bad.effectiveModels["worker"], undefined);
-    const text = formatChainBindingReport(bad.reports[0]!).join("\n");
-    assert.match(text, /chain resolves to ZERO candidates for opencode/);
-    assert.match(text, /add the aliases to ~\/.petbox\/model-aliases\.json: 'nowhere-alias'/);
+    const badLines = formatChainBindingReport(bad.reports[0]!);
+    const text = badLines.join("\n");
+    assert.match(badLines[0]!, /chain resolves to ZERO candidates for opencode/);
+    assert.match(badLines[0]!, /candidates that did not resolve: 'nowhere-alias'/);
     assert.match(text, /candidate 'nowhere-alias' skipped — alias 'nowhere-alias' is not in ~\/.petbox\/model-aliases\.json/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("formatChainBindingReport: the unresolved head line is truthful for NON-alias zeros (harness mark, broken profile override)", () => {
+  const dir = catalogDir([
+    {
+      id: "cc-only",
+      kind: "chain",
+      version: "1",
+      payload: { candidates: [{ alias: "go-flash", harnesses: ["claude-code"] }] },
+    },
+    { id: "plain", kind: "chain", version: "1", payload: { candidates: [{ alias: "go-flash" }] } },
+  ]);
+  try {
+    const layers: AtomLayer[] = [{ source: "public", atoms: loadCatalogAtoms(dir, "public") }];
+
+    // (a) The zero comes from a candidate HARNESS MARK, not from a missing alias: the head line
+    // must not send the owner to model-aliases.json for it.
+    const marked = resolveChainBindings(rolesWith({ opencode: { worker: "chain:cc-only" } }), "opencode", layers, {});
+    const markedLines = formatChainBindingReport(marked.reports[0]!);
+    assert.equal(marked.reports[0]!.status, "unresolved");
+    assert.match(markedLines[0]!, /candidates that did not resolve: 'go-flash'/);
+    assert.doesNotMatch(markedLines[0]!, /model-aliases\.json/);
+    assert.match(markedLines[1]!, /marked for harness\(es\) \[claude-code\] only, not 'opencode'/);
+
+    // (b) A BROKEN profile chain override fails closed with `skipped` EMPTY: there are no skip
+    // lines at all, so the head line must say that instead of deferring to skip reasons.
+    const broken = resolveChainBindings(rolesWith({ opencode: { worker: "chain:plain" } }), "opencode", layers, {}, {
+      "chain:plain": { candidates: [{ alias: "go-flash", thinking: "ultra" }] },
+    });
+    assert.equal(broken.reports[0]!.status, "unresolved");
+    assert.deepEqual(broken.reports[0]!.resolution.skipped, []);
+    const brokenLines = formatChainBindingReport(broken.reports[0]!);
+    assert.equal(brokenLines.length, 1); // head line ONLY — nothing to defer to
+    assert.match(brokenLines[0]!, /no candidate was evaluated/);
+    assert.match(brokenLines[0]!, /did not validate/);
+    assert.doesNotMatch(brokenLines[0]!, /each skip reason below|add the aliases to/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveChainCandidates: an existing alias RECORD wins over the full-id shortcut (provider/model key marked for another harness does not self-resolve)", () => {
+  const id = "opencode-go/deepseek-v4.1-flash";
+  const payload = validateChainPayload({ candidates: [{ alias: id, thinking: "low" }] }, "x");
+
+  // The key LOOKS like a full id, but the catalog HAS a record for it — and that record is
+  // marked claude-code-only, so on opencode the alias-level harness mark skips the candidate.
+  // The explicit record decides; the shortcut never overrides it.
+  const marked = resolveChainCandidates(payload, "opencode", {
+    [id]: { "claude-code": "sonnet", harnesses: ["claude-code"] },
+  });
+  assert.equal(marked.resolved.length, 0);
+  assert.equal(marked.skipped.length, 1);
+  assert.equal(marked.skipped[0]!.alias, id);
+  assert.ok(
+    marked.skipped[0]!.reason.includes(
+      `alias '${id}' is available only for harness(es) [claude-code] (model-aliases.json harnesses), not 'opencode'`,
+    ),
+  );
+
+  // Same catalog without the mark: the record's MAPPING is what resolves, not the shortcut's
+  // own provider/model split of the key.
+  const mapped = resolveChainCandidates(payload, "opencode", { [id]: { opencode: "other/model-x" } });
+  assert.deepEqual(
+    mapped.resolved.map((c) => [c.model, c.providerID, c.modelID, c.thinking]),
+    [["other/model-x", "other", "model-x", "low"]],
+  );
 });
