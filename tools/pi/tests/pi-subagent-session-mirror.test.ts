@@ -158,7 +158,9 @@ test("pi: a subagent child session is not mirrored, and it neither kills nor hij
     );
 
     // A pi-subagents child: created with `{ parentSession }` (its header) and no sessionStartEvent
-    // → session_start reason "startup".
+    // → session_start reason "startup", IN THIS SAME PROCESS while the parent session is live
+    // (the parent's session_start above fired with getSessionFile() = "C:/pi/sessions/parent-1.jsonl",
+    // which is exactly the parentSession named here).
     const childBranch = [message("user", "do the delegated task"), message("assistant", "done")];
     const childCtx = fakeCtx({
       sessionId: "child-1",
@@ -210,8 +212,8 @@ test("pi: a subagent child session is not mirrored, and it neither kills nor hij
   }
 });
 
-// Shared env for the two tests below: an isolated HOME whose registry entry points the temp
-// project at the fake server.
+// Shared env for the tests below: an isolated HOME whose registry entry points the temp project
+// at the fake server.
 function withIsolatedProject(baseUrl: string, tag: string): { projectDir: string; restore: () => void } {
   const home = mkdtempSync(join(tmpdir(), `petbox-pi-${tag}-home-`));
   const projectDir = mkdtempSync(join(tmpdir(), `petbox-pi-${tag}-proj-`));
@@ -247,7 +249,7 @@ function frozenPetboxBannerEntry(text: string): unknown {
   return { type: "message", message: { role: "system", sections: { petbox: `<petbox>\n${text}\n</petbox>` } } };
 }
 
-test("pi: opening/resuming an existing session file that was once a subagent child IS mirrored (reason resume, not startup)", async () => {
+test("pi: /resume of an existing session file that was once a subagent child IS mirrored (reason resume — not a spawn)", async () => {
   const { baseUrl, pushes, close } = await startFakeServer();
   const { projectDir, restore } = withIsolatedProject(baseUrl, "resume-child");
   try {
@@ -261,13 +263,43 @@ test("pi: opening/resuming an existing session file that was once a subagent chi
       parentSession: "C:/pi/sessions/parent.jsonl",
       branch,
     });
-    // A user opening an existing file (`pi <file>.jsonl`, /resume) fires reason "resume" — the
-    // skip rule is scoped to `startup` (a pi-subagents spawn), so this conversation is mirrored.
+    // `/resume` (agent-session-runtime.js) fires reason "resume" — the skip rule is scoped to
+    // `startup` (how pi-subagents spawns a child), so this conversation is mirrored.
     await pi.emit("session_start", { type: "session_start", reason: "resume" }, ctx);
     await pi.emit("turn_end", { type: "turn_end" }, ctx);
     assert.ok(
       pushes.some((p) => p.sessionId === "child-resumed"),
-      "a user-driven resume of a parented session file is the user's own conversation and must be mirrored",
+      "a user-driven /resume of a parented session file is the user's own conversation and must be mirrored",
+    );
+  } finally {
+    await close();
+    restore();
+  }
+});
+
+test("pi: opening a former child's file from a SHELL (pi <file>.jsonl → reason startup, parent not live in this process) IS mirrored", async () => {
+  const { baseUrl, pushes, close } = await startFakeServer();
+  const { projectDir, restore } = withIsolatedProject(baseUrl, "cli-open");
+  try {
+    // A fresh extension instance = a fresh process: only the session being opened lives here.
+    // The parent's file is named by the header but is NOT live, which is what distinguishes this
+    // from a pi-subagents spawn (in-process, parent alive) even though both report "startup"
+    // (main.js's createAgentSessionRuntime passes no sessionStartEvent either).
+    const extension = await loadExtension();
+    const pi = fakePi();
+    extension(pi.api);
+    const branch = [message("user", "opened from the shell"), message("assistant", "sure")];
+    const ctx = fakeCtx({
+      sessionId: "child-cli-opened",
+      cwd: projectDir,
+      parentSession: "C:/pi/sessions/parent-not-in-this-process.jsonl",
+      branch,
+    });
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, ctx);
+    await pi.emit("turn_end", { type: "turn_end" }, ctx);
+    assert.ok(
+      pushes.some((p) => p.sessionId === "child-cli-opened"),
+      "a parented file opened from a shell has no live parent in this process — it is the user's own conversation and is mirrored",
     );
   } finally {
     await close();

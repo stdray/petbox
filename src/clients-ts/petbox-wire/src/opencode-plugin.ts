@@ -1075,15 +1075,20 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   //   1. the event stream's `session.created` (data.parentID — the only child link the ctx's
   //      event subscription exposes; SessionDomain has no `list`), covering children spawned
   //      while this plugin process is alive;
-  //   2. the parent's OWN transcript: a spawn's tool RESULT carries the child's session id in its
-  //      text — measured across the same DB: `<task id="ses_…">` / `task_id: ses_…` (84 of 97
-  //      `task` results) and `(sessionID: ses_…)` (77 of 81 `subagent` results). This is the
+  //   2. the parent's OWN transcript: a COMPLETED spawn tool result carries the child's session id
+  //      in its text — in a local opencode 2.5.1 DB (2026-12-19) the `task` tool's results read
+  //      `<task id="ses_…">` or `task_id: ses_…`, and the `subagent` tool's read
+  //      `(sessionID: ses_…)`; the exact shapes/counts vary between tool versions, which is fine
+  //      because the id is only ever a candidate (see the validation below). This is the
   //      event-independent half, and the same thing the Claude Code path does when it scans the
   //      main transcript for spawn tool_use blocks.
   // Every candidate from either source is VALIDATED against the session row before it becomes a
   // subagentRuns entry: the row's `parentID` must be THIS session (so a stray `ses_…` in a
   // tool's output — a log line, a session search result — can never be recorded as a child), it
-  // must not be a user fork, and it must name an agent.
+  // must not be a user fork, and it must name an agent. A validated row is cached per child id
+  // (`childRunCache`, like the v1 path's `childRuns`) so a long-lived plugin does not re-read
+  // every candidate through `ctx.session.get` on every push; the parentID check stays per
+  // session, so a cached child can never be credited to another parent.
   //
   // Known limitation, stated: a child that BOTH appeared before this plugin process started
   // AND whose spawn result is no longer in the parent's context (compacted away) is unknown — no
@@ -1102,9 +1107,12 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
       const e = entry as { type?: unknown; content?: unknown } | null;
       if (e?.type !== "assistant" || !Array.isArray(e.content)) continue;
       for (const part of e.content) {
-        const p = part as { type?: unknown; state?: { content?: unknown } } | null;
-        if (p?.type !== "tool" || !Array.isArray(p.state?.content)) continue;
-        for (const c of p.state.content) {
+        const p = part as { type?: unknown; state?: { status?: unknown; content?: unknown } } | null;
+        const state = p?.state;
+        // Only a FINISHED tool call has a result worth reading (running/streaming/error states
+        // carry no trustworthy child id).
+        if (p?.type !== "tool" || state?.status !== "completed" || !Array.isArray(state.content)) continue;
+        for (const c of state.content) {
           const t = c as { type?: unknown; text?: unknown } | null;
           if (t?.type !== "text" || typeof t.text !== "string") continue;
           for (const match of t.text.matchAll(SESSION_ID_IN_TEXT)) ids.push(match[0]);
@@ -1112,6 +1120,23 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
       }
     }
     return ids;
+  }
+
+  // Validated child rows, keyed by child session id: `{ parentID, run }`, or null when the row
+  // is not a usable subagent child at all (missing, a user fork, no agent). An ABSENT key means
+  // "not looked up yet"; a null value means "looked up and unusable".
+  const childRunCache = new Map<string, { parentID: string; run: SubagentRun } | null>();
+
+  async function resolveV2ChildRun(childID: string): Promise<{ parentID: string; run: SubagentRun } | null> {
+    const info = await v2SessionInfo(childID);
+    if (!info || !isSubagentSessionInfo(info)) return null; // gone / user fork / not parented
+    const parentID = trimmedString(info.parentID);
+    const role = trimmedString(info.agent);
+    if (parentID === undefined || role === undefined) return null; // nothing to claim
+    const run: { role: string; modelSource: "roster"; actualModel?: string } = { role, modelSource: "roster" };
+    const actualModel = trimmedString(info.model?.id);
+    if (actualModel !== undefined) run.actualModel = actualModel;
+    return { parentID, run };
   }
 
   async function collectV2SubagentRuns(sessionID: string, entries: readonly unknown[]): Promise<SubagentRun[]> {
@@ -1125,16 +1150,14 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
     if (candidates.size === 0) return [];
     const runs: SubagentRun[] = [];
     for (const childID of candidates) {
-      const info = await v2SessionInfo(childID);
-      // Gone/unknown, not really a child of THIS session, or a user fork → not a subagent run.
-      if (!info || !isSubagentSessionInfo(info)) continue;
-      if (trimmedString(info.parentID) !== sessionID) continue;
-      const role = trimmedString(info.agent);
-      if (role === undefined) continue; // no readable agent → nothing to claim
-      const run: { role: string; modelSource: "roster"; actualModel?: string } = { role, modelSource: "roster" };
-      const actualModel = trimmedString(info.model?.id);
-      if (actualModel !== undefined) run.actualModel = actualModel;
-      runs.push(run);
+      let resolved = childRunCache.get(childID);
+      if (resolved === undefined) {
+        resolved = await resolveV2ChildRun(childID);
+        childRunCache.set(childID, resolved);
+      }
+      // Unusable, or a child of a DIFFERENT session (a stray id) → not this session's run.
+      if (resolved === null || resolved.parentID !== sessionID) continue;
+      runs.push(resolved.run);
     }
     return runs;
   }

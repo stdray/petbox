@@ -170,30 +170,54 @@ function sessionIdOf(ctx: ExtensionContext): string {
   }
 }
 
-// Is THIS session a pi-subagents child? pi-subagents creates every child with
-// `SessionManager.create(cwd, dir, { parentSession: <parent's session file> })`
-// (.../@tintinweb/pi-subagents/src/agent-runner.ts), so the child's session HEADER carries
-// `parentSession` — measured 2026-12-19: 339 of the 517 session files under this project's
-// ~/.pi/agent/sessions directory carry it, and those child sessions ARE in PetBox today as
-// standalone `agent=pi` sessions (01a28fd9-782b-76ef-81b3-5fe626b4ffd7 and 197 more for that
-// project alone) — the defect this closes.
+// The session FILE of this session (undefined for an in-memory session). Exactly what
+// pi-subagents passes as `parentSession` when it creates a child — it reads the same getter
+// (`ctx.sessionManager.getSessionFile()`, agent-runner.ts) — so the two strings are directly
+// comparable.
+function sessionFileOf(ctx: ExtensionContext): string | undefined {
+  try {
+    const file = ctx.sessionManager.getSessionFile();
+    return typeof file === "string" && file.length > 0 ? file.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Session files ALIVE in THIS process: added on session_start, removed on session_shutdown.
+// This is what separates a real pi-subagents child from a file the user opened from a shell —
+// the two are otherwise indistinguishable (same `parentSession` header, same `session_start`
+// reason "startup", see isSubagentChildSession). pi-subagents spawns its children IN-PROCESS
+// (agent-runner.ts calls createAgentSession; there is no child_process anywhere in the package),
+// so a real child's parent session is live here at the moment the child starts. `pi <file>.jsonl`
+// from a shell is a fresh process where the parent is NOT live.
+const liveSessionFiles = new Set<string>();
+
+// Is THIS session a pi-subagents child (so it must not be mirrored as a standalone session)?
 //
-// The whole predicate is: a PARENTED session constructed with NO sessionStartEvent, which pi
-// reports as `reason: "startup"` (agent-session.js: `config.sessionStartEvent ?? { reason:
-// "startup" }`). Every user-driven way to end up in a parented session reports something else
-// and stays mirrored, because those are the user's OWN conversations:
-//   - fork / branch of a conversation → reason "fork" (agent-session-runtime.js);
-//   - opening or resuming an existing session file (`pi <file>.jsonl`, /resume) → reason
-//     "resume" — including a file that was ONCE a pi-subagents child: the user chose to open
-//     it, so it is mirrored like any other conversation they opened;
-//   - /new (and an extension's newSession) → reason "new" or "startup" on a file with NO
-//     parentSession at all.
+// pi-subagents creates every child with `SessionManager.create(cwd, dir, { parentSession:
+// <parent's session file> })` (.../@tintinweb/pi-subagents/src/agent-runner.ts), and calls
+// createAgentSession with NO sessionStartEvent — which pi reports as `reason: "startup"`
+// (agent-session.js: `config.sessionStartEvent ?? { reason: "startup" }`). Measured 2026-12-19:
+// 339 of the 517 session files under this project's ~/.pi/agent/sessions directory carry a
+// `parentSession` header, and such children ARE in PetBox today as standalone `agent=pi`
+// sessions (01a28fd9-782b-76ef-81b3-5fe626b4ffd7 and 197 more for that project alone) — the
+// defect this closes.
+//
+// ALL THREE conditions must hold:
+//   1. the session is PARENTED (`parentSession` in its header);
+//   2. `session_start` reason is `startup` — a fork/branch reports `fork`, /resume reports
+//      `resume` (agent-session-runtime.js), and a user's own fresh session is not parented;
+//   3. the parent's session file is LIVE in this process (liveSessionFiles). This is the one
+//      that separates a real spawn from a file the user opened themselves: `pi <file>.jsonl`
+//      goes through main.js's createAgentSessionRuntime WITHOUT a sessionStartEvent too, so it
+//      also reports `startup` with the same parented header — but its parent is not live in the
+//      new process, so that conversation is the user's own and IS mirrored.
 // pi-subagents' resumed agent (Agent({ resume })) reopens through SessionManager.forkFrom +
-// createAgentSession without a sessionStartEvent, so it is still `startup` and still skipped.
+// createAgentSession without a sessionStartEvent while its parent is running → still a child.
 function isSubagentChildSession(reason: unknown, ctx: ExtensionContext): boolean {
   const header = ctx.sessionManager.getHeader();
   const parent = typeof header?.parentSession === "string" ? header.parentSession.trim() : "";
-  return parent.length > 0 && reason === "startup";
+  return parent.length > 0 && reason === "startup" && liveSessionFiles.has(parent);
 }
 
 // The protocol names petbox MCP tools (mcpPetboxTool), so it only makes sense where those tools
@@ -389,6 +413,11 @@ export default function (pi: ExtensionAPI): void {
   pi.on("session_start", (event, ctx) => {
     try {
       const sid = sessionIdOf(ctx);
+      // Register this session's file as LIVE before any child-decision is made: a pi-subagents
+      // child is spawned while its parent is running in this same process, and
+      // isSubagentChildSession proves that by looking the parent's file up in this set.
+      const ownFile = sessionFileOf(ctx);
+      if (ownFile !== undefined) liveSessionFiles.add(ownFile);
       // A fresh start always invalidates THIS session's previous slot (a /new, a resume or a
       // reload re-emits session_start in the same process) — and only this session's: a
       // subagent child starting in this process must leave its parent's slot standing.
@@ -531,6 +560,8 @@ export default function (pi: ExtensionAPI): void {
     banners.delete(sid);
     nudgedSessions.delete(sid);
     bannerAllowedBySession.delete(sid);
+    const ownFile = sessionFileOf(ctx);
+    if (ownFile !== undefined) liveSessionFiles.delete(ownFile);
     if (state) await pushNow(state, ctx, "session_shutdown");
   });
 }
