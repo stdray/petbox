@@ -983,7 +983,11 @@ npx petbox-wire model set orchestrator chain:fast --agent opencode
   is the name the rendered file carries (`name: petbox-orchestrator`);
 - nothing in the chain runtime treats the primary agent specially: `chain[0]` resets on a new
   user turn and the retry hook advances it on a candidate-local failure, same as for a subagent
-  role.
+  role. **Caveat (see the manual-override section below):** this relies on opencode reporting
+  the session's `agent` (`petbox-orchestrator`) and `model` in `Session.Info` — both fields are
+  optional in opencode's schema and a live opencode was not measured; if `agent` is absent the
+  hooks simply do not act on that session, if `model` is absent the chain is not applied and
+  nothing is claimed about an override.
 
 An atom profile (`~/.petbox/profiles/<name>.json`) can record the preference
 `bindings: {"orchestrator@opencode": "chain:fast"}`, but a profile binding is a **preference
@@ -1011,6 +1015,24 @@ the plugin prints to stderr, with no env var required:
 
 (and the matching `retry manual override respected …` line when an out-of-chain model fails).
 Set `PETBOX_CHAIN_DEBUG=1` for the extra setup/reset lines.
+
+**The override line is printed only on positive evidence** — when the session report actually
+**carried a model** and that model is not one of the chain's candidates. Both
+`Session.Info.agent` and `Session.Info.model` are **optional** in opencode's own schema
+(`@opencode/schema`, `Session.Info`: `agent?`, `model?`), and an absent field is evidence of
+nothing:
+
+- no `model` in the report → the chain cannot be applied (unchanged behaviour: no switch, the
+  retry hook does not advance either) and the plugin makes **no claim** about why — no
+  `manual override …` line at INFO; `PETBOX_CHAIN_DEBUG=1` prints the honest
+  `prompt chain NOT applied … the session report carried no model …` instead;
+- no `agent` (or an agent that is not an emitted `petbox-<slug>`) → the hooks do not act on
+  that session at all, silently, exactly as before.
+
+**Not verified against a live opencode**: every statement above about which fields opencode
+fills comes from the shipped schema/types and the plugin's own mock-context tests. If a given
+opencode build omits `Session.Info.model`, chains are inert there (as they always were) and the
+only way to see it is the debug line — not a false "override" alarm.
 
 ### Known limitation: synthetic prompts cannot be told apart from a user turn
 

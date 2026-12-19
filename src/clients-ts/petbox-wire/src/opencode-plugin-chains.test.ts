@@ -617,6 +617,94 @@ test("manual override: the INFO line is emitted WITHOUT PETBOX_CHAIN_DEBUG and s
   );
 });
 
+test("manual override: an ABSENT session.model is NOT an override — no INFO claim, no switch (Session.Info.model is optional; review P2)", async () => {
+  const lines: string[] = [];
+  const origError = console.error;
+  const prevDebug = process.env["PETBOX_CHAIN_DEBUG"];
+  delete process.env["PETBOX_CHAIN_DEBUG"]; // default operator setup: no debug env var
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    // session.model absent entirely (an opencode build that leaves the optional field unset)
+    const { ctx, rec } = mockCtx({ sessionAgent: "petbox-worker", sessionModel: undefined, modelList: ALL_MODELS });
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    await rec.hooks.get("prompt")!({ sessionID: "ses_nomodel" });
+    assert.equal(rec.switches.length, 0, "with no reported model the chain cannot be applied (unchanged behavior)");
+    assert.deepEqual(lines, [], `nothing is claimed at INFO about a session whose model the report did not carry, got: ${lines.join(" | ")}`);
+
+    // debug shows the honest reason instead of inventing an override
+    process.env["PETBOX_CHAIN_DEBUG"] = "1";
+    await rec.hooks.get("prompt")!({ sessionID: "ses_nomodel" });
+    const dbg = lines.join("\n");
+    assert.ok(
+      dbg.includes("prompt chain NOT applied") && dbg.includes("carried no model") && dbg.includes("ses_nomodel"),
+      `debug names the real reason (no model reported), got: ${dbg}`,
+    );
+    assert.ok(!dbg.includes("manual override"), `no override claim from a missing model, got: ${dbg}`);
+  } finally {
+    console.error = origError;
+    if (prevDebug === undefined) delete process.env["PETBOX_CHAIN_DEBUG"];
+    else process.env["PETBOX_CHAIN_DEBUG"] = prevDebug;
+  }
+});
+
+test("manual override: a session working UNDER its chain logs no override line (model present and a candidate)", async () => {
+  const { ctx, rec } = mockCtx({
+    sessionAgent: "petbox-worker",
+    sessionModel: { providerID: "other", id: "m2", variant: "high" }, // candidate 2: in chain
+    modelList: ALL_MODELS,
+  });
+  const lines: string[] = [];
+  const origError = console.error;
+  const prevDebug = process.env["PETBOX_CHAIN_DEBUG"];
+  delete process.env["PETBOX_CHAIN_DEBUG"];
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    await rec.hooks.get("prompt")!({ sessionID: "ses_under" });
+  } finally {
+    console.error = origError;
+    if (prevDebug !== undefined) process.env["PETBOX_CHAIN_DEBUG"] = prevDebug;
+  }
+  assert.equal(rec.switches.length, 1, "the in-chain session is reset to chain[0]");
+  assert.ok(
+    !lines.some((l) => l.includes("manual override")),
+    `a chain-governed session must not print an override line, got: ${lines.join(" | ")}`,
+  );
+});
+
+test("retry hook: an absent event.model makes no override claim (INFO reserved for a reported, out-of-chain model)", async () => {
+  const lines: string[] = [];
+  const origError = console.error;
+  const prevDebug = process.env["PETBOX_CHAIN_DEBUG"];
+  delete process.env["PETBOX_CHAIN_DEBUG"];
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    const { ctx, rec } = mockCtx({ modelList: ALL_MODELS });
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    const noModel: any = {
+      sessionID: "ses_nomodel_retry",
+      agent: "petbox-worker",
+      model: undefined,
+      error: { status: 429, message: "slow down" },
+      attempt: 1,
+      decision: { retry: false },
+    };
+    await rec.hooks.get("retry")!(noModel);
+    assert.equal(rec.switches.length, 0);
+    assert.deepEqual(noModel.decision, { retry: false }, "opencode's own decision stands untouched");
+    assert.deepEqual(lines, [], `no override claim without a reported model, got: ${lines.join(" | ")}`);
+  } finally {
+    console.error = origError;
+    if (prevDebug !== undefined) process.env["PETBOX_CHAIN_DEBUG"] = prevDebug;
+  }
+});
+
 test("manual override: returning to a candidate resumes prompt reset to chain[0] and retry advance", async () => {
   const { ctx, rec } = mockCtx({
     sessionAgent: "petbox-worker",

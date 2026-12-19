@@ -645,6 +645,22 @@ function chainRefOf(c: ChainRuntimeCandidate): { providerID: string; id: string;
   return { providerID: c.providerID, id: c.id, ...(c.variant !== undefined ? { variant: c.variant } : {}) };
 }
 
+/**
+ * A model reference READ OFF an opencode report ({providerID, id}), or null when the report
+ * carried none. Both Session.Info.model and the retry event's model are OPTIONAL in opencode's
+ * own schema, so `null` here means "the harness told us nothing" — never "the user switched
+ * models". Every diagnostic that says "manual override" must be gated on a non-null result:
+ * claiming an override from a missing field is a false alarm, and it fires on every prompt.
+ */
+function chainModelRefOf(value: unknown): { providerID: string; id: string } | null {
+  if (value === null || typeof value !== "object") return null;
+  const o = value as Record<string, unknown>;
+  const providerID = o["providerID"];
+  const id = o["id"];
+  if (typeof providerID !== "string" || typeof id !== "string" || providerID === "" || id === "") return null;
+  return { providerID, id };
+}
+
 /** Register the prompt-reset + retry-advance hooks for a loaded chain runtime. Exported for
  * tests (a mock ctx drives it directly, like PetboxPlugin/PetboxPluginV2Setup below). */
 export async function registerOpencodeChainHooks(
@@ -714,6 +730,14 @@ export async function registerOpencodeChainHooks(
   const triggersOf = (entry: ChainRuntimeAgent): readonly string[] => entry.triggers ?? ["user", "retry"];
   const itemsOf = (entry: ChainRuntimeAgent) =>
     entry.candidates.map((c) => ({ model: `${c.providerID}/${c.id}`, ...(c.variant !== undefined ? { thinkingLevel: c.variant } : {}) }));
+  // POSITIVE evidence of "the session's current model" — the ONLY thing that may license the
+  // word "override". BOTH Session.Info.agent AND Session.Info.model are OPTIONAL in opencode's
+  // own schema (@opencode/schema Session.Info: `agent?`, `model?`), so an absent/empty model is
+  // evidence of NOTHING: it is not a user switch, and calling it one printed a false
+  // "manual override respected … OUT of chain" alarm on every prompt of an opencode build that
+  // leaves the field unset (review P2 of card wire-chain-runtime-user-scope). With no model
+  // reference the chain still cannot be applied — exactly as before — but the hook makes no
+  // claim about WHY (one debug line, nothing at INFO).
 
   // New user turn → decideRoute "user" → chain[0] (+ its variant). switchModel runs only when
   // the session's current model differs, so a plain chain[0] session costs one session.get on
@@ -726,7 +750,11 @@ export async function registerOpencodeChainHooks(
   // "manual override respected" line is INFO (always on stderr), not a PETBOX_CHAIN_DEBUG line.
   // A session that quietly stopped being governed by its chain was exactly the state nobody
   // could explain from the logs: the model stays where the user put it, the chain neither
-  // resets this session to chain[0] nor advances it on a retryable failure.
+  // resets this session to chain[0] nor advances it on a retryable failure. That INFO line is
+  // printed ONLY on positive evidence (chainModelRefOf: the session report actually carried a
+  // model and it is not a candidate) — an absent Session.Info.model is NOT an override, and
+  // asserting one fired the line on every prompt of an opencode build that omits the field
+  // (review P2). With no model the chain is simply not applied, as it never was.
   // Synthetic prompts are NOT distinguishable from a user turn here: the hook only sees prompt
   // admission (measured against the opencode v2.5.1 sources the "prompt" hook fires only in
   // session.prompt, real input from TUI / SDK / automation, while a synthetic prompt such as a
@@ -743,14 +771,27 @@ export async function registerOpencodeChainHooks(
       const entry = lookup(session?.agent ?? session?.agentID);
       if (!entry || entry.candidates.length === 0 || !triggersOf(entry).includes("user")) return;
       const current = session?.model;
-      const inChain =
-        current !== null &&
-        typeof current === "object" &&
-        entry.candidates.some((c) => c.providerID === current.providerID && c.id === current.id);
+      const currentRef = chainModelRefOf(current);
+      if (currentRef === null) {
+        // The report carried no model: the chain cannot be applied and this is NOT an override.
+        if (process.env["PETBOX_CHAIN_DEBUG"]) {
+          console.error(
+            `[petbox-chains] prompt chain NOT applied session=${event.sessionID} agent=${String(session?.agent ?? session?.agentID)} ` +
+              `chain=${entry.chainId} — the session report carried no model (Session.Info.model is optional in opencode's schema), ` +
+              `so the chain cannot tell a chain candidate from a manual switch; no claim made, no switch`,
+          );
+        }
+        return;
+      }
+      const inChain = entry.candidates.some(
+        (c) => c.providerID === currentRef.providerID && c.id === currentRef.id,
+      );
       if (!inChain) {
+        // Positive evidence: the session DOES report a model, and it is not one of this
+        // chain's candidates → this really is a manual override, said at INFO (always on).
         console.error(
           `[petbox-chains] prompt manual override respected session=${event.sessionID} agent=${String(session?.agent ?? session?.agentID)} ` +
-            `model=${String(current?.providerID)}/${String(current?.id)} chain=${entry.chainId} — the session is OUT of ` +
+            `model=${currentRef.providerID}/${currentRef.id} chain=${entry.chainId} — the session is OUT of ` +
             `chain:${entry.chainId} (its current model is not one of that chain's candidates): it is left as the user set ` +
             `it, the chain does not reset it to the first candidate and does not advance it on retry; put the session back ` +
             `on a chain candidate to resume the chain`,
@@ -761,12 +802,11 @@ export async function registerOpencodeChainHooks(
       const pick = decideRoute(items, { reason: "user" });
       const idx = items.indexOf(pick as any);
       const candidate = entry.candidates[idx] ?? entry.candidates[0]!;
+      const currentVariant = (current as Record<string, unknown>)["variant"];
       const same =
-        current !== null &&
-        typeof current === "object" &&
-        current.providerID === candidate.providerID &&
-        current.id === candidate.id &&
-        (current.variant ?? undefined) === (candidate.variant ?? undefined);
+        currentRef.providerID === candidate.providerID &&
+        currentRef.id === candidate.id &&
+        (typeof currentVariant === "string" ? currentVariant : undefined) === (candidate.variant ?? undefined);
       if (!same) {
         if (process.env["PETBOX_CHAIN_DEBUG"]) {
           console.error(
@@ -798,16 +838,20 @@ export async function registerOpencodeChainHooks(
       const entry = lookup(event?.agent);
       if (!entry || entry.candidates.length === 0 || !triggersOf(entry).includes("retry")) return;
       if (!isRetryableChainError(event.error ?? {})) return;
+      // Same positive-evidence rule as the prompt hook above: an absent event.model is NOT an
+      // override — the chain simply cannot advance (it never could), and nothing is claimed.
+      const failedRef = chainModelRefOf(event?.model);
+      if (failedRef === null) return;
       const failedIdx = entry.candidates.findIndex(
-        (c) => c.providerID === event.model?.providerID && c.id === event.model?.id,
+        (c) => c.providerID === failedRef.providerID && c.id === failedRef.id,
       );
       if (failedIdx < 0) {
-        // Same manual-override story as the prompt hook above, same INFO level: the failing
-        // model is not a candidate of this session's chain, so the session is out of the chain and
-        // the chain does not advance it — opencode's own retry decision stands untouched.
+        // Positive evidence: the failing attempt reported a model and it is not a candidate of
+        // this session's chain → the session is out of the chain, said at INFO, and the chain
+        // does not advance it — opencode's own retry decision stands untouched.
         console.error(
           `[petbox-chains] retry manual override respected session=${String(event?.sessionID)} agent=${String(event?.agent)} ` +
-            `model=${String(event?.model?.providerID)}/${String(event?.model?.id)} chain=${entry.chainId} — the session is OUT of ` +
+            `model=${failedRef.providerID}/${failedRef.id} chain=${entry.chainId} — the session is OUT of ` +
             `chain:${entry.chainId} (the failing model is not one of that chain's candidates): the chain does not advance it; ` +
             `opencode's own retry decision stands`,
         );
