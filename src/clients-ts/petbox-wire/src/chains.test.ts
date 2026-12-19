@@ -21,6 +21,7 @@ import {
   parseChainRef,
   resolveChainBindings,
   resolveChainCandidates,
+  buildChainRuntimeFile,
   selectChainRuntimeFile,
   USER_CHAIN_RUNTIME_KEY,
   validateChainPayload,
@@ -422,4 +423,114 @@ test("parseChainRuntime: shape-checked, tolerant of hand-written files", () => {
     agents: { w: { chainId: "x", triggers: ["retry"], candidates: [{ providerID: "p", id: "m" }] } },
   });
   assert.deepEqual(withTriggers?.agents["w"]?.triggers, ["retry"]);
+});
+
+// ---- work wire-chain-alias-full-id ----------------------------------------------------------
+// A candidate that already IS a full `provider/model` id must not require a machine-local alias
+// record; a bare name still does. And when a binding resolves to zero, the report has to NAME the
+// alias that was missing and where to add it (it used to say only "add the aliases").
+
+test("resolveChainCandidates: full provider/model candidates resolve with NO model-aliases.json; bare names still need one", () => {
+  const home = mkdtempSync(join(tmpdir(), "petbox-aliases-absent-"));
+  try {
+    // Acceptance: no ~/.petbox/model-aliases.json on this machine at all.
+    assert.deepEqual(loadModelAliases(home), {});
+    const payload = validateChainPayload(
+      {
+        candidates: [
+          { alias: "opencode-go/deepseek-v4.1-flash", thinking: "low" },
+          { alias: "anthropic/claude-sonnet-4" },
+        ],
+      },
+      "fullid",
+    );
+    const oc = resolveChainCandidates(payload, "opencode", loadModelAliases(home));
+    assert.deepEqual(oc.skipped, []);
+    assert.deepEqual(
+      oc.resolved.map((c) => [c.alias, c.providerID, c.modelID, c.thinking]),
+      [
+        ["opencode-go/deepseek-v4.1-flash", "opencode-go", "deepseek-v4.1-flash", "low"],
+        ["anthropic/claude-sonnet-4", "anthropic", "claude-sonnet-4", undefined],
+      ],
+    );
+
+    // The alias rule is NOT weakened: a bare name is still unresolved with an empty catalog,
+    // and the skip reason names the alias AND where to add it.
+    const bare = resolveChainCandidates(
+      validateChainPayload({ candidates: [{ alias: "go-flash" }] }, "x"),
+      "opencode",
+      {},
+    );
+    assert.equal(bare.resolved.length, 0);
+    assert.match(bare.skipped[0]!.reason, /alias 'go-flash' is not in .*model-aliases\.json/);
+    assert.match(bare.skipped[0]!.reason, /add \{"go-flash": \{"opencode": "<provider\/model>"\}\}/);
+
+    // A `provider/model` string is NOT self-resolving on claude-code (that shape is foreign
+    // there — classifyModel) — the alias mapping stays the only way in on that harness.
+    const cc = resolveChainCandidates(payload, "claude-code", {});
+    assert.equal(cc.resolved.length, 0);
+    assert.equal(cc.skipped.length, 2);
+    assert.match(cc.skipped[0]!.reason, /alias 'opencode-go\/deepseek-v4\.1-flash' is not in .*model-aliases\.json/);
+    assert.match(cc.skipped[0]!.reason, /add \{"opencode-go\/deepseek-v4\.1-flash": \{"claude-code": /);
+
+    // A mapping that is not a provider/model id is still refused, and the message says how to fix it.
+    const bad = resolveChainCandidates(
+      validateChainPayload({ candidates: [{ alias: "noslash" }] }, "x"),
+      "opencode",
+      { noslash: { opencode: "just-a-model" } },
+    );
+    assert.equal(bad.resolved.length, 0);
+    assert.match(bad.skipped[0]!.reason, /not a provider\/model id — fix its "opencode" value in ~\/.petbox\/model-aliases\.json/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("resolveChainBindings: a chain of full ids resolves without model-aliases.json; an unresolved binding NAMES the missing alias", () => {
+  const dir = catalogDir([
+    {
+      id: "full",
+      kind: "chain",
+      version: "1",
+      payload: {
+        candidates: [
+          { alias: "opencode-go/deepseek-v4.1-flash", thinking: "low" },
+          { alias: "opencode-go/deepseek-v4-pro" },
+        ],
+      },
+    },
+    { id: "one-missing", kind: "chain", version: "1", payload: { candidates: [{ alias: "nowhere-alias" }] } },
+  ]);
+  try {
+    const layers: AtomLayer[] = [{ source: "public", atoms: loadCatalogAtoms(dir, "public") }];
+    // Empty alias catalog = the machine has no ~/.petbox/model-aliases.json.
+    const ok = resolveChainBindings(rolesWith({ opencode: { worker: "chain:full" } }), "opencode", layers, {});
+    assert.deepEqual(ok.missingRequired, []);
+    const report = ok.reports[0]!;
+    assert.equal(report.status, "resolved");
+    assert.equal(ok.effectiveModels["worker"], "opencode-go/deepseek-v4.1-flash");
+    assert.equal(report.resolution.resolved[1]?.modelID, "deepseek-v4-pro");
+    // The opencode runtime file the plugin reads carries the split ids + the thinking variant.
+    assert.deepEqual(buildChainRuntimeFile(ok).agents["worker"]?.candidates, [
+      { providerID: "opencode-go", id: "deepseek-v4.1-flash", variant: "low" },
+      { providerID: "opencode-go", id: "deepseek-v4-pro" },
+    ]);
+    assert.match(formatChainBindingReport(report).join("\n"), /renders first candidate 'opencode-go\/deepseek-v4\.1-flash'; 1 fallback/);
+
+    // Unresolved: the report NAMES the alias and where to add it.
+    const bad = resolveChainBindings(
+      rolesWith({ opencode: { worker: "chain:one-missing" } }),
+      "opencode",
+      layers,
+      {},
+    );
+    assert.deepEqual(bad.missingRequired.map((r) => r.role), ["worker"]);
+    assert.equal(bad.effectiveModels["worker"], undefined);
+    const text = formatChainBindingReport(bad.reports[0]!).join("\n");
+    assert.match(text, /chain resolves to ZERO candidates for opencode/);
+    assert.match(text, /add the aliases to ~\/.petbox\/model-aliases\.json: 'nowhere-alias'/);
+    assert.match(text, /candidate 'nowhere-alias' skipped — alias 'nowhere-alias' is not in ~\/.petbox\/model-aliases\.json/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

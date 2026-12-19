@@ -33,8 +33,13 @@
 //
 // RESOLUTION (resolveChainCandidates): per harness, each candidate alias either resolves
 // through the alias catalog or is SKIPPED with a reason (reported, never fatal — brief:
-// "неразрешённый алиас → кандидат пропускается с логом, не падением"). A chain with ZERO
-// resolved candidates for a harness is fully unresolved: a binding on it is
+// "неразрешённый алиас → кандидат пропускается с логом, не падением"). ONE exception, never
+// a weakening of the alias rule: a candidate written as a FULL `provider/model` id needs no
+// alias record on opencode, because that string already IS a model id in opencode's own id
+// space (harness-models.ts: opencode is an open-policy harness addressed by provider/model).
+// A bare name is NOT self-resolving — every string looks like an id to an open policy, so that
+// would accept any typo and erase what the catalog is for. Work `wire-chain-alias-full-id`.
+// A chain with ZERO resolved candidates for a harness is fully unresolved: a binding on it is
 // missing-required (resolveChainBindings → the apply/doctor gate), because rendering
 // `model: chain:<id>` into a harness file would hand the harness a model it cannot resolve
 // (measured Phase-7 research: opencode rejects an unregistered provider/model loudly at
@@ -381,11 +386,26 @@ export type ChainCandidateResolution = {
 };
 
 /**
+ * Split a full `provider/model` model id at its FIRST slash (opencode's model-id shape);
+ * null unless BOTH sides are non-empty. Shared by the alias-mapping path and the direct
+ * full-id path so one grammar decides both (never two drifting copies).
+ */
+function splitProviderModelId(model: string): { providerID: string; modelID: string } | null {
+  const slash = model.indexOf("/");
+  if (slash <= 0 || slash === model.length - 1) return null;
+  return { providerID: model.slice(0, slash), modelID: model.slice(slash + 1) };
+}
+
+/**
  * Resolve a chain payload's candidates for ONE harness through the alias catalog.
  * Unresolved candidates are skipped WITH a reason — never thrown (a chain whose first
  * alias is unmapped on this machine still serves its remaining candidates; only a fully
  * unresolved chain blocks a binding, and that verdict is the caller's to gate on
  * `resolved.length === 0`).
+ *
+ * A candidate written as a FULL `provider/model` id resolves WITHOUT a model-aliases.json
+ * record on opencode (that string already is a model id there — work
+ * `wire-chain-alias-full-id`); a bare name still requires an alias.
  */
 export function resolveChainCandidates(
   payload: ChainPayload,
@@ -411,7 +431,31 @@ export function resolveChainCandidates(
       continue;
     }
     if (entry === undefined) {
-      skipped.push({ alias: candidate.alias, reason: `alias '${candidate.alias}' is not in ~/.petbox/model-aliases.json` });
+      // No alias record. A candidate that already IS a full model id needs none — but only
+      // where that shape is a native id: opencode addresses models as `provider/model`
+      // (harness-models.ts: open-policy, ids provider-defined). A BARE name is deliberately
+      // NOT self-resolving (on an open policy every string looks like an id, so "it is
+      // already an id" would accept any typo and erase the alias requirement), and claude-code
+      // has no provider/model shape at all (classifyModel: foreign) — there the alias mapping
+      // stays the only way in.
+      const direct = harness === "opencode" ? splitProviderModelId(candidate.alias) : null;
+      if (direct !== null) {
+        resolved.push({
+          alias: candidate.alias,
+          model: candidate.alias,
+          ...(candidate.thinking !== undefined ? { thinking: candidate.thinking } : {}),
+          providerID: direct.providerID,
+          modelID: direct.modelID,
+        });
+        continue;
+      }
+      skipped.push({
+        alias: candidate.alias,
+        reason:
+          `alias '${candidate.alias}' is not in ~/.petbox/model-aliases.json — add ` +
+          `{"${candidate.alias}": {"${harness}": "<provider/model>"}} there` +
+          (harness === "opencode" ? ", or write the candidate as a full provider/model id" : ""),
+      });
       continue;
     }
     // Only the two harness-mapping keys are models; `harnesses`/`free` are metadata
@@ -420,16 +464,20 @@ export function resolveChainCandidates(
     if (model === undefined) {
       skipped.push({
         alias: candidate.alias,
-        reason: `alias '${candidate.alias}' has no '${harness}' mapping in ~/.petbox/model-aliases.json`,
+        reason:
+          `alias '${candidate.alias}' has no '${harness}' mapping in ~/.petbox/model-aliases.json — ` +
+          `add "${harness}": "<model id>" to that alias's entry there`,
       });
       continue;
     }
     if (harness === "opencode") {
-      const slash = model.indexOf("/");
-      if (slash <= 0 || slash === model.length - 1) {
+      const split = splitProviderModelId(model);
+      if (split === null) {
         skipped.push({
           alias: candidate.alias,
-          reason: `alias '${candidate.alias}' opencode mapping '${model}' is not a provider/model id`,
+          reason:
+            `alias '${candidate.alias}' opencode mapping '${model}' is not a provider/model id — ` +
+            `fix its "opencode" value in ~/.petbox/model-aliases.json`,
         });
         continue;
       }
@@ -437,8 +485,8 @@ export function resolveChainCandidates(
         alias: candidate.alias,
         model,
         ...(candidate.thinking !== undefined ? { thinking: candidate.thinking } : {}),
-        providerID: model.slice(0, slash),
-        modelID: model.slice(slash + 1),
+        providerID: split.providerID,
+        modelID: split.modelID,
       });
       continue;
     }
@@ -585,9 +633,14 @@ export function formatChainBindingReport(report: ChainBindingReport): string[] {
   if (report.status === "missing-chain") {
     lines.push(`${head}: no chain atom '${report.chainId}' in any layer (kit/public/overlay/local) — binding is missing-required`);
   } else if (report.status === "unresolved") {
+    // Name the aliases that did not resolve: the skip lines below carry the per-candidate
+    // reason, but this head line has to be actionable on its own (work
+    // wire-chain-alias-full-id — it used to say only "add the aliases", never which).
+    const skippedAliases = report.resolution.skipped.map((s) => `'${s.alias}'`).join(", ");
     lines.push(
       `${head}: chain resolves to ZERO candidates for ${report.harness} — binding is missing-required ` +
-        `(add the aliases to ~/.petbox/model-aliases.json)`,
+        `(add the aliases to ~/.petbox/model-aliases.json${skippedAliases ? `: ${skippedAliases}` : ""}; ` +
+        `each skip reason below names its own gap)`,
     );
   } else {
     const first = report.resolution.resolved[0]!;
