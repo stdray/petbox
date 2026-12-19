@@ -761,3 +761,59 @@ test("retry hook: a failing model outside the chain leaves opencode's decision a
   assert.equal(rec.switches.length, 0);
   assert.deepEqual(event.decision, { retry: false, delay: 5000 }); // untouched sentinel
 });
+
+test("retry hook: an out-of-chain failing model prints the INFO 'retry manual override respected … OUT of chain' line (no PETBOX_CHAIN_DEBUG), and a chain candidate stays quiet (review P3)", async () => {
+  const lines: string[] = [];
+  const origError = console.error;
+  const prevDebug = process.env["PETBOX_CHAIN_DEBUG"];
+  delete process.env["PETBOX_CHAIN_DEBUG"]; // default operator setup: no debug env var
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    const { ctx, rec } = mockCtx({ modelList: ALL_MODELS });
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+
+    // 1) POSITIVE evidence: event.model is present and is NOT a candidate of chain 'fast'.
+    const override: any = {
+      sessionID: "ses_retry_override",
+      agent: "petbox-worker",
+      model: { providerID: "manual", id: "gpt-x" },
+      error: { status: 429, message: "slow down" },
+      attempt: 1,
+      decision: { retry: false, delay: 5000 },
+    };
+    await rec.hooks.get("retry")!(override);
+    assert.equal(rec.switches.length, 0, "an out-of-chain failure never advances the chain");
+    assert.deepEqual(override.decision, { retry: false, delay: 5000 }, "opencode's own retry decision stands untouched");
+    const line = lines.find((l) => l.includes("retry manual override respected"));
+    assert.ok(line !== undefined, `expected the retry override INFO line, got: ${lines.join(" | ")}`);
+    for (const needle of ["ses_retry_override", "agent=petbox-worker", "model=manual/gpt-x", "chain=fast", "OUT of chain:fast"]) {
+      assert.ok(line.includes(needle), `the retry override line must carry ${needle}: ${line}`);
+    }
+
+    // 2) UNDER the chain: the failing model IS a candidate → the hook advances (switchModel +
+    //    forced retry) and prints NO override claim.
+    lines.length = 0;
+    const underChain: any = {
+      sessionID: "ses_retry_under",
+      agent: "petbox-worker",
+      model: { providerID: "opencode-go", id: "m1" },
+      error: { status: 429, message: "slow down" },
+      attempt: 1,
+      decision: { retry: false },
+    };
+    await rec.hooks.get("retry")!(underChain);
+    assert.deepEqual(rec.switches, [
+      { sessionID: "ses_retry_under", model: { providerID: "other", id: "m2", variant: "high" } },
+    ]);
+    assert.deepEqual(underChain.decision, { retry: true, delay: 0 });
+    assert.ok(
+      !lines.some((l) => l.includes("manual override")),
+      `a chain-governed retry must print no override line, got: ${lines.join(" | ")}`,
+    );
+  } finally {
+    console.error = origError;
+    if (prevDebug !== undefined) process.env["PETBOX_CHAIN_DEBUG"] = prevDebug;
+  }
+});
