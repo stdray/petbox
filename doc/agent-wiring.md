@@ -35,7 +35,9 @@ Kit modules (all under `src/clients-ts/petbox-wire/src/`):
   as hand-synced copies. (The droid namer `petbox___<verb>` was withdrawn 2026-12-13 with the
   droid harness.)
 - `canon.ts` — memory-canon fetch + LKG cache (`~/.petbox/cache/<project>.canon.md`); see §6.
-- `push-session.ts` — Claude Code **Stop** hook (mirrors the transcript into the Session module).
+- `push-session.ts` — Claude Code **Stop** hook (mirrors the transcript into the Session module —
+  the MAIN transcript only; a subagent's own dialogue never becomes a session, only its role +
+  model ride the same push's `X-PetBox-Session-Meta` as `subagentRuns`).
 - `pull-memory.ts` — Claude Code **SessionStart** hook (injects the memory protocol + canon).
 - `opencode-plugin.ts` — global opencode plugin (system-prompt memory protocol + turn-completion
   transcript push). **Dual entrypoint, supports both opencode majors from one file** (work:
@@ -53,6 +55,22 @@ Kit modules (all under `src/clients-ts/petbox-wire/src/`):
   was measured live to never fire on turn completion) — V2's actual signal is
   `session.execution.succeeded`/`failed`/`interrupted`, all pushed the same way so a failed turn's
   partial transcript is not dropped.
+  **Only the MAIN session is mirrored, in BOTH majors** (work `wire-opencode-subagent-sessions`,
+  Claude Code parity): a session whose own row carries a parent — opencode v2 makes one session per
+  subagent, `SessionInfo.parentID` — is never pushed as a standalone PetBox session; its role and
+  model instead ride the parent's `X-PetBox-Session-Meta` as `subagentRuns` (the same key/type the
+  Claude Code path sends). V2 has no session list on the plugin ctx (`SessionDomain` picks
+  `create|get|…|context`, not `list`), so children come from two sources: `session.created`
+  events (`data.parentID`) and the parent's own transcript (a spawn's tool result names the child
+  session id — `<task id="ses_…">`, `task_id: ses_…`, `(sessionID: ses_…)`), both validated
+  against the child's row (`parentID` must be this session, not a fork, an agent named); v1 uses
+  `client.session.get` + `session.children`. A child that appeared before the plugin process
+  started AND whose spawn result is gone from the parent's context (compacted) is unknown →
+  omitted from `subagentRuns`, never guessed; the push block itself never depends on either
+  source (it reads the child row's own `parentID`), and a lookup failure fails OPEN (the session
+  is pushed). A USER FORK is parented too (v2 `session.forked`, `SessionInfo.fork`) but is the
+  user's own conversation and keeps being mirrored. Subagent sessions already stored under a
+  standalone id BEFORE this fix are not cleaned up.
 - **Withdrawn 2026-12-13:** `droid-pull-memory.ts`, `droid-push-session.ts` and
   `droid-transcript.ts` (the Factory Droid hook/adapter) were removed with the droid harness;
   they remain only in git history (see §8).
