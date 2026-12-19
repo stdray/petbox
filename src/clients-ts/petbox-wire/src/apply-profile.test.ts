@@ -469,3 +469,37 @@ test("a profile with NO atoms.roles leaves the kit's full default role seed unto
     rmSync(project, { recursive: true, force: true });
   }
 });
+
+test("profile hard-fail with --only agents-user: the skip line names agents-user (never a component nobody selected) and the summary says skipped", async () => {
+  const home = freshDir("petbox-wire-profile-home-");
+  const project = makeGitWorkingTree(freshDir("petbox-wire-profile-proj-"));
+  try {
+    writeProfile(home, "ghost-layer", {
+      atoms: { roles: ["ghost-role"], protocol: "off", delivery: ["agents-user"], mcp: [] },
+    });
+    const run = await runWire(
+      ["apply", "--harness", "claude-code", "--offline", "--only", "agents-user", "--profile", "ghost-layer"],
+      home,
+      project,
+    );
+    assert.equal(run.status, WIRE_EXIT.hard, run.out);
+    assert.match(run.out, /required atom\(s\) missing/);
+    // The component that WAS selected is reported as skipped — named, not silent.
+    assert.match(run.out, /apply: agents-user component skipped — the atom-profile pass hard-failed/);
+    // …and the one nobody selected is not mentioned at all (review P2: the old line always said
+    // "protocol component skipped", even for a run whose selection never contained protocol).
+    assert.ok(
+      !/protocol component skipped/.test(run.out),
+      `no skip line for a component that was never selected:\n${run.out}`,
+    );
+    // The summary carries the agents-user status instead of claiming a delivery: skipped.
+    assert.match(run.out, /agents-user=skipped/);
+    assert.ok(!/agents-user=delivered/.test(run.out), run.out);
+    // The skipped component never ran: the failure is the profile gate's, not a missing source.
+    assert.ok(!/no user-layer source found/.test(run.out), run.out);
+    assert.equal(existsSync(join(home, ".petbox", "agents")), false, "nothing was materialized");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+  }
+});

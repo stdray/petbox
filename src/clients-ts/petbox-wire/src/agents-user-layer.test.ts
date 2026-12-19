@@ -200,6 +200,8 @@ test("apply --only agents-user materializes ~/.petbox/agents from the overlay ca
     );
     assert.match(first.out, /apply \[agents-user\]: user layer .* 2 new, 0 updated, 0 unchanged/);
     assert.match(first.out, /source overlay=/);
+    // The delivery summary states the component's fate — it was selected, so the token is there.
+    assert.match(first.out, /agents-user=delivered/);
 
     const second = await runWire(
       ["apply", "--harness", "claude-code", "--offline", "--only", "agents-user"],
@@ -209,10 +211,28 @@ test("apply --only agents-user materializes ~/.petbox/agents from the overlay ca
     );
     assert.equal(second.status, WIRE_EXIT.ok, second.out);
     assert.match(second.out, /0 new, 0 updated, 2 unchanged/);
+    assert.match(second.out, /agents-user=delivered/);
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(project, { recursive: true, force: true });
     rmSync(overlay, { recursive: true, force: true });
+  }
+});
+
+test("the delivery summary mentions agents-user ONLY when the component was selected", async () => {
+  const home = freshDir("petbox-wire-agents-user-home-");
+  const project = makeGitWorkingTree(freshDir("petbox-wire-agents-user-proj-"));
+  try {
+    const run = await runWire(["apply", "--harness", "claude-code", "--offline"], home, project);
+    assert.equal(run.status, WIRE_EXIT.ok, run.out);
+    assert.match(run.out, /apply: summary .* protocol=skipped gitignore=delivered/);
+    assert.ok(
+      !/agents-user=/.test(run.out),
+      `a run that never selected agents-user must not talk about it in the summary:\n${run.out}`,
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
   }
 });
 

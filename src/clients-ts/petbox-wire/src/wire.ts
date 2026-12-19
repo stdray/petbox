@@ -532,18 +532,29 @@ function logDeliverySummary(
     readonly protocolDelivered: boolean;
     readonly gitignoreDelivered: boolean;
     readonly mcpDeliveredHarnesses?: ReadonlySet<HarnessId>;
+    /**
+     * `agents-user` fate, stated ONLY by callers whose selection includes it (the component is
+     * opt-in): the status token is printed when, and only when, the component was selected, so a
+     * run that never asked for it says nothing about it. `components: null` (the full `wire` run)
+     * does not deliver it at all — it is opt-in in `apply` only — so it never prints there either.
+     */
+    readonly agentsUserDelivered?: boolean;
   },
 ): void {
   const has = (c: DeliveryComponentId): boolean => opts.components === null || opts.components.has(c);
   const rolesWritten = opts.results.reduce((n, r) => n + r.summary.roleFilesWritten, 0);
   const skillsWritten = opts.results.reduce((n, r) => n + r.summary.skillFilesWritten, 0);
   const totals = opts.results.length > 0 ? ` rolesWritten=${rolesWritten} skillsWritten=${skillsWritten}` : "";
+  const agentsUser =
+    opts.components !== null && opts.components.has("agents-user")
+      ? ` agents-user=${opts.agentsUserDelivered === true ? "delivered" : "skipped"}`
+      : "";
   log(
     `${label}: summary harnesses=[${opts.harnesses.join(",")}] ` +
       `components=[${opts.components === null ? "full" : [...opts.components].join(",")}] ` +
       `profile=${opts.profileName ?? "none"}${totals} ` +
       `protocol=${opts.protocolDelivered ? "delivered" : "skipped"} ` +
-      `gitignore=${opts.gitignoreDelivered ? "delivered" : "skipped"}`,
+      `gitignore=${opts.gitignoreDelivered ? "delivered" : "skipped"}${agentsUser}`,
   );
   for (const harness of HARNESS_IDS) {
     if (!opts.harnesses.includes(harness)) {
@@ -3014,6 +3025,38 @@ function runApplyAgentsUserComponent(selected: ReadonlySet<DeliveryComponentId>,
   }
 }
 
+/** The components delivered ONCE per `apply`, outside the per-project passes (see
+ * runApplyProtocolComponent and runApplyAgentsUserComponent). */
+const MACHINE_GLOBAL_COMPONENTS: readonly DeliveryComponentId[] = ["protocol", "agents-user"];
+
+/**
+ * The atom-profile hard-fail branch of `runApply` (review P2, card wire-profile-declares-roles):
+ * a machine-global component is delivered only after a pass that did not hard-fail, so a SELECTED
+ * one is skipped here. Two things this must get right, and the old single log line got both wrong:
+ *   - it names ONLY the components this run actually selected — a run that asked for `--only
+ *     agents-user` must never be told that "protocol" was skipped (it was never in play), and the
+ *     component it DID ask for must not be skipped silently;
+ *   - the returned code for a skipped component is `incomplete` (4), not `ok`: the step did not
+ *     run, and `logDeliverySummary` reads `code === ok` as "delivered" — an `ok` here made the
+ *     summary claim a delivery that never happened. The run's own exit code is unaffected: the
+ *     profile pass's `hard` (1) outranks `incomplete` in `strongestExitCode`.
+ */
+function skipMachineGlobalComponentsAfterProfileHardFail(
+  label: string,
+  selected: ReadonlySet<DeliveryComponentId>,
+): { readonly protocolCode: number; readonly agentsUserCode: number } {
+  for (const id of MACHINE_GLOBAL_COMPONENTS) {
+    if (!selected.has(id)) continue;
+    log(
+      `${label}: ${id} component skipped — the atom-profile pass hard-failed (see above); ` +
+        `nothing profile-gated was delivered.`,
+    );
+  }
+  const codeFor = (id: DeliveryComponentId): number =>
+    selected.has(id) ? WIRE_EXIT.incomplete : WIRE_EXIT.ok;
+  return { protocolCode: codeFor("protocol"), agentsUserCode: codeFor("agents-user") };
+}
+
 // `apply` subcommand — parses CLI args, runs performApply, exits with its code (2 on bad args,
 // via usageError()). Exit codes: 0 full success; 1 hard failure; 2 usage/args; 3 truthfulness;
 // 4 incomplete (a step was skipped for a reason the user did not ask for).
@@ -3274,7 +3317,9 @@ async function runApply(argv: string[]): Promise<void> {
       protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
       agentsUserCode = runApplyAgentsUserComponent(selectedComponents, dryRun);
     } else {
-      log("apply: protocol component skipped — the atom-profile pass hard-failed (see above); nothing profile-gated was delivered.");
+      const skipped = skipMachineGlobalComponentsAfterProfileHardFail("apply", selectedComponents);
+      protocolCode = skipped.protocolCode;
+      agentsUserCode = skipped.agentsUserCode;
     }
     logDeliverySummary("apply", {
       harnesses: harnessFilter ?? [],
@@ -3283,6 +3328,7 @@ async function runApply(argv: string[]): Promise<void> {
       results: [],
       protocolDelivered: protocolCode === WIRE_EXIT.ok && selectedComponents.has("protocol"),
       gitignoreDelivered: selectedComponents.has("gitignore"),
+      agentsUserDelivered: agentsUserCode === WIRE_EXIT.ok && selectedComponents.has("agents-user"),
     });
     exitWith(strongestExitCode(code, protocolCode, agentsUserCode, reportUnmatchedAdopt(adopt)));
     return;
@@ -3331,7 +3377,9 @@ async function runApply(argv: string[]): Promise<void> {
         protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
         agentsUserCode = runApplyAgentsUserComponent(selectedComponents, dryRun);
       } else {
-        log("apply: protocol component skipped — an atom-profile pass hard-failed (see above); nothing profile-gated was delivered.");
+        const skipped = skipMachineGlobalComponentsAfterProfileHardFail("apply", selectedComponents);
+        protocolCode = skipped.protocolCode;
+        agentsUserCode = skipped.agentsUserCode;
       }
     }
     reportSplitRunOutcome("apply", userRoles, result, dryRun);
@@ -3342,6 +3390,7 @@ async function runApply(argv: string[]): Promise<void> {
       results: [userRoles, result],
       protocolDelivered: protocolCode === WIRE_EXIT.ok && selectedComponents.has("protocol"),
       gitignoreDelivered: selectedComponents.has("gitignore"),
+      agentsUserDelivered: agentsUserCode === WIRE_EXIT.ok && selectedComponents.has("agents-user"),
     });
     exitWith(strongestExitCode(userRoles.code, result.code, protocolCode, agentsUserCode, reportUnmatchedAdopt(adopt)));
     return;
@@ -3367,7 +3416,9 @@ async function runApply(argv: string[]): Promise<void> {
       protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
       agentsUserCode = runApplyAgentsUserComponent(selectedComponents, dryRun);
     } else {
-      log("apply: protocol component skipped — the atom-profile pass hard-failed (see above); nothing profile-gated was delivered.");
+      const skipped = skipMachineGlobalComponentsAfterProfileHardFail("apply", selectedComponents);
+      protocolCode = skipped.protocolCode;
+      agentsUserCode = skipped.agentsUserCode;
     }
   }
   // Same libuv race doctor/status hit (Assertion failed: !(handle->flags & UV_HANDLE_CLOSING),
@@ -3383,6 +3434,7 @@ async function runApply(argv: string[]): Promise<void> {
     results: [result],
     protocolDelivered: protocolCode === WIRE_EXIT.ok && selectedComponents.has("protocol"),
     gitignoreDelivered: selectedComponents.has("gitignore"),
+    agentsUserDelivered: agentsUserCode === WIRE_EXIT.ok && selectedComponents.has("agents-user"),
   });
   exitWith(strongestExitCode(result.code, protocolCode, agentsUserCode, reportUnmatchedAdopt(adopt)));
 }
