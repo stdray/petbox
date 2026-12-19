@@ -579,16 +579,31 @@ export const HARNESS_ROLE_MODEL_SEEDS: Readonly<Record<string, Readonly<Record<s
  *     that has NO entry at all.
  *   - alias-aware on the harness key: a profile already keyed by an alias (e.g. `factory-droid`)
  *     counts as "present" under that key, so no duplicate canonical-id entry appears.
+ *
+ * `opts.seedRoles` — the FULL role list an atom profile declared (`atoms.roles`, card
+ * wire-profile-declares-roles): when given, a newly seeded harness gets bindings for those roles
+ * and no others, so a profile that names `["orchestrator", "worker"]` never receives the other
+ * kit defaults (`reserve`, `explore`, `worker-highstakes`) as bindings it never asked for. Absent
+ * = no profile declared a list → every role in the seed map, byte for byte as before. A filtered
+ * seed that comes out EMPTY creates no harness entry at all (an empty `{roles:{}}` block would be
+ * a binding store claiming a harness the operator never configured). Existing cells are
+ * untouched by the filter in both branches: it governs what this call ADDS, never what it deletes
+ * or refreshes.
+ *
  * Returns `changed: false` (and `data` back untouched, same reference) when every profile already
  * has an entry for every seeded harness — callers should skip the write entirely in that case, so
  * an already-fully-seeded roles.json is never even re-serialized.
  */
-export function seedMissingRoleBindings(data: RolesFile): {
+export function seedMissingRoleBindings(
+  data: RolesFile,
+  opts: { readonly seedRoles?: readonly string[] | undefined } = {},
+): {
   data: RolesFile;
   changed: boolean;
   refreshed: readonly RoleBindingRefresh[];
   reattributed: readonly RoleBindingReattribution[];
 } {
+  const declared = opts.seedRoles === undefined ? undefined : new Set(opts.seedRoles);
   let fileChanged = false;
   const refreshed: RoleBindingRefresh[] = [];
   const reattributed: RoleBindingReattribution[] = [];
@@ -600,7 +615,13 @@ export function seedMissingRoleBindings(data: RolesFile): {
       const presentKey = agentLookupKeys(harness).find((k) => k in agents);
       if (presentKey === undefined) {
         const roles: Record<string, RoleBinding> = {};
-        for (const [role, model] of Object.entries(seed)) roles[role] = kitBinding(harness, model);
+        for (const [role, model] of Object.entries(seed)) {
+          if (declared !== undefined && !declared.has(role)) continue;
+          roles[role] = kitBinding(harness, model);
+        }
+        // Nothing to seed for this harness (a profile declaring `roles: []`, or a list whose
+        // roles the kit has no seed for) — write no entry rather than an empty one.
+        if (Object.keys(roles).length === 0) continue;
         agents[harness] = { roles };
         profileChanged = true;
         continue;

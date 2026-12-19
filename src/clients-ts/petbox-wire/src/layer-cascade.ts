@@ -225,6 +225,32 @@ export function isLayerDirectory(dir: string): boolean {
   }
 }
 
+/**
+ * The layer's OWN document files in `dir`, sorted — `layer.json` plus every
+ * `petbox-<slug>.{json,md,append.md}`. Exactly the namespace `readDefinitionLayer` reads and E5
+ * polices: a `.DS_Store`, a `Thumbs.db` or a `README.md` beside them is NOT a layer document and
+ * never travels with a layer (the `agents-user` delivery component copies this list and nothing
+ * else). Never throws — an unreadable/absent directory is an empty list, which is the same
+ * "no opinion" answer `isLayerDirectory` gives it.
+ */
+export function layerDocumentFiles(dir: string): readonly string[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir).sort();
+  } catch {
+    return [];
+  }
+  return names.filter((name) => {
+    if (name === MANIFEST_FILE) return true;
+    if (isIgnorableFile(name) || !ROLE_FILE_RE.test(name)) return false;
+    try {
+      return statSync(join(dir, name)).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
 function readJson(path: string): unknown {
   let raw: string;
   try {

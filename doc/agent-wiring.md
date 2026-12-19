@@ -304,6 +304,9 @@ version, then imports `wire.ts`) plus the `src/` kit.
 11. Seed / refresh `~/.petbox/roles.json` (§2g): fill in any harness that has no entry at all,
     migrate a v1 file to v2, and bring bindings whose `origin` is `kit` up to this kit's current
     defaults. **A binding whose `origin` is `owner` is never touched**, in any of those passes.
+    With `--profile <name>` the profile's `atoms.roles` is the COMPLETE role list: a harness the
+    seed fills in gets bindings for those roles only, and every kit default the profile does not
+    declare is named in the log instead of seeded (§2i).
     Then run `apply` in-process (§2d) so the roster this run just wired is actually usable
     (`fresh-wire-roster-unusable`). Logged as `[11/10]` — it
     is deliberately outside the "of 10" count because it compiles artifacts rather than wiring the
@@ -901,6 +904,56 @@ fact is the same confusion in a new place.
 
 (**Withdrawn 2026-12-13:** reading `~/.factory/settings.json` for `customModels[].id` — done for
 droid's gate and nothing else — no longer happens; the file is not read by this gate any more.)
+
+## 2i. Atom profiles and delivery components — two rules
+
+**A profile that names its roles declares the COMPLETE list.** An atom profile's `atoms.roles`
+(`~/.petbox/profiles/<name>.json`) is not a "deliver these on top" hint: it is the whole roster
+for that run. Two consequences, and they used to disagree:
+
+- **artifacts** — `apply --profile <name>` renders exactly those roles (§2d); a role outside the
+  list gets no `.claude/agents/petbox-<slug>.md` / `.opencode/agent/…` / `.pi/agents/…` file, and
+  the orphan sweep removes one a previous unfiltered run left behind (marker-gated, as always).
+- **bindings** — the local seed into `~/.petbox/roles.json` follows the same list. A harness the
+  seed fills in gets bindings for the declared roles only; every kit default the profile does not
+  declare is NAMED on the log line (`skipped kit default(s) the profile does not declare: …`),
+  never seeded quietly. A profile declaring `roles: []` creates no harness entry at all, and a
+  role list the seed has no default for (e.g. `scout`) leaves that harness untouched.
+
+An existing cell is never deleted by this filter — the seeder is additive (§2g): it governs what
+it ADDS, never what the owner already has. And **no profile, or a profile with no `atoms.roles`,
+behaves exactly as before**: every kit default is seeded and every kit role is rendered.
+
+**Kit roles live in the `petbox-` namespace, on purpose.** Every emitted artifact is
+`petbox-<slug>` (`emittedRoleName`, agent-definition.ts) — `petbox-explore`, never `explore` — so a
+kit role can never shadow a harness's own built-in agent (Claude Code ships a built-in `Explore`)
+and never collides with an agent the user wrote. `role.slug` stays unprefixed in the definition and
+in `roles.json`: only what `apply` RENDERS is namespaced (frontmatter `name:`, file basename, and
+every spawn/escalation target named in prose).
+
+**`agents-user` — the delivery component for the USER definition layer.** The cascade is
+`base < user < project` (§2d), i.e. a machine can override a role's prose and fields from
+`~/.petbox/agents/` — but until this component that directory had no delivery path, so an owner
+who keeps role prose in their profile catalog had to maintain a hand-written mirror on every box.
+`agents-user` closes that gap, the way `roles`/`skills` materialize their slices:
+
+```
+petbox-wire apply --harness <list> --only agents-user      # or atoms.delivery: ["agents-user"] in a profile
+```
+
+| | |
+|---|---|
+| Source | `<catalog layer>/agents/` — the same three catalog directories the atom layers use, in the same precedence: local (`~/.petbox/atoms`, `$PETBOX_ATOMS_DIR`) > overlay (`~/.petbox/overlay`, `$PETBOX_OVERLAY_DIR`) > public (`~/.petbox/catalogs/public`, `$PETBOX_CATALOG_DIR`). The first directory that DECLARES a layer wins; an absent or empty one has no opinion. |
+| Destination | `~/.petbox/agents/` — the user layer. |
+| What travels | `layer.json` + every `petbox-<slug>.{json,md,append.md}` (`layerDocumentFiles`, layer-cascade.ts) — copied VERBATIM (a marker line would become part of a role's prose). A `.DS_Store` / `Thumbs.db` / `README.md` beside them never travels. |
+| Idempotence | byte-identical destination → `unchanged`, nothing rewritten; a second run reports `0 new, 0 updated, N unchanged`. `--dry-run` computes the same outcomes and writes nothing. |
+| Never deleted | destination documents the source does not carry are reported as `kept … not in the source` — the user layer is the owner's own surface and may hold work that predates the catalog. |
+| Refusals | a present-but-BROKEN source (unparseable JSON, missing/invalid `layer.json`, an E4/E5 cascade error) hard-fails (exit **1**) BEFORE the first write — materializing it would brick the definition resolve for every project on the machine. A machine with no source anywhere exits **4** (incomplete) and names every path it looked at. |
+| Where it runs | machine-global, once per `apply`, next to the `protocol` component (the user layer is a property of the machine, not of a project) — never inside the per-project passes. It is opt-in: a plain `apply` does not touch `~/.petbox/agents`. `doctor` prints its price next to the other components. |
+
+The `delivery-components.ts` registry is the one list: `roles, skills, protocol, mcp, gitignore,
+agents-user`; apply defaults are still `roles, skills, gitignore` (a flag-less `apply` is unchanged
+byte for byte).
 
 ## 3. Migrating a legacy (per-project copy) repo
 

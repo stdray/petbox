@@ -74,7 +74,6 @@
 // Plain TS for native node type-stripping: zero deps beyond sibling kit modules.
 
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { renderAgentMarkdown } from "./apply-artifacts.ts";
 import { KIT_VERSION, type AgentDefinition } from "./agent-definition.ts";
@@ -85,7 +84,9 @@ import {
   type DeliveryComponentId,
 } from "./delivery-components.ts";
 import { HARNESS_IDS } from "./harness-capabilities.ts";
-import { petboxDir } from "./petbox-dir.ts";
+// Imported for local use (buildAtomLayers' default dirs) AND re-exported at the section below:
+// the definitions moved out so this registry's dependants do not have to reach through it.
+import { atomLayerDirs, type AtomLayerDirs } from "./atom-layer-dirs.ts";
 import { resolveAgentRoles, type RolesFile } from "./roles.ts";
 // PROJECT_SKILLS is the one skill registry; importing it (not re-listing dirs) is what keeps
 // the atom registry from drifting off the templates the kit actually delivers.
@@ -254,36 +255,14 @@ export function loadCatalogAtoms(dir: string, source: AtomSourceId): Atom[] {
 }
 
 // ---- layer directories -----------------------------------------------------------------------
+//
+// Moved to atom-layer-dirs.ts (card: wire-profile-declares-roles) so modules that only need the
+// PATHS — agents-user-layer.ts's `agents/` source lookup, and delivery-components.ts through it —
+// can resolve them without importing this registry, which depends on delivery-components.ts in
+// turn. Re-exported here so every existing importer of `atomLayerDirs`/`atomProfilesDir` from
+// this module keeps working unchanged; there is exactly one definition.
 
-export type AtomLayerDirs = {
-  readonly publicDir: string;
-  readonly overlayDir: string;
-  readonly localDir: string;
-};
-
-/**
- * The three catalog directories, env-overridable, defaulting under ~/.petbox. Env names are
- * part of the phase-4 surface (documented in the phase report): PETBOX_CATALOG_DIR (public),
- * PETBOX_OVERLAY_DIR, PETBOX_ATOMS_DIR (local file layer). An env var set to whitespace is
- * treated as unset — an empty opinion, never a relative-path accident.
- */
-export function atomLayerDirs(homeDir: string = homedir(), env: NodeJS.ProcessEnv = process.env): AtomLayerDirs {
-  const fromEnv = (name: string): string | undefined => {
-    const v = env[name]?.trim();
-    return v ? v : undefined;
-  };
-  const base = petboxDir(homeDir);
-  return {
-    publicDir: fromEnv("PETBOX_CATALOG_DIR") ?? join(base, "catalogs", "public"),
-    overlayDir: fromEnv("PETBOX_OVERLAY_DIR") ?? join(base, "overlay"),
-    localDir: fromEnv("PETBOX_ATOMS_DIR") ?? join(base, "atoms"),
-  };
-}
-
-/** The profiles directory — atom-profile manifests live at ~/.petbox/profiles/<name>.json. */
-export function atomProfilesDir(homeDir: string = homedir()): string {
-  return join(petboxDir(homeDir), "profiles");
-}
+export { atomLayerDirs, atomProfilesDir, type AtomLayerDirs } from "./atom-layer-dirs.ts";
 
 // ---- kit registry ----------------------------------------------------------------------------
 
