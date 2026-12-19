@@ -19,8 +19,14 @@ namespace PetBox.Web.Search;
 //   ready              digest entry exists and covers every message;
 //   pending            not distilled yet (queued for the next tick), or a digest lags a newer tail;
 //   waiting-for-quiet  session is still hot — the job only distills after quietPeriod of silence;
-//   retrying           the model refused / returned an empty answer N of MaxAttempts times;
-//   dead-lettered      MaxAttempts refusals spent — the job skips the session (a reindex clears it);
+//   retrying           the last attempt(s) failed AND text after the cursor is still waiting — the
+//                      job WILL ask the model again on a later tick (the empty-answer branch holds
+//                      the cursor; a refusal followed by new messages lands here too);
+//   refused            the model refused the last delta: the job ADVANCED the cursor past those
+//                      messages, so they are never re-distilled — nothing is queued and only a NEW
+//                      message triggers another attempt (NOT the same future as `retrying`);
+//   dead-lettered      MaxAttempts refusals/empty answers spent — the job skips the session
+//                      (a reindex clears it);
 //   too-short          transcript is below MinDistillChars — no digest is ever written for it;
 //   no-digest          cursor is already at the last message but no entry exists (processed and
 //                      dropped as junk, or the entry was deleted).
@@ -31,6 +37,7 @@ public sealed record SessionDigestStatus(
 	public const string Pending = "pending";
 	public const string WaitingForQuiet = "waiting-for-quiet";
 	public const string Retrying = "retrying";
+	public const string Refused = "refused";
 	public const string DeadLetteredState = "dead-lettered";
 	public const string TooShort = "too-short";
 	public const string NoDigest = "no-digest";
@@ -73,10 +80,24 @@ public sealed class SessionDigestStatusService
 				cursor, version, attempts, max, true);
 
 		if (attempts > 0)
-			return new(SessionDigestStatus.Retrying,
-				$"the model refused or returned an empty answer on the last {attempts} attempt(s) (budget {max}); " +
-				(entry is null ? "no digest written yet" : $"an older digest remains covering messages 1..{cursor}"),
+		{
+			// Two DIFFERENT futures hide behind one attempt counter, and the cursor tells them
+			// apart: the empty-answer branch HOLDS the cursor (the same text will be re-asked), while
+			// a model refusal ADVANCES it past the rejected delta (those messages are never retried;
+			// only a NEW message triggers another attempt). Calling both "retrying" promises a digest
+			// that will not arrive in the refusal case.
+			if (cursor < version)
+				return new(SessionDigestStatus.Retrying,
+					$"the model refused or returned an empty answer on the last {attempts} attempt(s) (budget {max}); " +
+					$"{version - cursor} message(s) after the cursor ({cursor}/{version}) will be sent again on a later tick" +
+					(entry is null ? "; no digest written yet" : $"; an older digest remains covering messages 1..{cursor}"),
+					cursor, version, attempts, max, false);
+			return new(SessionDigestStatus.Refused,
+				$"the model refused the last delta on {attempts} attempt(s) (budget {max}); the cursor moved past those messages " +
+				$"({cursor}/{version}), so they are NOT retried — a new message is needed to ask again" +
+				(entry is null ? "; no digest written" : $"; an older digest remains covering messages 1..{cursor}"),
 				cursor, version, attempts, max, false);
+		}
 
 		var hot = snapshot.Updated > DateTime.UtcNow - _quietPeriod;
 

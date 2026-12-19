@@ -191,12 +191,43 @@ public sealed class McpModuleToolsTests : IDisposable
 		var got = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "s1"))!;
 		got.Content.Should().Be("# plan");
 		got.LastOrdinal.Should().Be(1); // the ordinal cursor is always reported, not only when polling
+		got.Digest.Should().NotBeNull("session_get carries the digest verdict");
+		got.Digest!.State.Should().Be(PetBox.Web.Search.SessionDigestStatus.WaitingForQuiet);
 
 		// list = session_search without q (the former session.list); rows carry version.
 		var list = await SessionTools.SearchAsync(http, Flags(), _sessionSvc, null!, new PetBox.Tests.Memory.NoopUsageRecorder(), Proj);
 		list.Items.Should().ContainSingle();
 		list.Items[0].Version.Should().Be(1);
 		list.Items[0].Hits.Should().BeNull(); // no query — no episodic arm
+	}
+
+	// card wire-diagnostics P2: the digest verdict is DIAGNOSTICS bolted onto session_get — a
+	// failure deriving it must not take the session read down (no 500): the session comes back
+	// with no `digest` status instead.
+	[Fact]
+	public async Task Session_Get_DigestStatusFailure_StillReturnsTheSession_WithoutDigestStatus()
+	{
+		var http = Http("tasks:read,tasks:write");
+		await SessionTools.UpsertAsync(http, Flags(), _sessionSvc, Proj, "s1", "claude-code", "# plan");
+		var brokenStatus = new PetBox.Web.Search.SessionDigestStatusService(new ThrowingSessionsFactory(), _memory);
+
+		var got = await SessionTools.GetAsync(http, Flags(), _sessionSvc, brokenStatus, Proj, "s1");
+
+		got.Content.Should().Be("# plan");
+		got.LastOrdinal.Should().Be(1);
+		got.Digest.Should().BeNull("a failed digest derivation must not fail the session read");
+	}
+
+	// A sessions-file factory whose every open fails — the digest status derivation's own
+	// dependency, broken on purpose.
+	sealed class ThrowingSessionsFactory : IScopedDbFactory<SessionsDb>
+	{
+		public Scope Scope => Scope.Project;
+		public string BaseDir => "";
+		public SessionsDb GetDb(string scopeKey, string? name = null) => throw new InvalidOperationException("sessions file unavailable");
+		public SessionsDb NewEnsuredConnection(string scopeKey, string? name = null) => throw new InvalidOperationException("sessions file unavailable");
+		public ValueTask EvictAsync(string scopeKey, string? name = null) => ValueTask.CompletedTask;
+		public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 	}
 
 	// spec bodylen-uniform-contract (card bodylen-contract-has-two-holes, hole 2): session_get

@@ -3,6 +3,7 @@ using PetBox.Core.Data;
 using PetBox.Core.Models;
 using PetBox.Core.Settings;
 using PetBox.LlmRouter.Contract;
+using PetBox.Memory.Contract;
 using PetBox.Memory.Data;
 using PetBox.Memory.Services;
 using PetBox.Sessions.Contract;
@@ -151,19 +152,86 @@ public sealed class SessionDigestStatusTests : IDisposable
 	}
 
 	[Fact]
-	public async Task ModelRefusal_IsRetrying_WithTheAttemptCount()
+	public async Task ModelRefusal_IsRefused_NotRetrying_TheCursorMovedPastTheRejectedText()
 	{
+		// The refusal path ADVANCES the cursor past the rejected delta (AdvanceCursorAsync): those
+		// messages are never re-distilled, so nothing is queued and only a new message asks again.
+		// Reporting this as "retrying" would promise a digest that is not coming.
 		await _sessions.UpsertAsync(Proj, "s1", "claude-code", Msgs(Big1));
 		var chat = new ChatFake { NextText = "No content to digest." };
 		(await Job(chat).DrainAllAsync(CancellationToken.None)).Should().Be(0);
 
 		var st = await DescribeAsync("s1");
 
-		st.State.Should().Be(SessionDigestStatus.Retrying);
+		st.State.Should().Be(SessionDigestStatus.Refused);
 		st.Attempts.Should().Be(1);
 		st.MaxAttempts.Should().Be(SessionDigestJob.MaxAttempts);
 		st.DeadLettered.Should().BeFalse();
+		st.Cursor.Should().Be(1);   // moved past the refused message
+		st.Version.Should().Be(1);
 		st.Detail.Should().Contain("refused");
+		st.Detail.Should().Contain("NOT retried");
+		st.Detail.Should().Contain("new message");
+	}
+
+	[Fact]
+	public async Task EmptyAnswer_OnANewSession_IsRetrying_TheCursorIsHeld()
+	{
+		// The empty-answer branch is a broken RESPONSE, not broken input: the cursor is HELD and
+		// the same delta is re-asked next tick — genuinely retrying.
+		await _sessions.UpsertAsync(Proj, "s1", "claude-code", Msgs(Big1));
+		var chat = new ChatFake { NextText = "   " };
+		(await Job(chat).DrainAllAsync(CancellationToken.None)).Should().Be(0);
+
+		var st = await DescribeAsync("s1");
+
+		st.State.Should().Be(SessionDigestStatus.Retrying);
+		st.Attempts.Should().Be(1);
+		st.Cursor.Should().Be(0);   // held — the delta will be sent again
+		st.Version.Should().Be(1);
+		st.Detail.Should().Contain("will be sent again");
+		st.Detail.Should().Contain("no digest written yet");
+	}
+
+	[Fact]
+	public async Task EmptyAnswer_OverAnOlderDigest_IsRetrying_AndNamesTheDigestThatRemains()
+	{
+		await _sessions.UpsertAsync(Proj, "s1", "claude-code", Msgs(Big1));
+		var chat = new ChatFake { NextText = "Сессия про фикс config resolver\n- fixed the flaky test" };
+		await Job(chat).DrainAllAsync(CancellationToken.None);
+		await _sessions.UpsertAsync(Proj, "s1", "claude-code", Msgs(Big1, Big2));
+		chat.NextText = "   "; // the newer tail gets an empty answer → cursor held at 1, entry kept
+		(await Job(chat).DrainAllAsync(CancellationToken.None)).Should().Be(0);
+
+		var st = await DescribeAsync("s1");
+
+		st.State.Should().Be(SessionDigestStatus.Retrying);
+		st.Cursor.Should().Be(1);
+		st.Version.Should().Be(2);
+		st.Attempts.Should().Be(1);
+		st.Detail.Should().Contain("older digest remains covering messages 1..1");
+		st.Detail.Should().Contain("1 message(s) after the cursor");
+	}
+
+	[Fact]
+	public async Task NoDigest_WhenTheEntryIsGoneAndTheCursorIsAtTheEnd()
+	{
+		// Cursor at the last message + substantial text + no failures + no entry: the text was
+		// processed and nothing was kept (the entry was deleted / junk cleaned) — nothing queued.
+		await _sessions.UpsertAsync(Proj, "s1", "claude-code", Msgs(Big1));
+		var chat = new ChatFake { NextText = "Сессия про фикс config resolver\n- fixed the flaky test" };
+		(await Job(chat).DrainAllAsync(CancellationToken.None)).Should().Be(1);
+		var entry = (await _memory.GetAsync(Proj, SessionDigestJob.Store, "s1"))!;
+		await _memory.UpsertAsync(Proj, SessionDigestJob.Store, [], [new MemoryDelete("s1", entry.Version)], ct: CancellationToken.None);
+
+		var st = await DescribeAsync("s1");
+
+		st.State.Should().Be(SessionDigestStatus.NoDigest);
+		st.Cursor.Should().Be(1);
+		st.Version.Should().Be(1);
+		st.Attempts.Should().Be(0);
+		st.Detail.Should().Contain("no digest entry");
+		st.Detail.Should().Contain("entry was deleted");
 	}
 
 	[Fact]
