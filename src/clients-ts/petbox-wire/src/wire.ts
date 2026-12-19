@@ -150,6 +150,7 @@ import { buildCatalogSkillReports, catalogSkillMaterializations, renderableSkill
 import {
   deliveredPreloadSkillIds,
   diskMaterializedSkillIds,
+  diskMaterializedSkillIdsForHarness,
   preloadSkillIds,
   preloadSkillsOfflineDetail,
   type PreloadRenderContext,
@@ -2332,9 +2333,10 @@ async function performApply(opts: {
     // same bucket: the skills step cannot write without it either.
     // `--offline` is the ONE exception (card wire-offline-preload-block): the skills step
     // still writes nothing, but unlike those skips the SKILL.md bodies a previous apply
-    // materialized on a skill surface are STILL there at spawn — so the gate counts those
-    // (diskMaterializedSkillIds, the probe doctor uses) instead of collapsing to an empty
-    // set. Applied right after the context is built below.
+    // materialized on a surface THE APPLIED HARNESS READS are STILL there at spawn — so the
+    // gate counts those per harness (diskMaterializedSkillIdsForHarness) instead of
+    // collapsing to an empty set, and never borrows another harness's surface. Applied
+    // right after the context is built below.
     const skillsStepSkipReason = !selectedComponents.has("skills")
       ? "skills component not selected (--only/--except)"
       : !opts.offline && resolvedForSkills === null
@@ -2350,18 +2352,24 @@ async function performApply(opts: {
       skillsStepSkippedReason: skillsStepSkipReason,
     });
     // card wire-offline-preload-block: under `--offline` the skills step writes no SKILL.md,
-    // so this run delivers nothing new — what the gate may count is what is already ON DISK:
-    // a skill whose body a previous apply materialized on a skill surface is present at
-    // spawn, so writing the role keeps its promise. Intersected with this run's deliverable
-    // universe (kit, or the profile selection) — a catalog body that was never materialized
-    // is NOT counted (materializing skill bodies offline is card wire-offline-atoms, not the
-    // gate's business), and such an id still blocks with the skill named.
+    // so this run delivers nothing new — what the gate may count is what is already ON DISK,
+    // PER HARNESS: a skill whose body a previous apply materialized on a surface THIS harness
+    // reads at spawn is present for it, so writing the role keeps its promise. The union
+    // across surfaces is deliberately NOT used here (review P1): a body sitting only in
+    // `.pi/skills/...` does not make a claude-code preload truthful. Intersected with this
+    // run's deliverable universe (kit, or the profile selection) — a catalog body that was
+    // never materialized is NOT counted (materializing skill bodies offline is card
+    // wire-offline-atoms, not the gate's business), and such an id still blocks naming the skill.
     if (opts.offline && selectedComponents.has("skills")) {
       const universe = deliveredPreloadSkillIds(applyPreloadCtx);
+      const availableByHarness = new Map<string, ReadonlySet<string>>();
+      for (const h of effectiveHarnesses) {
+        availableByHarness.set(h, diskMaterializedSkillIdsForHarness(h, root, universe, { homeDir: homedir() }));
+      }
       applyPreloadCtx = {
         ...applyPreloadCtx,
         offlineSkills: {
-          available: diskMaterializedSkillIds(root, universe, { homeDir: homedir() }),
+          availableFor: (harness) => availableByHarness.get(harness) ?? new Set<string>(),
           missingDetail: preloadSkillsOfflineDetail(
             "--offline (the skills refresh needs a live workspace probe)",
           ),

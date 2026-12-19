@@ -34,7 +34,7 @@ import {
 } from "./agent-definition.ts";
 import { estimateTokens } from "./delivery-components.ts";
 import { resolveDefinitionLayers } from "./layer-cascade.ts";
-import { diskMaterializedSkillIds, preloadInlineChars, preloadSkillSections, preloadSkillsOfflineDetail, type PreloadRenderContext } from "./preload-skills.ts";
+import { diskMaterializedSkillIds, diskMaterializedSkillIdsForHarness, preloadInlineChars, preloadSkillSections, preloadSkillsOfflineDetail, type PreloadRenderContext } from "./preload-skills.ts";
 import { briefViolationReason, checkTruthfulness, formatViolations, isPreloadViolation } from "./truthfulness.ts";
 import { makeGitWorkingTree } from "./test-git-tree.ts";
 import { WIRE_EXIT } from "./wire-exit.ts";
@@ -477,7 +477,7 @@ test("offline gate: a preload id whose body is on disk passes; one NOT on disk b
   const detail = preloadSkillsOfflineDetail("--offline (test)");
   const present: PreloadRenderContext = {
     templatesRoot: TEMPLATES,
-    offlineSkills: { available: new Set(["petbox-write-economy"]), missingDetail: detail },
+    offlineSkills: { availableFor: () => new Set(["petbox-write-economy"]), missingDetail: detail },
   };
   for (const harness of ["claude-code", "opencode"]) {
     const plan = planApply(d, harness, harness === "claude-code" ? BOUND : {}, present);
@@ -486,7 +486,7 @@ test("offline gate: a preload id whose body is on disk passes; one NOT on disk b
   }
   const absent: PreloadRenderContext = {
     templatesRoot: TEMPLATES,
-    offlineSkills: { available: new Set<string>(), missingDetail: detail },
+    offlineSkills: { availableFor: () => new Set<string>(), missingDetail: detail },
   };
   for (const harness of ["claude-code", "opencode"]) {
     const plan = planApply(d, harness, harness === "claude-code" ? BOUND : {}, absent);
@@ -497,6 +497,16 @@ test("offline gate: a preload id whose body is on disk passes; one NOT on disk b
     assert.match(v.detail ?? "", /This run is offline/, "the detail names the offline path, not 'this run delivers no skills'");
     assert.match(formatViolations(plan.violations), /offline/);
   }
+  // the set is PER HARNESS (review P1): a body counted for pi must not unblock claude-code
+  const piOnly: PreloadRenderContext = {
+    templatesRoot: TEMPLATES,
+    offlineSkills: {
+      availableFor: (h) => (h === "pi" ? new Set(["petbox-write-economy"]) : new Set<string>()),
+      missingDetail: detail,
+    },
+  };
+  assert.equal(planApply(d, "opencode", {}, piOnly).files.length, 0, "opencode must not borrow pi's surface");
+  assert.equal(planApply(d, "claude-code", BOUND, piOnly).files.length, 0, "claude-code must not borrow pi's surface");
   // skillsStepSkippedReason still wins when both are set â€” the documented precedence.
   const skipped: PreloadRenderContext = {
     ...present,
@@ -597,6 +607,68 @@ test("CLI --offline: preload role BLOCKS (exit 3) when the body is not on disk â
       `the result line itself must name the missing preload skill. Full output:\n${out}`,
     );
     assert.match(out, /skills step writes no SKILL\.md \(--offline/, `the stderr report keeps the offline detail. Full output:\n${out}`);
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test("diskMaterializedSkillIdsForHarness: a body on ANOTHER harness's surface does not count (review P1)", () => {
+  const root = mkdtempSync(join(tmpdir(), "petbox-preload-surf-"));
+  try {
+    const piSkill = join(root, ".pi", "skills", "petbox-write-economy");
+    mkdirSync(piSkill, { recursive: true });
+    writeFileSync(join(piSkill, "SKILL.md"), "# pi-only body\n", "utf8");
+    const universe = new Set(["petbox-write-economy"]);
+    assert.deepEqual([...diskMaterializedSkillIdsForHarness("pi", root, universe, { homeDir: root })], ["petbox-write-economy"]);
+    assert.deepEqual([...diskMaterializedSkillIdsForHarness("claude-code", root, universe, { homeDir: root })], [], "claude-code never reads .pi/skills");
+    assert.deepEqual([...diskMaterializedSkillIdsForHarness("opencode", root, universe, { homeDir: root })], [], "opencode never reads .pi/skills");
+    // the shared project surface (.claude/skills) counts for both claude-code and opencode
+    const shared = join(root, ".claude", "skills", "petbox-write-economy");
+    mkdirSync(shared, { recursive: true });
+    writeFileSync(join(shared, "SKILL.md"), "# shared body\n", "utf8");
+    for (const h of ["claude-code", "opencode"] as const) {
+      assert.deepEqual([...diskMaterializedSkillIdsForHarness(h, root, universe, { homeDir: root })], ["petbox-write-economy"], `${h}: .claude/skills is its shared project surface`);
+    }
+    assert.deepEqual([...diskMaterializedSkillIdsForHarness("pi", root, universe, { homeDir: root })], ["petbox-write-economy"], "pi sees its own surface too");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("CLI --offline (review P1 repro): a body sitting ONLY in <proj>/.pi/skills does NOT unblock a claude-code preload role", () => {
+  const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-p1-home-")));
+  const projectDir = makeGitWorkingTree(realpathSync(mkdtempSync(join(tmpdir(), "petbox-preload-p1-proj-"))));
+  try {
+    writeSinglePreloadRoleProject(projectDir);
+    const piSkill = join(projectDir, ".pi", "skills", "petbox-write-economy");
+    mkdirSync(piSkill, { recursive: true });
+    writeFileSync(join(piSkill, "SKILL.md"), "# pi-only body\n", "utf8");
+
+    const res = spawnSync(
+      process.execPath,
+      [WIRE_TS, "apply", "--harness", "claude-code", "--offline", "--roles=project"],
+      {
+        cwd: projectDir,
+        encoding: "utf8",
+        env: { ...process.env, USERPROFILE: homeDir, HOME: homeDir, HOMEDRIVE: undefined, HOMEPATH: undefined },
+      },
+    );
+    const out = (res.stdout ?? "") + (res.stderr ?? "");
+    assert.equal(
+      res.status,
+      WIRE_EXIT.truthfulness,
+      `a pi-only body must NOT satisfy a claude-code preload. Full output:\n${out}`,
+    );
+    assert.ok(
+      !existsSync(join(projectDir, ".claude", "agents", "petbox-worker.md")),
+      `the claude-code role file must NOT be written (cc cannot find the body at spawn). Full output:\n${out}`,
+    );
+    assert.match(
+      out,
+      /result roleScope=project ok=\[\] partial=\[\] blocked=\[claude-code\] blocked-reasons=\[claude-code: [^\]]*role 'worker' preload skill 'petbox-write-economy' missing/,
+      `the result line must name the missing skill for claude-code. Full output:\n${out}`,
+    );
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
