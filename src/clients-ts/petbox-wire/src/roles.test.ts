@@ -886,3 +886,54 @@ test("saveRoles: a second withdrawal save never clobbers the original .bak (.bak
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+// card wire-profile-declares-roles §11: a profile that declares its role list declares the
+// COMPLETE list — the seed fills a brand-new harness with those roles only, never the rest of
+// the kit's defaults.
+test("seedMissingRoleBindings(seedRoles): the declared role list governs what a new harness is seeded with — nothing outside it, ever", () => {
+  const before: RolesFile = {
+    formatVersion: ROLES_FORMAT_VERSION,
+    activeProfile: "default",
+    profiles: { default: { agents: {} } },
+  };
+  const { data, changed } = seedMissingRoleBindings(before, { seedRoles: ["orchestrator", "worker"] });
+  assert.equal(changed, true);
+  assert.deepEqual(
+    Object.keys(data.profiles["default"]!.agents["claude-code"]!.roles).sort(),
+    ["orchestrator", "worker"],
+  );
+  // A declared role the kit has no seed for is simply not seeded (it stays unbound — apply's
+  // own unbound-role handling is what talks about it), never invented.
+  const withUnknown = seedMissingRoleBindings(
+    { formatVersion: ROLES_FORMAT_VERSION, activeProfile: "default", profiles: { default: { agents: {} } } },
+    { seedRoles: ["scout"] },
+  );
+  assert.equal(withUnknown.changed, false);
+  assert.equal(withUnknown.data.profiles["default"]!.agents["claude-code"], undefined);
+});
+
+test("seedMissingRoleBindings(seedRoles): an empty declared list creates NO harness entry at all; existing cells are never deleted by the filter", () => {
+  const empty = seedMissingRoleBindings(
+    { formatVersion: ROLES_FORMAT_VERSION, activeProfile: "default", profiles: { default: { agents: {} } } },
+    { seedRoles: [] },
+  );
+  assert.equal(empty.changed, false);
+  assert.deepEqual(empty.data.profiles["default"]!.agents, {});
+
+  // A harness that already carries bindings outside the declared list keeps them untouched:
+  // the filter governs what the seeder ADDS, never what it removes.
+  const before: RolesFile = {
+    formatVersion: ROLES_FORMAT_VERSION,
+    activeProfile: "default",
+    profiles: {
+      default: {
+        agents: {
+          "claude-code": { roles: { reserve: makeRoleBinding("claude-code", "fable") } },
+        },
+      },
+    },
+  };
+  const after = seedMissingRoleBindings(before, { seedRoles: ["worker"] });
+  assert.equal(after.changed, false);
+  assert.deepEqual(after.data, before);
+});

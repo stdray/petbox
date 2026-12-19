@@ -147,6 +147,25 @@ validated **hard-refuses the run**, naming the file and the parser's own positio
 nothing. There is deliberately no last-known-good cache anywhere on this path: substituting a
 previously-successful result is exactly what turns a broken source into a silent one.
 
+**The USER layer can also be DELIVERED** — `apply --harness <list> --only agents-user` (delivery
+component `agents-user`, opt-in; a profile may name it in `atoms.delivery`) copies the layer from
+the profile catalog's `agents/` directory into `~/.petbox/agents/`: the catalog layers are searched
+in the atom order local (`~/.petbox/atoms`, `$PETBOX_ATOMS_DIR`) > overlay (`~/.petbox/overlay`,
+`$PETBOX_OVERLAY_DIR`) > `public` (`~/.petbox/catalogs/public`, `$PETBOX_CATALOG_DIR`), the first
+directory that declares a layer wins, and only `layer.json` + `petbox-<slug>.{json,md,append.md}`
+travel — verbatim, idempotently, with destination documents the source does not carry reported as
+`kept` rather than deleted. A broken source refuses before writing anything (exit 1); no source
+anywhere is exit 4 and names every path checked. The master copy then lives in one catalog repo
+instead of a hand-written mirror on each machine.
+
+**An atom profile's `atoms.roles` is the COMPLETE role list.** `apply --profile <name>` renders
+those roles only, and the local seed into `~/.petbox/roles.json` follows the same list — a
+harness it fills in gets bindings for the declared roles only, and every kit default the profile
+does not declare is named in the log (`skipped kit default(s) the profile does not declare: …`),
+never seeded quietly. No profile (or a profile with no `atoms.roles`) keeps the full kit roster,
+as before. Emitted files are always `petbox-<slug>`, so a kit role never shadows a harness's own
+built-in agent name.
+
 Each layer holds `layer.json` (its name and `"mode": "overlay" | "replace"`) plus per-role
 documents: `petbox-<slug>.json` to add a role or patch fields, `petbox-<slug>.md` to replace its
 prose, `petbox-<slug>.append.md` to add an attributed section, and `{"slug": "...", "removed": true}`
@@ -253,7 +272,7 @@ The skipped step is never lost: it stays in the `summary` JSON those failures pr
 | `~/.petbox/keys.json` | `{ "<ENV_VAR>": "<key>" }` (POSIX: `chmod 0600`). The kit hooks read `process.env[<ENV_VAR>]` first, then this file. |
 | `~/.petbox/env.sh` | POSIX only — generated from the key store, sourced from your login profiles. |
 | `~/.petbox/roles.json` | Local role→model bindings + `activeProfile`. A binding is `{ model, origin, provider }`: `origin` is `kit` or `owner`, and the kit updates only its own — a binding you set with `model set` is never rewritten. Never uploaded. |
-| `~/.petbox/agents/` | Optional machine-wide definition layer. Absent = no opinion. |
+| `~/.petbox/agents/` | Optional machine-wide definition layer. Absent = no opinion. Materializable from a profile catalog with `apply --only agents-user`. |
 | `~/.petbox/wire-chains/<projectKey>.json` | opencode chain runtime for one project — `user.json` is the machine-wide fallback that works in ANY directory (even unregistered); written by `apply`, see doc/agent-wiring.md §2i. |
 | `~/.petbox/model-aliases.json` | Machine-local model aliases the chain candidates resolve through (`<alias>` → `{ opencode?, "claude-code"?, harnesses?, free? }`). |
 | `~/.petbox/cache/` | LKG memory canon per project. The definition has no cache — its layers are local files. |

@@ -131,6 +131,12 @@ import {
   type AtomLayer,
 } from "./atoms.ts";
 import {
+  agentsUserDestDir,
+  agentsUserSourceCandidates,
+  findAgentsUserLayerSource,
+  materializeAgentsUserLayer,
+} from "./agents-user-layer.ts";
+import {
   applyProfileComponentGate,
   assertAtomProfileName,
   bindingPreferenceDiffs,
@@ -526,18 +532,29 @@ function logDeliverySummary(
     readonly protocolDelivered: boolean;
     readonly gitignoreDelivered: boolean;
     readonly mcpDeliveredHarnesses?: ReadonlySet<HarnessId>;
+    /**
+     * `agents-user` fate, stated ONLY by callers whose selection includes it (the component is
+     * opt-in): the status token is printed when, and only when, the component was selected, so a
+     * run that never asked for it says nothing about it. `components: null` (the full `wire` run)
+     * does not deliver it at all — it is opt-in in `apply` only — so it never prints there either.
+     */
+    readonly agentsUserDelivered?: boolean;
   },
 ): void {
   const has = (c: DeliveryComponentId): boolean => opts.components === null || opts.components.has(c);
   const rolesWritten = opts.results.reduce((n, r) => n + r.summary.roleFilesWritten, 0);
   const skillsWritten = opts.results.reduce((n, r) => n + r.summary.skillFilesWritten, 0);
   const totals = opts.results.length > 0 ? ` rolesWritten=${rolesWritten} skillsWritten=${skillsWritten}` : "";
+  const agentsUser =
+    opts.components !== null && opts.components.has("agents-user")
+      ? ` agents-user=${opts.agentsUserDelivered === true ? "delivered" : "skipped"}`
+      : "";
   log(
     `${label}: summary harnesses=[${opts.harnesses.join(",")}] ` +
       `components=[${opts.components === null ? "full" : [...opts.components].join(",")}] ` +
       `profile=${opts.profileName ?? "none"}${totals} ` +
       `protocol=${opts.protocolDelivered ? "delivered" : "skipped"} ` +
-      `gitignore=${opts.gitignoreDelivered ? "delivered" : "skipped"}`,
+      `gitignore=${opts.gitignoreDelivered ? "delivered" : "skipped"}${agentsUser}`,
   );
   for (const harness of HARNESS_IDS) {
     if (!opts.harnesses.includes(harness)) {
@@ -704,10 +721,12 @@ function fullUsageText(): string {
     "             of the run that would execute (skill writes used to be invisible to the old\n" +
     "             role-only counter, printing a 12-write project as 'unchanged').\n" +
     "             --only <comp[,comp]> / --except <comp[,comp]> select delivery components " +
-    "(delivery-components.ts is the registry: roles, skills, protocol, mcp, gitignore; `doctor` prints " +
+    "(delivery-components.ts is the registry: roles, skills, protocol, mcp, gitignore, agents-user; `doctor` prints " +
     "each one's price). Without either flag, apply is exactly as before — roles+skills+gitignore, the " +
-    "apply defaults; protocol (wire step 8, global hooks/plugin) and mcp (wire step 7, per-project MCP " +
-    "registration) join apply ONLY when named in --only, delivered by those same steps as-is. --except " +
+    "apply defaults; protocol (wire step 8, global hooks/plugin), mcp (wire step 7, per-project MCP " +
+    "registration) and agents-user (the ~/.petbox/agents user definition layer, materialized from the " +
+    "profile catalog's agents/ dir) join apply ONLY when named in --only, delivered by those same steps " +
+    "as-is. --except " +
     "subtracts from the --only list or the defaults. An unknown component is refused (exit 2) naming the " +
     "valid ones; an empty selection is refused too. --dry-run additionally prints a per-component " +
     "preview (file counts per harness + estimated token price, chars/4) and still writes nothing.\n" +
@@ -1450,6 +1469,7 @@ async function runDoctor(argv: string[]): Promise<void> {
     project: resolvedForSkillCheck?.project ?? definition.name,
     envVar: resolvedForSkillCheck?.envVar ?? "PETBOX_API_KEY",
     ...(doctorSkillsScopeFlag !== undefined ? { skillsScope: doctorSkillsScopeFlag } : {}),
+    agentsUserSourceDir: findAgentsUserLayerSource(homedir())?.dir,
   })) {
     log(`doctor: ${formatComponentLine(price)}`);
   }
@@ -2787,6 +2807,7 @@ async function performApply(opts: {
       workspace: applyPreloadCtx?.workspace,
       preloadLayers: applyPreloadCtx?.layers,
       preloadBodies: applyPreloadCtx?.bodies,
+      agentsUserSourceDir: findAgentsUserLayerSource(homedir())?.dir,
     });
     // componentPrices returns one price per registry id by construction; the fallback
     // keeps this total (no `!` — naming the miss beats asserting it away).
@@ -2813,15 +2834,21 @@ async function performApply(opts: {
       log(
         `  protocol: machine-global (claude-code hooks + opencode plugin shim; see the apply [protocol] line) ~${priceOf("protocol").tokens} tok recurring (${priceOf("protocol").basis})`,
       );
+    if (selectedComponents.has("agents-user"))
+      log(
+        `  agents-user: machine-global (~/.petbox/agents from the profile catalog) ~${priceOf("agents-user").tokens} tok config (${priceOf("agents-user").basis})`,
+      );
     // The total is ONE-TIME DELIVERY tokens only, and says what it excludes (reviewer P3a):
     // roles+skills+mcp are written once; gitignore is excluded (runtime price 0 — its chars
-    // are a config footprint, not prompt tokens); protocol is excluded (recurring, above).
+    // are a config footprint, not prompt tokens); protocol is excluded (recurring, above);
+    // agents-user likewise (a config footprint the cascade reads, never prompt text).
     const oneTimeTotal = DELIVERY_COMPONENT_IDS.filter(
-      (id) => id !== "protocol" && id !== "gitignore" && selectedComponents.has(id),
+      (id) => id !== "protocol" && id !== "gitignore" && id !== "agents-user" && selectedComponents.has(id),
     ).reduce((sum, id) => sum + priceOf(id).tokens, 0);
     log(
       `  total one-time delivery ~${oneTimeTotal} tok (roles+skills+mcp written once, if selected; ` +
-        `gitignore excluded — runtime price 0; protocol excluded — recurring, counted above)`,
+        `gitignore excluded — runtime price 0; agents-user excluded — user-layer config files, runtime price 0; ` +
+        `protocol excluded — recurring, counted above)`,
     );
   }
 
@@ -2939,6 +2966,96 @@ function runApplyProtocolComponent(selected: ReadonlySet<DeliveryComponentId>, d
     console.error(`apply [protocol]: hard failure — ${e instanceof Error ? e.message : String(e)}`);
     return WIRE_EXIT.hard;
   }
+}
+
+/**
+ * The `agents-user` delivery component (delivery-components.ts; card wire-profile-declares-roles
+ * §23): materialize the USER definition layer `~/.petbox/agents` from the profile catalog's
+ * `agents/` directory (atom layers local > overlay > public, agents-user-layer.ts).
+ *
+ * Machine-global, like protocol: the user layer is a property of the MACHINE, not of a project,
+ * so it is delivered once per apply and never inside performApply's per-project passes.
+ *
+ * Exit codes follow the same taxonomy as every apply step:
+ *   - 0: every layer document landed (or was already byte-identical — a second run is a no-op);
+ *   - 4 (incomplete): no catalog layer carries an `agents/` source at all, so the requested step
+ *     did not run — the log names every path that was checked;
+ *   - 1 (hard): the source is present but BROKEN (unparseable JSON, missing/invalid `layer.json`,
+ *     an E4/E5 cascade error) — nothing is written, because materializing a broken layer would
+ *     brick the definition resolve for every project on the machine.
+ */
+function runApplyAgentsUserComponent(selected: ReadonlySet<DeliveryComponentId>, dryRun: boolean): number {
+  if (!selected.has("agents-user")) return WIRE_EXIT.ok;
+  const home = homedir();
+  const candidates = agentsUserSourceCandidates(home);
+  const source = findAgentsUserLayerSource(home);
+  if (source === undefined) {
+    console.error(
+      `apply [agents-user]: no user-layer source found — nothing materialized. Looked at: ` +
+        `${candidates.map((c) => `${c.source}=${c.dir}`).join(", ")} ` +
+        `(a source is a layer directory: layer.json + petbox-<slug>.{json,md,append.md})`,
+    );
+    return WIRE_EXIT.incomplete;
+  }
+  const dest = agentsUserDestDir(home);
+  try {
+    const result = materializeAgentsUserLayer({ sourceDir: source.dir, destDir: dest, dryRun });
+    const counts = { new: 0, updated: 0, unchanged: 0 };
+    for (const f of result.files) {
+      counts[f.outcome]++;
+      const verb = f.outcome === "unchanged" ? "unchanged" : dryRun ? "would write" : "wrote";
+      log(
+        `apply [agents-user]: ${verb} ${join(dest, f.file)} (${f.outcome}; source ${source.source}=${source.dir})`,
+      );
+    }
+    for (const file of result.kept) {
+      log(
+        `apply [agents-user]: kept ${join(dest, file)} — not in the source ` +
+          `(a profile delivery never deletes a user-layer document)`,
+      );
+    }
+    log(
+      `apply [agents-user]: user layer ${dest} — ${counts.new} new, ${counts.updated} updated, ` +
+        `${counts.unchanged} unchanged, ${result.kept.length} kept; source ${source.source}=${source.dir}` +
+        (dryRun ? " (dry run — nothing written)" : ""),
+    );
+    return WIRE_EXIT.ok;
+  } catch (e) {
+    console.error(`apply [agents-user]: hard failure — ${e instanceof Error ? e.message : String(e)}`);
+    return WIRE_EXIT.hard;
+  }
+}
+
+/** The components delivered ONCE per `apply`, outside the per-project passes (see
+ * runApplyProtocolComponent and runApplyAgentsUserComponent). */
+const MACHINE_GLOBAL_COMPONENTS: readonly DeliveryComponentId[] = ["protocol", "agents-user"];
+
+/**
+ * The atom-profile hard-fail branch of `runApply` (review P2, card wire-profile-declares-roles):
+ * a machine-global component is delivered only after a pass that did not hard-fail, so a SELECTED
+ * one is skipped here. Two things this must get right, and the old single log line got both wrong:
+ *   - it names ONLY the components this run actually selected — a run that asked for `--only
+ *     agents-user` must never be told that "protocol" was skipped (it was never in play), and the
+ *     component it DID ask for must not be skipped silently;
+ *   - the returned code for a skipped component is `incomplete` (4), not `ok`: the step did not
+ *     run, and `logDeliverySummary` reads `code === ok` as "delivered" — an `ok` here made the
+ *     summary claim a delivery that never happened. The run's own exit code is unaffected: the
+ *     profile pass's `hard` (1) outranks `incomplete` in `strongestExitCode`.
+ */
+function skipMachineGlobalComponentsAfterProfileHardFail(
+  label: string,
+  selected: ReadonlySet<DeliveryComponentId>,
+): { readonly protocolCode: number; readonly agentsUserCode: number } {
+  for (const id of MACHINE_GLOBAL_COMPONENTS) {
+    if (!selected.has(id)) continue;
+    log(
+      `${label}: ${id} component skipped — the atom-profile pass hard-failed (see above); ` +
+        `nothing profile-gated was delivered.`,
+    );
+  }
+  const codeFor = (id: DeliveryComponentId): number =>
+    selected.has(id) ? WIRE_EXIT.incomplete : WIRE_EXIT.ok;
+  return { protocolCode: codeFor("protocol"), agentsUserCode: codeFor("agents-user") };
 }
 
 // `apply` subcommand — parses CLI args, runs performApply, exits with its code (2 on bad args,
@@ -3148,7 +3265,9 @@ async function runApply(argv: string[]): Promise<void> {
   // that never ran full `wire` needs this too, not just wire's own step 11 (see
   // seedDefaultRoleBindingsIfMissing's doc comment). No-op when roles.json already exists.
   if (selectedComponents.has("roles")) {
-    seedDefaultRoleBindingsIfMissing("apply");
+    seedDefaultRoleBindingsIfMissing("apply", {
+      ...(atomProfile?.atoms.roles !== undefined ? { profileRoles: atomProfile.atoms.roles } : {}),
+    });
   } else {
     log("apply: roles — not selected, default binding seed skipped.");
   }
@@ -3188,15 +3307,20 @@ async function runApply(argv: string[]): Promise<void> {
       ...(skillsScopeFlag !== undefined ? { skillsScope: skillsScopeFlag } : {}),
     });
     // With an atom profile, a hard refusal (missing required atom) must not leave the
-    // machine-global protocol component delivered behind it — run it only after a pass that
+    // machine-global components delivered behind it — run them only after a pass that
     // did not hard-fail. Without a profile the historical order (protocol first) is kept.
     let protocolCode: number = WIRE_EXIT.ok;
+    let agentsUserCode: number = WIRE_EXIT.ok;
     if (atomProfile === undefined) {
       protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+      agentsUserCode = runApplyAgentsUserComponent(selectedComponents, dryRun);
     } else if (code !== WIRE_EXIT.hard) {
       protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+      agentsUserCode = runApplyAgentsUserComponent(selectedComponents, dryRun);
     } else {
-      log("apply: protocol component skipped — the atom-profile pass hard-failed (see above); nothing profile-gated was delivered.");
+      const skipped = skipMachineGlobalComponentsAfterProfileHardFail("apply", selectedComponents);
+      protocolCode = skipped.protocolCode;
+      agentsUserCode = skipped.agentsUserCode;
     }
     logDeliverySummary("apply", {
       harnesses: harnessFilter ?? [],
@@ -3205,8 +3329,9 @@ async function runApply(argv: string[]): Promise<void> {
       results: [],
       protocolDelivered: protocolCode === WIRE_EXIT.ok && selectedComponents.has("protocol"),
       gitignoreDelivered: selectedComponents.has("gitignore"),
+      agentsUserDelivered: agentsUserCode === WIRE_EXIT.ok && selectedComponents.has("agents-user"),
     });
-    exitWith(strongestExitCode(code, protocolCode, reportUnmatchedAdopt(adopt)));
+    exitWith(strongestExitCode(code, protocolCode, agentsUserCode, reportUnmatchedAdopt(adopt)));
     return;
   }
 
@@ -3215,6 +3340,8 @@ async function runApply(argv: string[]): Promise<void> {
     // after both passes and only if neither hard-failed (see the --all branch's comment).
     let protocolCode: number =
       atomProfile === undefined ? runApplyProtocolComponent(selectedComponents, dryRun) : WIRE_EXIT.ok;
+    let agentsUserCode: number =
+      atomProfile === undefined ? runApplyAgentsUserComponent(selectedComponents, dryRun) : WIRE_EXIT.ok;
     let userRoles: ApplyRunResult;
     if (selectedComponents.has("roles")) {
       userRoles = await applyUserRoles({
@@ -3249,8 +3376,11 @@ async function runApply(argv: string[]): Promise<void> {
     if (atomProfile !== undefined) {
       if (userRoles.code !== WIRE_EXIT.hard && result.code !== WIRE_EXIT.hard) {
         protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+        agentsUserCode = runApplyAgentsUserComponent(selectedComponents, dryRun);
       } else {
-        log("apply: protocol component skipped — an atom-profile pass hard-failed (see above); nothing profile-gated was delivered.");
+        const skipped = skipMachineGlobalComponentsAfterProfileHardFail("apply", selectedComponents);
+        protocolCode = skipped.protocolCode;
+        agentsUserCode = skipped.agentsUserCode;
       }
     }
     reportSplitRunOutcome("apply", userRoles, result, dryRun);
@@ -3261,13 +3391,16 @@ async function runApply(argv: string[]): Promise<void> {
       results: [userRoles, result],
       protocolDelivered: protocolCode === WIRE_EXIT.ok && selectedComponents.has("protocol"),
       gitignoreDelivered: selectedComponents.has("gitignore"),
+      agentsUserDelivered: agentsUserCode === WIRE_EXIT.ok && selectedComponents.has("agents-user"),
     });
-    exitWith(strongestExitCode(userRoles.code, result.code, protocolCode, reportUnmatchedAdopt(adopt)));
+    exitWith(strongestExitCode(userRoles.code, result.code, protocolCode, agentsUserCode, reportUnmatchedAdopt(adopt)));
     return;
   }
 
   let protocolCode: number =
     atomProfile === undefined ? runApplyProtocolComponent(selectedComponents, dryRun) : WIRE_EXIT.ok;
+  let agentsUserCode: number =
+    atomProfile === undefined ? runApplyAgentsUserComponent(selectedComponents, dryRun) : WIRE_EXIT.ok;
   const result = await performApply({
     offline,
     dryRun,
@@ -3282,8 +3415,11 @@ async function runApply(argv: string[]): Promise<void> {
   if (atomProfile !== undefined) {
     if (result.code !== WIRE_EXIT.hard) {
       protocolCode = runApplyProtocolComponent(selectedComponents, dryRun);
+      agentsUserCode = runApplyAgentsUserComponent(selectedComponents, dryRun);
     } else {
-      log("apply: protocol component skipped — the atom-profile pass hard-failed (see above); nothing profile-gated was delivered.");
+      const skipped = skipMachineGlobalComponentsAfterProfileHardFail("apply", selectedComponents);
+      protocolCode = skipped.protocolCode;
+      agentsUserCode = skipped.agentsUserCode;
     }
   }
   // Same libuv race doctor/status hit (Assertion failed: !(handle->flags & UV_HANDLE_CLOSING),
@@ -3299,8 +3435,9 @@ async function runApply(argv: string[]): Promise<void> {
     results: [result],
     protocolDelivered: protocolCode === WIRE_EXIT.ok && selectedComponents.has("protocol"),
     gitignoreDelivered: selectedComponents.has("gitignore"),
+    agentsUserDelivered: agentsUserCode === WIRE_EXIT.ok && selectedComponents.has("agents-user"),
   });
-  exitWith(strongestExitCode(result.code, protocolCode, reportUnmatchedAdopt(adopt)));
+  exitWith(strongestExitCode(result.code, protocolCode, agentsUserCode, reportUnmatchedAdopt(adopt)));
 }
 
 /**
@@ -6232,7 +6369,17 @@ async function selfSmoke(baseUrl: string, project: string, key: string): Promise
 // needed, nothing invented. `opencode` has no equivalent safe placeholder (no universal "just
 // inherit" keyword in its `provider/model` id space) — it stays genuinely unbound and apply
 // warns about it instead of failing (newcomer-equivalent-experience's happy path: exit 0).
-function seedDefaultRoleBindingsIfMissing(label: string): void {
+//
+// `opts.profileRoles` — the role list an atom profile declares (`atoms.roles`, card
+// wire-profile-declares-roles). A profile that names its roles declares the COMPLETE list, so the
+// seed fills in bindings for those roles only: the kit defaults it does not name (`reserve`,
+// `explore`, `worker-highstakes` for the shipped roster) are skipped and SAID OUT LOUD here,
+// never seeded quietly. Absent (no profile, or one with no `atoms.roles`) = every kit seed role,
+// exactly as before.
+function seedDefaultRoleBindingsIfMissing(
+  label: string,
+  opts: { readonly profileRoles?: readonly string[] | undefined } = {},
+): void {
   const fresh = !existsSync(rolesPath());
   const loaded = fresh
     ? {
@@ -6246,9 +6393,27 @@ function seedDefaultRoleBindingsIfMissing(label: string): void {
     : loadRolesMigrated();
   const before: RolesFile = loaded.data;
   logRolesMigration(label, loaded.migrations);
-  const { data: after, changed, refreshed, reattributed } = seedMissingRoleBindings(before);
+  const profileRoles = opts.profileRoles;
+  const { data: after, changed, refreshed, reattributed } = seedMissingRoleBindings(
+    before,
+    profileRoles !== undefined ? { seedRoles: profileRoles } : {},
+  );
   logKitBindingRefresh(label, refreshed);
   logKitBindingReattribution(label, reattributed);
+  if (profileRoles !== undefined) {
+    const declared = new Set(profileRoles);
+    const seedable = Object.values(HARNESS_ROLE_MODEL_SEEDS).flatMap((m) => Object.keys(m));
+    const skipped = [...new Set(seedable)].filter((role) => !declared.has(role));
+    log(
+      `${label} roles: the profile declares the role list [${profileRoles.join(", ")}] — ` +
+        `only those roles may be seeded` +
+        (skipped.length > 0
+          ? `; skipped kit default(s) the profile does not declare: ${skipped.join(", ")} ` +
+            `(bind them yourself with \`petbox-wire model set <role> <model> --agent <id>\` if you want them back, ` +
+            `or drop the profile's atoms.roles to restore the full kit roster)`
+          : ""),
+    );
+  }
   // The format migration is a REASON TO WRITE in its own right: on a machine whose roles.json
   // already has every harness, the seeder changes nothing, and without this the migrated file
   // (origin/provider stamped, kit bindings brought up to the current defaults) would be recomputed
@@ -6629,7 +6794,9 @@ async function main(): Promise<void> {
   // construction (seedMissingRoleBindings is purely additive — see its own doc comment) — moving
   // this call earlier does not create a second write: step 11 below no longer calls it a second
   // time, it only applies/compiles against whatever this call already settled.
-  seedDefaultRoleBindingsIfMissing("[7c/10]");
+  seedDefaultRoleBindingsIfMissing("[7c/10]", {
+    ...(bareAtomProfile?.atoms.roles !== undefined ? { profileRoles: bareAtomProfile.atoms.roles } : {}),
+  });
 
   // 8. global install — installs the live Stop/SessionStart hooks and, unconditionally, prunes the
   // dead prompt-rag UserPromptSubmit hook left behind by a kit that still had the feature.

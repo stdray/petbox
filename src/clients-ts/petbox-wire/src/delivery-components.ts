@@ -42,12 +42,16 @@
 //              themselves are server-defined and not kit-measurable, so they are not
 //              counted; the row says so rather than inventing a number.
 //   gitignore— chars of the managed-path entries. Runtime price zero.
+//   agents-user — chars of the catalog's user-layer documents (~/.petbox/agents copies).
+//              One-time file delivery, runtime token price zero — config, like gitignore.
 //
 // Plain TS for native node type-stripping: zero deps beyond sibling kit modules.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderAgentMarkdown } from "./apply-artifacts.ts";
+import { agentsUserLayerChars } from "./agents-user-layer.ts";
+import { layerDocumentFiles } from "./layer-cascade.ts";
 import type { SkillsScope } from "./skill-files.ts";
 import type { AgentDefinition } from "./agent-definition.ts";
 import { HARNESS_IDS, type HarnessId } from "./harness-capabilities.ts";
@@ -61,7 +65,7 @@ import {
 } from "./skill-files.ts";
 import { preloadInlineChars, preloadSkillIds, type PreloadRenderContext } from "./preload-skills.ts";
 
-export type DeliveryComponentId = "roles" | "skills" | "protocol" | "mcp" | "gitignore";
+export type DeliveryComponentId = "roles" | "skills" | "protocol" | "mcp" | "gitignore" | "agents-user";
 
 export type DeliveryComponent = {
   readonly id: DeliveryComponentId;
@@ -125,6 +129,15 @@ export const DELIVERY_COMPONENTS: readonly DeliveryComponent[] = [
     harnesses: HARNESS_IDS,
     applyDefault: true,
     deliveredBy: "apply (performApply gitignore step)",
+  },
+  {
+    id: "agents-user",
+    description:
+      "the USER definition layer ~/.petbox/agents (layer.json + petbox-<slug>.{json,md,append.md}) " +
+      "materialized from the profile catalog's agents/ directory (atom layers local > overlay > public)",
+    harnesses: HARNESS_IDS,
+    applyDefault: false,
+    deliveredBy: "apply --only agents-user (runApplyAgentsUserComponent, machine-global; wire step 11 does not name it)",
   },
 ] as const;
 
@@ -405,6 +418,32 @@ export function gitignorePrice(skillsScope?: SkillsScope): ComponentPrice {
   };
 }
 
+/**
+ * agents-user: chars of the catalog's user-layer documents — the exact bytes `apply --only
+ * agents-user` copies into `~/.petbox/agents`. A CONFIG footprint, not a runtime price (the layer
+ * is read at render time by the definition cascade, never injected into a prompt verbatim), so it
+ * is excluded from the one-time delivery total the same way gitignore is. No source layer → 0,
+ * with the reason on the basis line rather than a guessed number.
+ */
+export function agentsUserPrice(sourceDir: string | undefined): ComponentPrice {
+  const chars = agentsUserLayerChars(sourceDir);
+  if (sourceDir === undefined) {
+    return {
+      id: "agents-user",
+      tokens: 0,
+      basis: "no user-layer source in any catalog layer (local > overlay > public agents/ dir) — nothing to materialize",
+    };
+  }
+  const files = layerDocumentFiles(sourceDir).length;
+  return {
+    id: "agents-user",
+    tokens: estimateTokens(chars),
+    basis:
+      `${chars} chars of user-layer documents (${files} file(s) under ${sourceDir}) ` +
+      `copied to ~/.petbox/agents; runtime token price 0`,
+  };
+}
+
 export function componentPrices(ctx: {
   readonly definition: AgentDefinition;
   readonly templatesRoot: string;
@@ -415,6 +454,8 @@ export function componentPrices(ctx: {
   readonly preloadLayers?: PreloadRenderContext["layers"];
   readonly preloadBodies?: ReadonlyMap<string, string> | undefined;
   readonly skillsScope?: SkillsScope | undefined;
+  /** The user-layer source the agents-user component would materialize (undefined = none found). */
+  readonly agentsUserSourceDir?: string | undefined;
 }): readonly ComponentPrice[] {
   return [
     rolesPrice(ctx.definition, {
@@ -429,6 +470,7 @@ export function componentPrices(ctx: {
     protocolPrice(ctx.definition, ctx.project),
     mcpPrice(ctx.envVar),
     gitignorePrice(ctx.skillsScope),
+    agentsUserPrice(ctx.agentsUserSourceDir),
   ];
 }
 

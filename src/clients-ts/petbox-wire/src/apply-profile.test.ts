@@ -370,3 +370,136 @@ test("doctor --profile with a missing required atom exits 1; a resolvable profil
     rmSync(project, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// card wire-profile-declares-roles §11/§12: a profile's `atoms.roles` is the COMPLETE role list.
+//
+// Before this, `apply --profile` filtered the RENDERED artifacts but the default-binding seed
+// (`seedMissingRoleBindings`, roles.ts) still filled a brand-new roles.json with all five kit
+// defaults — so a profile declaring [orchestrator, worker] also received bindings for `reserve`,
+// `explore` and `worker-highstakes`, and the owner had to retire them by hand.
+// ---------------------------------------------------------------------------------------------
+
+test("a profile declaring its role list receives ONLY those roles: no extra artifacts, no extra role bindings", async () => {
+  const home = freshDir("petbox-wire-profile-home-");
+  const project = makeGitWorkingTree(freshDir("petbox-wire-profile-proj-"));
+  try {
+    writeProfile(home, "twoonly", {
+      atoms: { roles: ["orchestrator", "worker"], protocol: "off", delivery: ["roles"], mcp: [] },
+    });
+    const run = await runWire(
+      ["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project", "--profile", "twoonly"],
+      home,
+      project,
+    );
+    assert.equal(run.status, WIRE_EXIT.ok, run.out);
+
+    // Artifacts: exactly the two declared roles, on every rendered harness.
+    assert.ok(existsSync(join(project, ".claude", "agents", "petbox-orchestrator.md")), run.out);
+    assert.ok(existsSync(join(project, ".claude", "agents", "petbox-worker.md")), run.out);
+    for (const extra of ["explore", "reserve", "worker-highstakes"]) {
+      assert.ok(
+        !existsSync(join(project, ".claude", "agents", `petbox-${extra}.md`)),
+        `claude-code artifact for an undeclared role '${extra}' must not be created`,
+      );
+      assert.ok(
+        !existsSync(join(project, ".opencode", "agent", `petbox-${extra}.md`)),
+        `opencode artifact for an undeclared role '${extra}' must not be created`,
+      );
+    }
+
+    // Name-collision guard (card §12): kit roles are emitted in the `petbox-` namespace, so no
+    // artifact ever lands on a harness's OWN agent name (Claude Code ships a built-in
+    // `Explore`/`explore`; a bare `explore.md` would shadow it). The guard is the namespace
+    // itself (`emittedRoleName`, agent-definition.ts) — pinned here on the delivered tree.
+    for (const role of ["orchestrator", "worker", "explore", "reserve", "worker-highstakes"]) {
+      assert.ok(
+        !existsSync(join(project, ".claude", "agents", `${role}.md`)),
+        `a bare '${role}.md' must never be emitted — only the petbox- namespaced file`,
+      );
+    }
+
+    // roles.json: the seed filled in ONLY the declared roles for the absent harness.
+    const rolesFilePath = join(home, ".petbox", "roles.json");
+    const rolesJson = JSON.parse(readFileSync(rolesFilePath, "utf8")) as {
+      profiles: Record<string, { agents: Record<string, { roles: Record<string, unknown> }> }>;
+    };
+    const ccRoles = Object.keys(rolesJson.profiles["default"]?.agents["claude-code"]?.roles ?? {}).sort();
+    assert.deepEqual(ccRoles, ["orchestrator", "worker"]);
+
+    // And the skip is LOUD, never silent: the run names every kit default it did not seed.
+    assert.match(run.out, /only those roles may be seeded/);
+    assert.match(
+      run.out,
+      /skipped kit default\(s\) the profile does not declare: worker-highstakes, explore, reserve/,
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test("a profile with NO atoms.roles leaves the kit's full default role seed untouched (behaviour unchanged)", async () => {
+  const home = freshDir("petbox-wire-profile-home-");
+  const project = makeGitWorkingTree(freshDir("petbox-wire-profile-proj-"));
+  try {
+    writeProfile(home, "nofilter", {
+      atoms: { protocol: "off", delivery: ["roles"], mcp: [] },
+    });
+    const run = await runWire(
+      ["apply", "--harness", "claude-code,opencode", "--offline", "--roles=project", "--profile", "nofilter"],
+      home,
+      project,
+    );
+    assert.equal(run.status, WIRE_EXIT.ok, run.out);
+
+    const rolesFilePath = join(home, ".petbox", "roles.json");
+    const rolesJson = JSON.parse(readFileSync(rolesFilePath, "utf8")) as {
+      profiles: Record<string, { agents: Record<string, { roles: Record<string, unknown> }> }>;
+    };
+    const ccRoles = Object.keys(rolesJson.profiles["default"]?.agents["claude-code"]?.roles ?? {}).sort();
+    assert.deepEqual(ccRoles, ["explore", "orchestrator", "reserve", "worker", "worker-highstakes"]);
+    assert.ok(!/only those roles may be seeded/.test(run.out), "no restriction is claimed when none applies");
+    // Every kit role still lands as an artifact.
+    for (const role of ["orchestrator", "worker", "worker-highstakes", "reserve", "explore"]) {
+      assert.ok(existsSync(join(project, ".claude", "agents", `petbox-${role}.md`)), `artifact for ${role}`);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+  }
+});
+
+test("profile hard-fail with --only agents-user: the skip line names agents-user (never a component nobody selected) and the summary says skipped", async () => {
+  const home = freshDir("petbox-wire-profile-home-");
+  const project = makeGitWorkingTree(freshDir("petbox-wire-profile-proj-"));
+  try {
+    writeProfile(home, "ghost-layer", {
+      atoms: { roles: ["ghost-role"], protocol: "off", delivery: ["agents-user"], mcp: [] },
+    });
+    const run = await runWire(
+      ["apply", "--harness", "claude-code", "--offline", "--only", "agents-user", "--profile", "ghost-layer"],
+      home,
+      project,
+    );
+    assert.equal(run.status, WIRE_EXIT.hard, run.out);
+    assert.match(run.out, /required atom\(s\) missing/);
+    // The component that WAS selected is reported as skipped — named, not silent.
+    assert.match(run.out, /apply: agents-user component skipped — the atom-profile pass hard-failed/);
+    // …and the one nobody selected is not mentioned at all (review P2: the old line always said
+    // "protocol component skipped", even for a run whose selection never contained protocol).
+    assert.ok(
+      !/protocol component skipped/.test(run.out),
+      `no skip line for a component that was never selected:\n${run.out}`,
+    );
+    // The summary carries the agents-user status instead of claiming a delivery: skipped.
+    assert.match(run.out, /agents-user=skipped/);
+    assert.ok(!/agents-user=delivered/.test(run.out), run.out);
+    // The skipped component never ran: the failure is the profile gate's, not a missing source.
+    assert.ok(!/no user-layer source found/.test(run.out), run.out);
+    assert.equal(existsSync(join(home, ".petbox", "agents")), false, "nothing was materialized");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+  }
+});

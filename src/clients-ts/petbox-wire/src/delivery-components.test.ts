@@ -38,8 +38,8 @@ const FIXTURE: AgentDefinition = {
   ],
 };
 
-test("registry: the five components, canon harnesses only, apply defaults = today's apply", () => {
-  assert.deepEqual(DELIVERY_COMPONENT_IDS, ["roles", "skills", "protocol", "mcp", "gitignore"]);
+test("registry: the six components, canon harnesses only, apply defaults = today's apply", () => {
+  assert.deepEqual(DELIVERY_COMPONENT_IDS, ["roles", "skills", "protocol", "mcp", "gitignore", "agents-user"]);
   assert.deepEqual(APPLY_DEFAULT_COMPONENTS, ["roles", "skills", "gitignore"]);
   for (const component of DELIVERY_COMPONENTS) {
     assert.deepEqual(
@@ -53,6 +53,9 @@ test("registry: the five components, canon harnesses only, apply defaults = toda
   // protocol/mcp are wire steps, opt-in in apply — the flag-less parity contract rests on this.
   assert.equal(DELIVERY_COMPONENTS.find((c) => c.id === "protocol")?.applyDefault, false);
   assert.equal(DELIVERY_COMPONENTS.find((c) => c.id === "mcp")?.applyDefault, false);
+  // agents-user (card wire-profile-declares-roles §23) is opt-in too: a plain apply must not
+  // start rewriting the machine's user definition layer behind the operator's back.
+  assert.equal(DELIVERY_COMPONENTS.find((c) => c.id === "agents-user")?.applyDefault, false);
 });
 
 test("parseComponentList: trims, de-duplicates, and refuses unknown ids naming the valid set", () => {
