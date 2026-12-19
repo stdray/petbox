@@ -32,10 +32,18 @@ type Handler = (event: any, ctx: any) => unknown;
 type FakePi = {
   api: { on: (name: string, handler: Handler) => () => void; getActiveTools: () => string[]; getMcpServers: () => never[] };
   emit: (name: string, event: any, ctx: any) => Promise<void>;
+  // Same emission, but handing back what the handlers returned (before_agent_start's
+  // `{ message }` answer is a return value, not a side effect).
+  emitResults: (name: string, event: any, ctx: any) => Promise<unknown[]>;
 };
 
-function fakePi(): FakePi {
+function fakePi(opts?: { activeTools?: string[] }): FakePi {
   const handlers = new Map<string, Handler[]>();
+  const emitResults = async (name: string, event: any, ctx: any): Promise<unknown[]> => {
+    const results: unknown[] = [];
+    for (const h of handlers.get(name) ?? []) results.push(await h(event, ctx));
+    return results;
+  };
   return {
     api: {
       on: (name, handler) => {
@@ -44,12 +52,13 @@ function fakePi(): FakePi {
         handlers.set(name, list);
         return () => {};
       },
-      getActiveTools: () => [],
+      getActiveTools: () => opts?.activeTools ?? [],
       getMcpServers: () => [],
     },
     emit: async (name, event, ctx) => {
-      for (const h of handlers.get(name) ?? []) await h(event, ctx);
+      await emitResults(name, event, ctx);
     },
+    emitResults,
   };
 }
 
@@ -59,7 +68,7 @@ function message(role: string, text: string): Entry {
   return { type: "message", message: { role, content: [{ type: "text", text }] } };
 }
 
-function fakeCtx(opts: { sessionId: string; cwd: string; parentSession?: string; branch: Entry[] }): any {
+function fakeCtx(opts: { sessionId: string; cwd: string; parentSession?: string; branch: readonly unknown[] }): any {
   return {
     cwd: opts.cwd,
     sessionManager: {
@@ -198,5 +207,129 @@ test("pi: a subagent child session is not mirrored, and it neither kills nor hij
     else env["USERPROFILE"] = prev.USERPROFILE;
     if (prev.key === undefined) delete env[envVar];
     else env[envVar] = prev.key;
+  }
+});
+
+// Shared env for the two tests below: an isolated HOME whose registry entry points the temp
+// project at the fake server.
+function withIsolatedProject(baseUrl: string, tag: string): { projectDir: string; restore: () => void } {
+  const home = mkdtempSync(join(tmpdir(), `petbox-pi-${tag}-home-`));
+  const projectDir = mkdtempSync(join(tmpdir(), `petbox-pi-${tag}-proj-`));
+  const envVar = `FAKE_PI_${tag.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_KEY`;
+  mkdirSync(join(home, ".petbox"), { recursive: true });
+  writeFileSync(
+    join(home, ".petbox", "projects.json"),
+    JSON.stringify({ entries: [{ prefix: projectDir, project: `pi-${tag}`, envVar, baseUrl }] }),
+    "utf8",
+  );
+  const env = process.env as Record<string, string | undefined>;
+  const prev = { HOME: env["HOME"], USERPROFILE: env["USERPROFILE"], key: env[envVar] };
+  env["HOME"] = home;
+  env["USERPROFILE"] = home;
+  env[envVar] = "test-key";
+  return {
+    projectDir,
+    restore: () => {
+      if (prev.HOME === undefined) delete env["HOME"];
+      else env["HOME"] = prev.HOME;
+      if (prev.USERPROFILE === undefined) delete env["USERPROFILE"];
+      else env["USERPROFILE"] = prev.USERPROFILE;
+      if (prev.key === undefined) delete env[envVar];
+      else env[envVar] = prev.key;
+    },
+  };
+}
+
+// The transcript entry pi stores for the petbox banner section (wrapped in its own tag — see
+// unwrapStoredSection in petbox-pi.ts). A branch that carries one is a RESUMED conversation, which
+// is what arms the one-shot recall nudge.
+function frozenPetboxBannerEntry(text: string): unknown {
+  return { type: "message", message: { role: "system", sections: { petbox: `<petbox>\n${text}\n</petbox>` } } };
+}
+
+test("pi: opening/resuming an existing session file that was once a subagent child IS mirrored (reason resume, not startup)", async () => {
+  const { baseUrl, pushes, close } = await startFakeServer();
+  const { projectDir, restore } = withIsolatedProject(baseUrl, "resume-child");
+  try {
+    const extension = await loadExtension();
+    const pi = fakePi();
+    extension(pi.api);
+    const branch = [message("user", "continue where it left off"), message("assistant", "resumed answer")];
+    const ctx = fakeCtx({
+      sessionId: "child-resumed",
+      cwd: projectDir,
+      parentSession: "C:/pi/sessions/parent.jsonl",
+      branch,
+    });
+    // A user opening an existing file (`pi <file>.jsonl`, /resume) fires reason "resume" — the
+    // skip rule is scoped to `startup` (a pi-subagents spawn), so this conversation is mirrored.
+    await pi.emit("session_start", { type: "session_start", reason: "resume" }, ctx);
+    await pi.emit("turn_end", { type: "turn_end" }, ctx);
+    assert.ok(
+      pushes.some((p) => p.sessionId === "child-resumed"),
+      "a user-driven resume of a parented session file is the user's own conversation and must be mirrored",
+    );
+  } finally {
+    await close();
+    restore();
+  }
+});
+
+test("pi: a child's whole lifecycle does not clobber the main session's banner/nudge slot (per-session state)", async () => {
+  const { baseUrl, close } = await startFakeServer();
+  const { projectDir, restore } = withIsolatedProject(baseUrl, "per-session");
+  try {
+    const extension = await loadExtension();
+    // A declared petbox MCP tool — the banner is allowed for this session.
+    const pi = fakePi({ activeTools: ["petbox_memory_search"] });
+    extension(pi.api);
+
+    const parentBranch: unknown[] = [
+      frozenPetboxBannerEntry("MAIN-BANNER-TEXT"),
+      message("user", "hi"),
+      message("assistant", "hello"),
+    ];
+    const parentCtx = fakeCtx({ sessionId: "parent-banner", cwd: projectDir, branch: parentBranch });
+    await pi.emit("session_start", { type: "session_start", reason: "resume" }, parentCtx);
+
+    const firstEvent = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    const first = await pi.emitResults("before_agent_start", firstEvent, parentCtx);
+    assert.equal(
+      firstEvent.systemPromptOptions.sections["petbox"],
+      "MAIN-BANNER-TEXT",
+      "the main session's frozen banner section must be injected",
+    );
+    assert.ok(
+      first.some((r: any) => r?.message?.customType === "petbox-recall-nudge"),
+      "a resumed main session gets its one-shot recall nudge",
+    );
+
+    // A subagent child runs its whole lifecycle in the SAME process (pi-subagents' in-process
+    // children) — session_start with a parentSession header and reason "startup".
+    const childBranch: Entry[] = [message("user", "child task"), message("assistant", "child done")];
+    const childCtx = fakeCtx({
+      sessionId: "child-lifecycle",
+      cwd: projectDir,
+      parentSession: "C:/pi/sessions/parent-banner.jsonl",
+      branch: childBranch,
+    });
+    await pi.emit("session_start", { type: "session_start", reason: "startup" }, childCtx);
+    await pi.emit("turn_end", { type: "turn_end" }, childCtx);
+    await pi.emit("session_shutdown", { type: "session_shutdown" }, childCtx);
+
+    const secondEvent = { systemPromptOptions: { sections: {} as Record<string, string> } };
+    const second = await pi.emitResults("before_agent_start", secondEvent, parentCtx);
+    assert.equal(
+      secondEvent.systemPromptOptions.sections["petbox"],
+      "MAIN-BANNER-TEXT",
+      "the child's lifecycle must not clear or replace the main session's banner slot",
+    );
+    assert.ok(
+      !second.some((r: any) => r?.message?.customType === "petbox-recall-nudge"),
+      "the nudge is once per session: the child's session_start must not reset the main session's nudged flag",
+    );
+  } finally {
+    await close();
+    restore();
   }
 });

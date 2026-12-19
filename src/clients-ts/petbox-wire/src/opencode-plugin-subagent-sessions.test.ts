@@ -253,6 +253,160 @@ test("opencode v2: the parent's push carries subagentRuns (role + actual model) 
   }
 });
 
+// A spawn's tool result, the way opencode really writes it into the parent's own transcript
+// (measured in a local opencode 2.5.1 DB 2026-12-19: `<task id="ses_…">` / `task_id: ses_…` on
+// the `task` tool, `(sessionID: ses_…)` on the `subagent` tool). The plugin uses it as an
+// event-independent child source — which is what this pair of tests covers.
+function spawnResultMessage(childID: string): unknown {
+  return {
+    type: "assistant",
+    id: "m2",
+    time: { created: 2 },
+    agent: "petbox-orchestrator",
+    model: { providerID: "opencode-go", id: "glm-5.3-flash" },
+    content: [
+      {
+        type: "tool",
+        id: "call_1",
+        name: "task",
+        state: {
+          status: "completed",
+          input: { description: "d", prompt: "p", subagent_type: "petbox-worker" },
+          content: [{ type: "text", text: `<task id="${childID}" state="completed"><task_result>ok</task_result></task>` }],
+        },
+      },
+      { type: "text", text: "hello back" },
+    ],
+  };
+}
+
+test("opencode v2: no session.created event → the child is STILL not pushed, and its run is recovered from the parent's own transcript", async () => {
+  const { baseUrl, pushes, close } = await startFakeServer();
+  const { home, projectDir, envVar } = setupProject(baseUrl, "v2-noevent");
+  const prevHome = process.env["HOME"];
+  const prevUserProfile = process.env["USERPROFILE"];
+  process.env["HOME"] = home;
+  process.env["USERPROFILE"] = home;
+  process.env[envVar] = "test-key";
+  try {
+    const mainID = "ses_main_noevent";
+    const childID = "ses_child_noevent";
+    // A stray session id in a tool's output (e.g. a session_search hit) must not be taken for a
+    // child: every candidate is validated against its own row (parentID must be THIS session).
+    const strangerID = "ses_stranger_main";
+    const { ctx } = v2MockContext(projectDir, {
+      sessions: {
+        [mainID]: { id: mainID, agent: "petbox-orchestrator" },
+        [childID]: {
+          id: childID,
+          parentID: mainID,
+          agent: "petbox-worker",
+          model: { id: "glm-5.3-flash", providerID: "opencode-go" },
+        },
+        [strangerID]: { id: strangerID, agent: "build" },
+      },
+      entriesBySession: {
+        [mainID]: [
+          USER_MSG,
+          spawnResultMessage(childID),
+          {
+            type: "assistant",
+            id: "m3",
+            time: { created: 3 },
+            agent: "petbox-orchestrator",
+            content: [
+              {
+                type: "tool",
+                id: "call_2",
+                name: "bash",
+                state: {
+                  status: "completed",
+                  input: { command: "true" },
+                  content: [{ type: "text", text: `unrelated log line mentioning ${strangerID} and \`not_a_session\`` }],
+                },
+              },
+            ],
+          },
+        ],
+        [childID]: [USER_MSG, ASSISTANT_MSG],
+      },
+    });
+    // NO session.created events at all — only the turn-completion signal.
+    ctx.event.subscribe = async function* () {
+      yield { type: "session.execution.succeeded", data: { sessionID: childID } };
+      yield { type: "session.execution.succeeded", data: { sessionID: mainID } };
+    };
+
+    await petboxPluginV2Setup(ctx);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const pushedIds = pushes.map((p) => p.sessionId);
+    assert.ok(!pushedIds.includes(childID), `the child must not be pushed even without the event. Got: ${JSON.stringify(pushedIds)}`);
+    const mainPush = pushes.find((p) => p.sessionId === mainID);
+    assert.ok(mainPush, "the main session must have been pushed");
+    const meta = JSON.parse(mainPush.meta ?? "{}") as { subagentRuns?: unknown };
+    assert.deepEqual(
+      meta.subagentRuns,
+      [{ role: "petbox-worker", modelSource: "roster", actualModel: "glm-5.3-flash" }],
+      "provenance must not depend on session.created: the child id recovered from the parent's transcript is validated against its row, and a stray id in another tool's output is not recorded",
+    );
+  } finally {
+    await close();
+    if (prevHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = prevHome;
+    if (prevUserProfile === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = prevUserProfile;
+    delete process.env[envVar];
+  }
+});
+
+test("opencode v2: a child that neither the event stream nor the parent's transcript names is STILL not pushed, but is omitted from subagentRuns (documented limitation)", async () => {
+  const { baseUrl, pushes, close } = await startFakeServer();
+  const { home, projectDir, envVar } = setupProject(baseUrl, "v2-unknown-child");
+  const prevHome = process.env["HOME"];
+  const prevUserProfile = process.env["USERPROFILE"];
+  process.env["HOME"] = home;
+  process.env["USERPROFILE"] = home;
+  process.env[envVar] = "test-key";
+  try {
+    const mainID = "ses_main_unknown";
+    const childID = "ses_child_unknown";
+    const { ctx } = v2MockContext(projectDir, {
+      sessions: {
+        [mainID]: { id: mainID, agent: "petbox-orchestrator" },
+        // The child row exists and really is a child (parentID set) — it is just invisible to
+        // BOTH provenance sources (spawned before the plugin process started, spawn result gone
+        // from the compacted context). There is no `list` on SessionDomain to enumerate it.
+        [childID]: { id: childID, parentID: mainID, agent: "petbox-worker", model: { id: "glm-5.3-flash", providerID: "opencode-go" } },
+      },
+      entriesBySession: { [mainID]: [USER_MSG, ASSISTANT_MSG], [childID]: [USER_MSG, ASSISTANT_MSG] },
+    });
+    ctx.event.subscribe = async function* () {
+      yield { type: "session.execution.succeeded", data: { sessionID: childID } };
+      yield { type: "session.execution.succeeded", data: { sessionID: mainID } };
+    };
+
+    await petboxPluginV2Setup(ctx);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const pushedIds = pushes.map((p) => p.sessionId);
+    assert.ok(!pushedIds.includes(childID), "the push block never depends on provenance sources");
+    const mainPush = pushes.find((p) => p.sessionId === mainID);
+    assert.ok(mainPush, "the main session must have been pushed");
+    assert.ok(
+      !(mainPush.meta ?? "").includes("subagentRuns"),
+      `an unrecoverable child is omitted (never guessed): key absent. Got: ${mainPush.meta}`,
+    );
+  } finally {
+    await close();
+    if (prevHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = prevHome;
+    if (prevUserProfile === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = prevUserProfile;
+    delete process.env[envVar];
+  }
+});
+
 test("opencode v2: no subagent children → no subagentRuns key on the wire (never an empty array)", async () => {
   const { baseUrl, pushes, close } = await startFakeServer();
   const { home, projectDir, envVar } = setupProject(baseUrl, "v2-empty");

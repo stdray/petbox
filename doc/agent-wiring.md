@@ -60,12 +60,17 @@ Kit modules (all under `src/clients-ts/petbox-wire/src/`):
   subagent, `SessionInfo.parentID` — is never pushed as a standalone PetBox session; its role and
   model instead ride the parent's `X-PetBox-Session-Meta` as `subagentRuns` (the same key/type the
   Claude Code path sends). V2 has no session list on the plugin ctx (`SessionDomain` picks
-  `create|get|…|context`, not `list`), so children are learnt from `session.created` events
-  (`data.parentID`) and re-read through `ctx.session.get`; v1 uses `client.session.get` + `session.children`.
-  A child whose row can no longer be read is simply omitted from `subagentRuns` (never guessed),
-  and a lookup failure fails OPEN (the session is pushed). A USER FORK is parented too (v2
-  `session.forked`, `SessionInfo.fork`) but is the user's own conversation and keeps being mirrored.
-  Subagent sessions already stored under a standalone id BEFORE this fix are not cleaned up.
+  `create|get|…|context`, not `list`), so children come from two sources: `session.created`
+  events (`data.parentID`) and the parent's own transcript (a spawn's tool result names the child
+  session id — `<task id="ses_…">`, `task_id: ses_…`, `(sessionID: ses_…)`), both validated
+  against the child's row (`parentID` must be this session, not a fork, an agent named); v1 uses
+  `client.session.get` + `session.children`. A child that appeared before the plugin process
+  started AND whose spawn result is gone from the parent's context (compacted) is unknown →
+  omitted from `subagentRuns`, never guessed; the push block itself never depends on either
+  source (it reads the child row's own `parentID`), and a lookup failure fails OPEN (the session
+  is pushed). A USER FORK is parented too (v2 `session.forked`, `SessionInfo.fork`) but is the
+  user's own conversation and keeps being mirrored. Subagent sessions already stored under a
+  standalone id BEFORE this fix are not cleaned up.
 - **Withdrawn 2026-12-13:** `droid-pull-memory.ts`, `droid-push-session.ts` and
   `droid-transcript.ts` (the Factory Droid hook/adapter) were removed with the droid harness;
   they remain only in git history (see §8).

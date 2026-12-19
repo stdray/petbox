@@ -1063,18 +1063,68 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   // a real opencode 2.5.1 DB, e.g. {"id":"glm-5.3-flash","providerID":"opencode-go"}).
   //
   // `modelSource` is always "roster" on this harness, and that is a FACT, not a default: there
-  // is no spawn-time model override channel to observe here — the task tool's input carries only
-  // {description, prompt, subagent_type} across all 97 real task calls in that same DB — so a
+  // is no spawn-time model override channel to observe here — across the real spawn calls in a
+  // local opencode 2.5.1 DB (2026-12-19) the `task` tool's input carried only
+  // {description, prompt, subagent_type} (97 calls) and the `subagent` tool's only
+  // {agent, background, description, prompt} (81 calls); no model field in either. So a
   // subagent's model comes from the role's configured binding (opencode agent config).
   // `spawnModel` is therefore never emitted, and `actualModel` still shows any deviation from
-  // the binding. Children created BEFORE this plugin process started are unknown (no `list` on
-  // the ctx) → omitted, never guessed — the same opportunistic contract as CC's
-  // collectSubagentRuns for a subagent file that is already gone.
-  async function collectV2SubagentRuns(sessionID: string): Promise<SubagentRun[]> {
-    const childIDs = childSessions.get(sessionID);
-    if (!childIDs || childIDs.size === 0) return [];
+  // the binding.
+  //
+  // Child ids come from TWO sources, because neither alone is enough:
+  //   1. the event stream's `session.created` (data.parentID — the only child link the ctx's
+  //      event subscription exposes; SessionDomain has no `list`), covering children spawned
+  //      while this plugin process is alive;
+  //   2. the parent's OWN transcript: a spawn's tool RESULT carries the child's session id in its
+  //      text — measured across the same DB: `<task id="ses_…">` / `task_id: ses_…` (84 of 97
+  //      `task` results) and `(sessionID: ses_…)` (77 of 81 `subagent` results). This is the
+  //      event-independent half, and the same thing the Claude Code path does when it scans the
+  //      main transcript for spawn tool_use blocks.
+  // Every candidate from either source is VALIDATED against the session row before it becomes a
+  // subagentRuns entry: the row's `parentID` must be THIS session (so a stray `ses_…` in a
+  // tool's output — a log line, a session search result — can never be recorded as a child), it
+  // must not be a user fork, and it must name an agent.
+  //
+  // Known limitation, stated: a child that BOTH appeared before this plugin process started
+  // AND whose spawn result is no longer in the parent's context (compacted away) is unknown — no
+  // `list` exists on SessionDomain to enumerate children by parentID — so its run is omitted,
+  // never guessed (the same opportunistic contract as CC's collectSubagentRuns for a subagent
+  // file that is already gone). The child-session PUSH BLOCK does not depend on either source:
+  // it reads the row's own parentID (isSubagentSessionV2), so a child is never mirrored even
+  // when provenance cannot be recovered.
+  // Shape of an opencode session id in a tool result (`ses_` + an alphanumeric/underscore body).
+  // Deliberately loose: the id is only a CANDIDATE here — the session row's own parentID decides.
+  const SESSION_ID_IN_TEXT = /\bses_[A-Za-z0-9_]{8,}\b/g;
+
+  function childSessionIdsFromEntries(entries: readonly unknown[]): string[] {
+    const ids: string[] = [];
+    for (const entry of entries) {
+      const e = entry as { type?: unknown; content?: unknown } | null;
+      if (e?.type !== "assistant" || !Array.isArray(e.content)) continue;
+      for (const part of e.content) {
+        const p = part as { type?: unknown; state?: { content?: unknown } } | null;
+        if (p?.type !== "tool" || !Array.isArray(p.state?.content)) continue;
+        for (const c of p.state.content) {
+          const t = c as { type?: unknown; text?: unknown } | null;
+          if (t?.type !== "text" || typeof t.text !== "string") continue;
+          for (const match of t.text.matchAll(SESSION_ID_IN_TEXT)) ids.push(match[0]);
+        }
+      }
+    }
+    return ids;
+  }
+
+  async function collectV2SubagentRuns(sessionID: string, entries: readonly unknown[]): Promise<SubagentRun[]> {
+    // Event-learnt children first (creation order), then any id the parent's own transcript names.
+    // A Set both dedupes and keeps first-seen order.
+    const candidates = new Set<string>();
+    for (const id of childSessions.get(sessionID) ?? []) candidates.add(id);
+    for (const id of childSessionIdsFromEntries(entries)) {
+      if (id !== sessionID) candidates.add(id);
+    }
+    if (candidates.size === 0) return [];
     const runs: SubagentRun[] = [];
-    for (const childID of childIDs) {
+    for (const childID of candidates) {
       const info = await v2SessionInfo(childID);
       // Gone/unknown, not really a child of THIS session, or a user fork → not a subagent run.
       if (!info || !isSubagentSessionInfo(info)) continue;
@@ -1131,7 +1181,7 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
     // push-session.ts's collectSubagentRuns call.
     let subagentRuns: SubagentRun[] = [];
     try {
-      subagentRuns = await collectV2SubagentRuns(sessionID);
+      subagentRuns = await collectV2SubagentRuns(sessionID, entries);
     } catch {
       subagentRuns = [];
     }

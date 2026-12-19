@@ -178,15 +178,22 @@ function sessionIdOf(ctx: ExtensionContext): string {
 // standalone `agent=pi` sessions (01a28fd9-782b-76ef-81b3-5fe626b4ffd7 and 197 more for that
 // project alone) — the defect this closes.
 //
-// A user FORK/BRANCH is parented too, but it is the user's OWN conversation and must keep being
-// mirrored: pi fires session_start with reason "fork" for those (agent-session-runtime.js's fork
-// path), while a pi-subagents child is constructed with no sessionStartEvent and therefore
-// reports "startup" (agent-session.js: `config.sessionStartEvent ?? { reason: "startup" }`).
-// Hence: parented AND not a fork ⇒ subagent child.
+// The whole predicate is: a PARENTED session constructed with NO sessionStartEvent, which pi
+// reports as `reason: "startup"` (agent-session.js: `config.sessionStartEvent ?? { reason:
+// "startup" }`). Every user-driven way to end up in a parented session reports something else
+// and stays mirrored, because those are the user's OWN conversations:
+//   - fork / branch of a conversation → reason "fork" (agent-session-runtime.js);
+//   - opening or resuming an existing session file (`pi <file>.jsonl`, /resume) → reason
+//     "resume" — including a file that was ONCE a pi-subagents child: the user chose to open
+//     it, so it is mirrored like any other conversation they opened;
+//   - /new (and an extension's newSession) → reason "new" or "startup" on a file with NO
+//     parentSession at all.
+// pi-subagents' resumed agent (Agent({ resume })) reopens through SessionManager.forkFrom +
+// createAgentSession without a sessionStartEvent, so it is still `startup` and still skipped.
 function isSubagentChildSession(reason: unknown, ctx: ExtensionContext): boolean {
   const header = ctx.sessionManager.getHeader();
   const parent = typeof header?.parentSession === "string" ? header.parentSession.trim() : "";
-  return parent.length > 0 && reason !== "fork";
+  return parent.length > 0 && reason === "startup";
 }
 
 // The protocol names petbox MCP tools (mcpPetboxTool), so it only makes sense where those tools
