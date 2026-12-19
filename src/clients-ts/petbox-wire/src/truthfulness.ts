@@ -328,3 +328,29 @@ export function formatViolations(violations: readonly TruthfulnessViolation[]): 
     })
     .join("\n");
 }
+
+/**
+ * One-line WHY for a single violation — the terse form `apply`'s `result ...` line carries
+ * (card wire-offline-preload-block): the multi-line `formatViolations` report still goes to
+ * stderr above it, but the SINGLE line an operator or a script greps first used to name only
+ * the blocked harnesses (`blocked=[opencode]`). A missing-preload violation always names the
+ * skill id, so the result line can never hide WHICH skill left the role unwritten.
+ */
+export function briefViolationReason(v: TruthfulnessViolation): string {
+  if (isPreloadViolation(v)) {
+    if (v.reason === "claude-code-limit") {
+      return (
+        `role '${v.role}' preloads ${v.preloadCount} skill(s) — claude-code injects only the ` +
+        `first ${CC_PRELOAD_SKILL_LIMIT}`
+      );
+    }
+    return `role '${v.role}' preload skill '${v.skill}' missing`;
+  }
+  if (isModelViolation(v)) {
+    return `role '${v.role}' bound to foreign-harness model '${v.model}'`;
+  }
+  if ("capability" in v) {
+    return `role '${v.role}' requires capability '${v.capability}' harness '${v.harness}' does not declare`;
+  }
+  return `role '${v.role}' has no local model binding for harness '${v.harness}'`;
+}

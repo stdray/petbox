@@ -461,7 +461,15 @@ export function planApply(
   const skippedRoles: string[] = [];
   const warnings: string[] = [];
 
-  const deliveredSkills = deliveredPreloadSkillIds(preloadCtx ?? {});
+  // Per-harness delivered set: under --offline it is that harness's own on-disk surfaces
+  // (review P1: never a union across other harnesses' surfaces).
+  const deliveredSkills = deliveredPreloadSkillIds(preloadCtx ?? {}, harness);
+  // Why a missing preload id is missing: the skipped-step sentence ("this run delivers no
+  // skills") or the offline one ("the body is not on disk") — whichever context applies.
+  const preloadMissingDetail =
+    preloadCtx?.skillsStepSkippedReason !== undefined
+      ? preloadSkillsStepDetail(preloadCtx.skillsStepSkippedReason)
+      : preloadCtx?.offlineSkills?.missingDetail;
   for (const role of definition.roles) {
     const model = roleModels[role.slug];
     // Gate BEFORE render: a role bound to a "foreign"-shaped model id is blocked, exactly like
@@ -472,9 +480,7 @@ export function planApply(
       harness,
       model,
       deliveredSkills,
-      preloadCtx?.skillsStepSkippedReason !== undefined
-        ? { preloadMissingDetail: preloadSkillsStepDetail(preloadCtx.skillsStepSkippedReason) }
-        : undefined,
+      preloadMissingDetail !== undefined ? { preloadMissingDetail } : undefined,
     );
     if (roleViolations.length > 0) {
       violations.push(...roleViolations);

@@ -56,7 +56,7 @@ import {
   renderSkillTemplate,
   userSkillSurfaceRoot,
 } from "./skill-files.ts";
-import { HARNESS_IDS } from "./harness-capabilities.ts";
+import { HARNESS_IDS, type HarnessId } from "./harness-capabilities.ts";
 
 export type PreloadRenderContext = {
   /** Kit templates root (holds <skill-id>/SKILL.md). Defaults to this package's templates/. */
@@ -80,13 +80,49 @@ export type PreloadRenderContext = {
   readonly deliveredSkillIds?: ReadonlySet<string> | undefined;
   /**
    * Why THIS run's skills step will not deliver any skill (phase 6 P2): the skills
-   * component was not selected, the run is --offline, the project is not registered,
-   * or the workspace probe failed. When set, the delivered set is EMPTY by definition —
-   * the gate models what this run actually delivers, not what it could deliver — and
-   * the reason rides into every missing-skill violation's detail.
+   * component was not selected, the project is not registered, or the workspace probe
+   * failed. When set, the delivered set is EMPTY by definition — the gate models what
+   * this run actually delivers, not what it could deliver — and the reason rides into
+   * every missing-skill violation's detail. NOTE: `--offline` is deliberately NOT this
+   * case — see `offlineSkills` below.
    */
   readonly skillsStepSkippedReason?: string | undefined;
+  /**
+   * `--offline` apply (card wire-offline-preload-block): the skills step writes nothing,
+   * but unlike the other skipped-step cases (`skillsStepSkippedReason`, which empties the
+   * delivered set) the SKILL.md bodies a previous apply (or any other tool) materialized
+   * on a skill surface THAT THE TARGET HARNESS READS are still there at spawn. The gate
+   * therefore counts exactly those bodies, PER HARNESS — `deliveredPreloadSkillIds(ctx,
+   * harness)` returns `offlineSkills.availableFor(harness)`, and a missing id carries
+   * `offlineSkills.missingDetail`. The caller passes the disk-materialized set for each
+   * applied harness (preload-skills.ts `diskMaterializedSkillIdsForHarness`), never the
+   * union across surfaces: a body sitting only in project `.pi/skills/…` is not delivered
+   * as far as a claude-code role is concerned (review P1: the gate exists precisely so a
+   * written preload is a body the harness will find at spawn).
+   */
+  readonly offlineSkills?: OfflinePreloadAvailability | undefined;
 };
+
+/** Delivered-set replacement for an `--offline` run — see PreloadRenderContext.offlineSkills. */
+export type OfflinePreloadAvailability = {
+  /** Skill ids whose SKILL.md is physically materialized on a surface `harness` reads at spawn. */
+  readonly availableFor: (harness: string) => ReadonlySet<string>;
+  /** The sentence every missing-skill violation carries when the id is not on that harness's surfaces. */
+  readonly missingDetail: string;
+};
+
+/** The detail sentence a missing-skill violation carries under `--offline`: the skills step
+ * writes nothing, so only bodies already on disk — on a surface THIS harness reads — count. */
+export function preloadSkillsOfflineDetail(reason: string): string {
+  return (
+    `This run is offline: its skills step writes no SKILL.md (${reason}), so the gate counts ` +
+    `only preload bodies already materialized on a skill surface THIS harness reads at spawn ` +
+    `(its project skill surface — .claude/skills for claude-code/opencode, .pi/skills for pi ` +
+    `— or its own HOME skills surface). This skill's body is not on this harness's surfaces, ` +
+    `so a preloaded body would not exist at spawn — run an online apply to deliver it first, ` +
+    `or drop it from preloadSkills.`
+  );
+}
 
 /** The detail sentence every missing-skill violation carries when the skills step is skipped. */
 export function preloadSkillsStepDetail(reason: string): string {
@@ -103,7 +139,8 @@ export function preloadSkillsStepDetail(reason: string): string {
  * diagnoses the state on disk: a skill a previous apply delivered makes preload work
  * at spawn, so it counts; one absent on disk does not, whatever a future apply could
  * deliver. (Apply is stricter — `skillsStepSkippedReason` above: only THIS run's
- * delivery counts there.)
+ * delivery counts there; `--offline` is the one exception and uses the per-harness probe
+ * `diskMaterializedSkillIdsForHarness` below — never this cross-harness union used by doctor.)
  */
 export function diskMaterializedSkillIds(
   root: string,
@@ -112,12 +149,42 @@ export function diskMaterializedSkillIds(
 ): ReadonlySet<string> {
   // Any surface counts: project (.claude/skills, .pi/skills) or a HOME skills surface —
   // doctor diagnoses what is on disk NOW, wherever a previous apply put it (card D).
-  const out = new Set<string>();
   const roots = [
     join(root, ...projectSkillSurfaceSegments("claude-code")),
     join(root, ...projectSkillSurfaceSegments("pi")),
     ...HARNESS_IDS.map((h) => userSkillSurfaceRoot(h, opts.homeDir)),
   ];
+  return skillIdsMaterializedUnder(roots, universe);
+}
+
+/**
+ * One harness's materialized set (card wire-offline-preload-block, review P1): the skill
+ * ids whose SKILL.md exists on a surface THAT harness reads at spawn — its project skill
+ * surface (`projectSkillSurfaceSegments`: `.claude/skills` for claude-code/opencode, which
+ * share the Claude-compatible project surface, `.pi/skills` for pi) plus its OWN HOME
+ * skills surface (`~/.claude/skills` / `~/.config/opencode/skills` / `~/.pi/agent/skills`).
+ * NEVER another harness's surface: under `--offline` a body sitting only in
+ * `<project>/.pi/skills/<id>` says nothing about whether claude-code can find it, and
+ * counting it would write a role whose preload promise the harness cannot keep.
+ */
+export function diskMaterializedSkillIdsForHarness(
+  harness: HarnessId,
+  root: string,
+  universe: ReadonlySet<string>,
+  opts: { readonly homeDir?: string } = {},
+): ReadonlySet<string> {
+  const roots = [
+    join(root, ...projectSkillSurfaceSegments(harness)),
+    userSkillSurfaceRoot(harness, opts.homeDir),
+  ];
+  return skillIdsMaterializedUnder(roots, universe);
+}
+
+function skillIdsMaterializedUnder(
+  roots: readonly string[],
+  universe: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const out = new Set<string>();
   for (const id of universe) {
     if (roots.some((r) => existsSync(join(r, id, "SKILL.md")))) out.add(id);
   }
@@ -148,11 +215,16 @@ export function preloadSkillIds(role: AgentRole): string[] {
  * layers. No layers → kit alone — which is exactly a no-profile apply's delivered set
  * (catalog skills materialize only under a profile, catalog-skills.ts / wire.ts).
  */
-export function deliveredPreloadSkillIds(ctx: PreloadRenderContext = {}): ReadonlySet<string> {
+export function deliveredPreloadSkillIds(ctx: PreloadRenderContext = {}, harness?: string): ReadonlySet<string> {
   // Phase 6 P2: a run whose skills step does not execute delivers NOTHING, whatever the
   // universe would have been — the explicit set/profile set only says what COULD be
   // delivered, and the gate must model this run.
   if (ctx.skillsStepSkippedReason !== undefined) return new Set();
+  // --offline (card wire-offline-preload-block): what counts is what THIS harness can find
+  // at spawn — an unnamed harness gets nothing (fail closed), never the cross-harness union.
+  if (ctx.offlineSkills !== undefined) {
+    return harness === undefined ? new Set() : ctx.offlineSkills.availableFor(harness);
+  }
   if (ctx.deliveredSkillIds !== undefined) return ctx.deliveredSkillIds;
   const ids = new Set(PROJECT_SKILLS.map((s) => s.dir));
   if (ctx.layers !== undefined) {
