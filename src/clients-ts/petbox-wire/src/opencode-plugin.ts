@@ -12,6 +12,8 @@
  *      long-lived, so it remembers each session's lastOrdinal from the previous response in
  *      process memory (no durable state); a restart self-heals off the structured 409 gap
  *      reject, and old servers without the append route fall back to the full-snapshot push.
+ *      ONLY the MAIN session is mirrored: a subagent's own session is never pushed, its role +
+ *      model ride the parent's meta as `subagentRuns` (see the SUBAGENT SESSIONS section below).
  *
  * Unlike the per-project copy this is installed once at user scope. The active project + API
  * key + base URL are resolved from the plugin instance's own directory (v1: `PluginInput.
@@ -102,7 +104,7 @@ import { resolveProject, UnresolvedEnvRefError, type ResolvedProject } from "./r
 import { buildAutoSkillsIndex } from "./skill-files.ts";
 import { declaresPetboxMcp } from "./petbox-gate.ts";
 import { buildStaleBaseWarning } from "./worktree-base-guard.ts";
-import type { Msg } from "./transcript.ts";
+import type { Msg, SubagentRun } from "./transcript.ts";
 import { homedir } from "node:os";
 import {
   decideRoute,
@@ -354,6 +356,53 @@ async function buildSystemBlocks(state: LoadState, directory: string): Promise<s
 }
 
 // ---------------------------------------------------------------------------------------------
+// SUBAGENT SESSIONS — Claude Code parity for BOTH plugin generations (card
+// wire-opencode-subagent-sessions).
+//
+// The Claude Code path mirrors ONE transcript per conversation: the main session's (push-session.ts
+// → buildMessages over the main JSONL). A subagent's own dialogue never reaches PetBox as a
+// session; only the FACT of it — role + model — rides the parent's X-PetBox-Session-Meta as
+// `subagentRuns` (transcript.ts's SubagentRun, assembled by collectSubagentRuns).
+//
+// Both opencode generations instead pushed EVERY session a turn finished in, with no
+// parent/child filter. In opencode v2 a subagent is a session of its OWN (`SessionInfo.parentID`
+// set — @opencode/client 2.0.12's promise/generated/types.d.ts:2759-2785; measured in a real
+// local opencode 2.5.1 DB on 2026-12-19: 146 of 1316 `session_v2` rows carry `parent_id`, every
+// sampled one titled `… (@<agent> subagent)`), so each subagent dialogue landed in PetBox as a
+// standalone `agent=opencode` session (the card's prod proof: ses_f36a09748ffeSAmQGjmCrmVR4l) —
+// noise in the session list and one digest candidate per child for SessionDigestJob.
+//
+// The rule implemented here, for both generations:
+//   1. a session whose row carries `parentID` is a SUBAGENT's own session → never pushed;
+//   2. its role + model are collected into `subagentRuns` on the PARENT's push instead, in the
+//      same shape the Claude Code path sends.
+//
+// A USER FORK is not a subagent: in v2 a fork also carries `parentID` (the `session.forked`
+// event's data.parentID) but is the user's own conversation, and SessionInfo marks it with
+// `fork: {sessionID, boundary}` — it keeps being mirrored like any main session.
+// ---------------------------------------------------------------------------------------------
+
+// True when `parentID` is a non-empty string — the harness's own marker that this session is a
+// subagent's child session (v2: SessionInfo.parentID; v1: Session.parentID).
+function hasParentSession(info: { readonly parentID?: unknown } | null | undefined): boolean {
+  return typeof info?.parentID === "string" && info.parentID.trim().length > 0;
+}
+
+// Is this session row a SUBAGENT's own session (never mirrored)? Parented AND not a user fork —
+// `fork` is v2's marker of a forked conversation; v1 rows simply have no such field.
+function isSubagentSessionInfo(
+  info: { readonly parentID?: unknown; readonly fork?: unknown } | null | undefined,
+): boolean {
+  return hasParentSession(info) && (info?.fork === undefined || info?.fork === null);
+}
+
+// Non-empty trimmed string, or undefined — the one narrowing helper both generations use so an
+// absent/blank/foreign-typed field is OMITTED from provenance rather than invented.
+function trimmedString(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
+}
+
+// ---------------------------------------------------------------------------------------------
 // V1 — unchanged shape. Every existing test drives this function directly
 // (`PetboxPlugin({client, directory})`), so it is untouched by the port: it now delegates its
 // content-building to the shared helpers above, but its hook keys, its output shape, and its
@@ -374,9 +423,79 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
   // Per-session server cursor (lastOrdinal from the previous response). Process memory only —
   // a plugin restart just means the first push self-heals via the structured gap reject.
   const cursors = new Map<string, number>();
+  // Per-child provenance cache (child session id → its SubagentRun, or null when it could not be
+  // resolved) so a long-lived plugin does not re-read every child's messages on every turn.
+  const childRuns = new Map<string, SubagentRun | null>();
+
+  // A subagent child on v1: `client.session.get` returns the Session row, whose `parentID` is set
+  // for a child session (v1 sdk: Session.parentID). Any failure — an old server without the
+  // route, a transport hiccup, a partial client mock — reads as "unknown" and the push PROCEEDS:
+  // a lookup failure must never silently drop a real conversation.
+  async function isSubagentSessionV1(sessionID: string): Promise<boolean> {
+    try {
+      const res = await client.session.get({ path: { id: sessionID } });
+      const row: { parentID?: unknown } | undefined = res.data;
+      return isSubagentSessionInfo(row);
+    } catch {
+      return false;
+    }
+  }
+
+  // One child session's provenance, read out of opencode v1's OWN message records: the model the
+  // first assistant turn actually ran on (`info.modelID`) and the agent the child was opened
+  // with (`info.agent` on its first user message — v1's assistant info carries no `agent`).
+  // Nothing is guessed: a child with no readable agent → null (omitted from the meta).
+  async function resolveV1ChildRun(childID: string): Promise<SubagentRun | null> {
+    try {
+      const res = await client.session.messages({ path: { id: childID } });
+      const list: unknown = res.data;
+      if (!Array.isArray(list)) return null;
+      let role: string | undefined;
+      let actualModel: string | undefined;
+      for (const item of list) {
+        const info = (item as { info?: { role?: unknown; agent?: unknown; modelID?: unknown } } | null)?.info;
+        if (!info) continue;
+        if (role === undefined && info.role === "user") role = trimmedString(info.agent);
+        if (actualModel === undefined && info.role === "assistant") actualModel = trimmedString(info.modelID);
+      }
+      if (role === undefined) return null;
+      const run: { role: string; modelSource: "roster"; actualModel?: string } = { role, modelSource: "roster" };
+      if (actualModel !== undefined) run.actualModel = actualModel;
+      return run;
+    } catch {
+      return null;
+    }
+  }
+
+  // This session's subagent runs, from `client.session.children` (v1's "get a session's children"
+  // route). Best-effort: no route / a transport failure yields [] and the push still proceeds.
+  async function collectV1SubagentRuns(sessionID: string): Promise<SubagentRun[]> {
+    try {
+      const res = await client.session.children({ path: { id: sessionID } });
+      const children: unknown = res.data;
+      if (!Array.isArray(children) || children.length === 0) return [];
+      const runs: SubagentRun[] = [];
+      for (const child of children) {
+        const row = child as { id?: unknown; parentID?: unknown } | null;
+        const childID = trimmedString(row?.id);
+        if (childID === undefined || !hasParentSession(row)) continue;
+        let run = childRuns.get(childID);
+        if (run === undefined) {
+          run = await resolveV1ChildRun(childID);
+          childRuns.set(childID, run);
+        }
+        if (run !== null) runs.push(run);
+      }
+      return runs;
+    } catch {
+      return [];
+    }
+  }
 
   async function pushSession(sessionID: string): Promise<void> {
     if (!boot.resolved || !sessionID) return;
+    // CC parity: a subagent's own session is never mirrored as a standalone PetBox session.
+    if (await isSubagentSessionV1(sessionID)) return;
 
     const res = await client.session.messages({ path: { id: sessionID } });
     const messages = res.data;
@@ -398,12 +517,17 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
     const lastID = messages[messages.length - 1]?.info?.id ?? "";
     if (lastPushed.get(sessionID) === lastID) return;
 
-    // NOT implemented here: subagentRuns (spec: subagent-run-provenance — see transcript.ts /
-    // droid-transcript.ts for the Claude Code and droid equivalents). `client.session.messages()`
-    // only surfaces text parts today (this function filters to `p.type === "text"` above); a
-    // local check of real opencode session storage (~/.local/share/opencode/storage/part) turned
-    // up no tool_use/task parts to confirm the shape a subagent spawn would take here, so adding
-    // this would mean guessing a schema rather than reading one — left out rather than invented.
+    // Provenance of this turn's subagents (spec: subagent-run-provenance; CC parity — role +
+    // model only, never the child's dialogue). Best-effort: a failure to collect it must never
+    // block the transcript push, exactly like push-session.ts's collectSubagentRuns call.
+    let subagentRuns: SubagentRun[] = [];
+    try {
+      subagentRuns = await collectV1SubagentRuns(sessionID);
+    } catch {
+      subagentRuns = [];
+    }
+    // No children this turn → omit the key entirely (never an empty array on the wire).
+    const extraMeta = subagentRuns.length > 0 ? { subagentRuns } : undefined;
     const lastOrdinal = await pushTranscript(
       {
         baseUrl: boot.resolved.baseUrl,
@@ -415,6 +539,7 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
       },
       msgs,
       cursors.get(sessionID) ?? null,
+      extraMeta,
     );
     if (lastOrdinal !== null) {
       cursors.set(sessionID, lastOrdinal);
@@ -889,8 +1014,87 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   const lastPushed = new Map<string, string>();
   const cursors = new Map<string, number>();
 
+  // --- subagent sessions (card wire-opencode-subagent-sessions; see the shared comment above) ---
+
+  // `ctx.session.get` → SessionInfo (…/@opencode/client types.d.ts: parentID / fork / agent /
+  // model). SessionDomain has `get` but NOT `list` (…/@opencode/plugin session.d.ts), so a main
+  // session's children cannot be enumerated from the ctx — they are learnt from the event stream
+  // instead (rememberChildSession below) and re-read through `get` when the parent pushes.
+  type V2SessionInfo = Awaited<ReturnType<typeof ctx.session.get>>;
+
+  async function v2SessionInfo(sessionID: string): Promise<V2SessionInfo | undefined> {
+    try {
+      const info = await ctx.session.get({ sessionID });
+      return info && typeof info === "object" ? info : undefined;
+    } catch {
+      return undefined; // old host / transport hiccup → "unknown" → the caller fails OPEN
+    }
+  }
+
+  // A subagent's own session on v2: the SessionInfo row carries `parentID` (and no `fork`).
+  // Unknown (no `get`, or it threw) reads as "not a subagent" — a lookup failure must never
+  // silently drop a real conversation.
+  async function isSubagentSessionV2(sessionID: string): Promise<boolean> {
+    return isSubagentSessionInfo(await v2SessionInfo(sessionID));
+  }
+
+  // Children seen on the event stream: parent session id → child session ids, in creation order.
+  // Bounded so a long-lived serve process cannot grow it without limit (oldest parent dropped).
+  const childSessions = new Map<string, Set<string>>();
+  const MAX_TRACKED_PARENT_SESSIONS = 500;
+  function rememberChildSession(parentID: string, childID: string): void {
+    if (!parentID || !childID || parentID === childID) return;
+    let kids = childSessions.get(parentID);
+    if (!kids) {
+      kids = new Set<string>();
+      childSessions.set(parentID, kids);
+    }
+    kids.add(childID);
+    while (childSessions.size > MAX_TRACKED_PARENT_SESSIONS) {
+      const oldest = childSessions.keys().next().value;
+      if (oldest === undefined || oldest === parentID) break;
+      childSessions.delete(oldest);
+    }
+  }
+
+  // Provenance of this session's subagents, in the Claude Code shape (transcript.ts's
+  // SubagentRun): role = the child session's `agent` (SessionInfo.agent), actualModel = the model
+  // recorded on the child session itself (SessionInfo.model.id — the same field measured live in
+  // a real opencode 2.5.1 DB, e.g. {"id":"glm-5.3-flash","providerID":"opencode-go"}).
+  //
+  // `modelSource` is always "roster" on this harness, and that is a FACT, not a default: there
+  // is no spawn-time model override channel to observe here — the task tool's input carries only
+  // {description, prompt, subagent_type} across all 97 real task calls in that same DB — so a
+  // subagent's model comes from the role's configured binding (opencode agent config).
+  // `spawnModel` is therefore never emitted, and `actualModel` still shows any deviation from
+  // the binding. Children created BEFORE this plugin process started are unknown (no `list` on
+  // the ctx) → omitted, never guessed — the same opportunistic contract as CC's
+  // collectSubagentRuns for a subagent file that is already gone.
+  async function collectV2SubagentRuns(sessionID: string): Promise<SubagentRun[]> {
+    const childIDs = childSessions.get(sessionID);
+    if (!childIDs || childIDs.size === 0) return [];
+    const runs: SubagentRun[] = [];
+    for (const childID of childIDs) {
+      const info = await v2SessionInfo(childID);
+      // Gone/unknown, not really a child of THIS session, or a user fork → not a subagent run.
+      if (!info || !isSubagentSessionInfo(info)) continue;
+      if (trimmedString(info.parentID) !== sessionID) continue;
+      const role = trimmedString(info.agent);
+      if (role === undefined) continue; // no readable agent → nothing to claim
+      const run: { role: string; modelSource: "roster"; actualModel?: string } = { role, modelSource: "roster" };
+      const actualModel = trimmedString(info.model?.id);
+      if (actualModel !== undefined) run.actualModel = actualModel;
+      runs.push(run);
+    }
+    return runs;
+  }
+
   async function pushSession(sessionID: string): Promise<void> {
     if (!boot.resolved || !sessionID) return;
+    // CC parity: only the MAIN session's transcript is mirrored. A subagent's own session
+    // (parentID set) is never pushed as a standalone PetBox session — its role/model ride the
+    // parent's X-PetBox-Session-Meta as subagentRuns instead (collectV2SubagentRuns below).
+    if (await isSubagentSessionV2(sessionID)) return;
 
     const entries = await ctx.session.context({ sessionID });
     if (!Array.isArray(entries) || entries.length === 0) return;
@@ -922,10 +1126,17 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
     const lastID = entries[entries.length - 1]?.id ?? "";
     if (lastPushed.get(sessionID) === lastID) return;
 
-    // Same scope note as the V1 pushSession above: no subagentRuns provenance here either —
-    // v2's SessionMessageAssistant carries tool content inline (content: text|reasoning|tool),
-    // not a separate task/subagent part kind confirmed against real storage, so nothing is
-    // invented here that wasn't already true of the v1 port.
+    // Provenance of this turn's subagents (CC parity: role + model only, never the dialogue).
+    // Best-effort — a failure to collect it must never block the transcript push, exactly like
+    // push-session.ts's collectSubagentRuns call.
+    let subagentRuns: SubagentRun[] = [];
+    try {
+      subagentRuns = await collectV2SubagentRuns(sessionID);
+    } catch {
+      subagentRuns = [];
+    }
+    // No children this turn → omit the key entirely (never an empty array on the wire).
+    const extraMeta = subagentRuns.length > 0 ? { subagentRuns } : undefined;
     const lastOrdinal = await pushTranscript(
       {
         baseUrl: boot.resolved.baseUrl,
@@ -937,6 +1148,7 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
       },
       msgs,
       cursors.get(sessionID) ?? null,
+      extraMeta,
     );
     if (lastOrdinal !== null) {
       cursors.set(sessionID, lastOrdinal);
@@ -1067,6 +1279,16 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   const controller = new AbortController();
   void (async () => {
     for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+      // A subagent's session is CREATED as a child of the session that spawned it: `session.created`
+      // is the one event carrying data.parentID (SessionCreated in @opencode/client's event union)
+      // and the only child link the ctx exposes — SessionDomain has no `list`. Remember it so the
+      // PARENT's next push can stamp the subagent's role/model into subagentRuns (the child's own
+      // session is never pushed: pushSession's isSubagentSessionV2 check).
+      if (event.type === "session.created") {
+        const parentID = trimmedString(event.data.parentID);
+        if (parentID !== undefined) rememberChildSession(parentID, event.data.sessionID);
+        continue;
+      }
       if (
         event.type !== "session.execution.succeeded" &&
         event.type !== "session.execution.failed" &&

@@ -181,6 +181,11 @@ section later — another re-bill, and none at all in headless runs.
 - **Session mirror** — appends the active branch's dialogue (user/assistant text only) to the
   PetBox Sessions module: one incremental push per turn, a final best-effort push on shutdown.
   A cwd that is not in `~/.petbox/projects.json` is a silent no-op.
+  **Only the MAIN session is mirrored** (same rule as Claude Code and opencode): a pi-subagents
+  child session — its header carries `parentSession` and it is not a user fork (`session_start`
+  reason other than `fork`) — is never pushed as a standalone session. Mirror/banner state is
+  kept per session id, because pi-subagents runs each child in the SAME process: one process-wide
+  slot let a child's `session_start`/`session_shutdown` clobber the parent's mirror.
 - **Memory-protocol banner** — injects the same protocol + canon banner the
   Claude Code / opencode hooks inject, as a pi system-prompt section named `petbox`
   (codex was withdrawn from the canon 2026-12-13, and the owner-only-skills block was

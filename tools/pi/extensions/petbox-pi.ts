@@ -127,25 +127,67 @@ type BannerState = {
 
 const NO_BANNER: BannerState = { text: null, nudge: "", frozen: false };
 
-// Reset on session_start, cleared on session_shutdown — never persisted. Like `mirror`, one
-// slot per process: a /new (reason "new") or resume re-fires session_start, which invalidates
-// the previous project's banner before building the new one.
-let mirror: MirrorState | null = null;
+// Per-SESSION state, keyed by pi's session id — NOT one slot per process.
+//
+// Why: pi-subagents runs every subagent child IN THIS SAME PROCESS (its agent-runner calls
+// createAgentSession, which binds extensions and fires session_start / turn_end /
+// session_shutdown against THIS module's state), so a single process-wide slot let a child's
+// events clobber the parent's: the child's session_start pointed the mirror at the child's id
+// and its shutdown cleared it, after which the parent mirrored nothing for the rest of its
+// life. Keyed by id, each session owns its own slot and a child's events cannot touch the
+// parent's.
+//
+// A subagent child gets NO mirror at all (see isSubagentChildSession) — its dialogue never goes
+// to PetBox (card wire-opencode-subagent-sessions: the same rule Claude Code and opencode
+// follow). Its banner slot is still built: capability, not agent class, decides what a session
+// is told (see petboxToolsAreCallable).
+//
+// Reset on session_start, cleared on session_shutdown — never persisted. A /new (reason "new")
+// or a resume re-fires session_start, which invalidates that session's previous slot before
+// building the new one.
+const mirrors = new Map<string, MirrorState>();
 
 // Per-session memo of the assembled banner. A PROMISE, not a value: session_start kicks the
 // heavy definition/canon/protocol work off WITHOUT blocking the session, and the first
 // before_agent_start of the run awaits it (later runs get the resolved value immediately).
 // Never rejects — buildBanner degrades to NO_BANNER with a wire.log trace.
-let banner: Promise<BannerState> | null = null;
+const banners = new Map<string, Promise<BannerState>>();
 
 // One nudge per session, not per run: before_agent_start fires on every run, and the message it
 // returns is appended to the transcript, so without this flag a resumed session would collect a
 // copy of the same line every turn.
-let nudgeSent = false;
+const nudgedSessions = new Set<string>();
 
 // Can THIS session act on the protocol at all? Decided once, on the session's first run, and
-// frozen — see the gate in before_agent_start. null = not decided yet.
-let bannerAllowed: boolean | null = null;
+// sticky-positive — see the gate in before_agent_start.
+const bannerAllowedBySession = new Map<string, boolean>();
+
+function sessionIdOf(ctx: ExtensionContext): string {
+  try {
+    return ctx.sessionManager.getSessionId() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+// Is THIS session a pi-subagents child? pi-subagents creates every child with
+// `SessionManager.create(cwd, dir, { parentSession: <parent's session file> })`
+// (.../@tintinweb/pi-subagents/src/agent-runner.ts), so the child's session HEADER carries
+// `parentSession` — measured 2026-12-19: 339 of the 517 session files under this project's
+// ~/.pi/agent/sessions directory carry it, and those child sessions ARE in PetBox today as
+// standalone `agent=pi` sessions (01a28fd9-782b-76ef-81b3-5fe626b4ffd7 and 197 more for that
+// project alone) — the defect this closes.
+//
+// A user FORK/BRANCH is parented too, but it is the user's OWN conversation and must keep being
+// mirrored: pi fires session_start with reason "fork" for those (agent-session-runtime.js's fork
+// path), while a pi-subagents child is constructed with no sessionStartEvent and therefore
+// reports "startup" (agent-session.js: `config.sessionStartEvent ?? { reason: "startup" }`).
+// Hence: parented AND not a fork ⇒ subagent child.
+function isSubagentChildSession(reason: unknown, ctx: ExtensionContext): boolean {
+  const header = ctx.sessionManager.getHeader();
+  const parent = typeof header?.parentSession === "string" ? header.parentSession.trim() : "";
+  return parent.length > 0 && reason !== "fork";
+}
 
 // The protocol names petbox MCP tools (mcpPetboxTool), so it only makes sense where those tools
 // are actually CALLABLE. A pi subagent does not have them: every child session measured carries
@@ -339,8 +381,12 @@ async function buildBanner(resolved: ResolvedProject, cwd: string, frozen: strin
 export default function (pi: ExtensionAPI): void {
   pi.on("session_start", (event, ctx) => {
     try {
-      mirror = null; // a fresh start always invalidates any previous session's cursor
-      banner = null; // …and the previous project's banner (per-session, never per-process)
+      const sid = sessionIdOf(ctx);
+      // A fresh start always invalidates THIS session's previous slot (a /new, a resume or a
+      // reload re-emits session_start in the same process) — and only this session's: a
+      // subagent child starting in this process must leave its parent's slot standing.
+      mirrors.delete(sid);
+      banners.delete(sid);
       // `reload` re-emits session_start WITHOUT resuming anything: pi's `reload()` sends
       // session_shutdown + session_start in the SAME process (agent-session.js:2970, the
       // `/reload` command) — no restart, no lost context. Unconditionally clearing the flag
@@ -349,8 +395,8 @@ export default function (pi: ExtensionAPI): void {
       // collected 2 nudges over 7 user messages). Every OTHER reason (startup/resume/new/fork)
       // is a genuine continuation of the same conversation and still arms it. Card:
       // banner-greeting-idempotent-and-no-nudge-on-reload.
-      if (event.reason !== "reload") nudgeSent = false;
-      bannerAllowed = null;
+      if (event.reason !== "reload") nudgedSessions.delete(sid);
+      bannerAllowedBySession.delete(sid);
       let resolved: ResolvedProject | null = null;
       try {
         resolved = resolveProject(ctx.cwd);
@@ -363,7 +409,7 @@ export default function (pi: ExtensionAPI): void {
         // session learns WHY there is no protocol instead of silently seeing none.
         if (e instanceof UnresolvedEnvRefError) {
           console.error(e.message);
-          banner = Promise.resolve({ text: `⚠ ${e.message}`, nudge: "", frozen: false });
+          banners.set(sid, Promise.resolve({ text: `⚠ ${e.message}`, nudge: "", frozen: false }));
         }
         return;
       }
@@ -371,10 +417,14 @@ export default function (pi: ExtensionAPI): void {
       // Heavy work starts here and is NOT awaited: session readiness must not wait on the
       // canon fetch; before_agent_start awaits the memo on the first run instead.
       // The transcript's own banner doubles as "this is a continuation" — the nudge trigger.
-      banner = buildBanner(resolved, ctx.cwd, frozenBannerSection(ctx));
+      banners.set(sid, buildBanner(resolved, ctx.cwd, frozenBannerSection(ctx)));
+      // A subagent's own session is NEVER mirrored (card wire-opencode-subagent-sessions — the
+      // same rule Claude Code and opencode follow: only the MAIN transcript goes to PetBox, a
+      // subagent's dialogue does not). Its banner still resolves above.
+      if (isSubagentChildSession(event.reason, ctx)) return;
       const sessionId = ctx.sessionManager.getSessionId();
       if (sessionId.length === 0) return;
-      mirror = {
+      mirrors.set(sid, {
         target: {
           baseUrl: resolved.baseUrl, // registry default: https://petbox.3po.su
           project: resolved.project,
@@ -384,7 +434,7 @@ export default function (pi: ExtensionAPI): void {
           timeoutMs: FETCH_TIMEOUT_MS,
         },
         lastOrdinal: null,
-      };
+      });
     } catch (e) {
       // Registration must never fail the session: an unregistered cwd is a no-op by design,
       // and anything unexpected here is a Class-Б trace rather than a startup error.
@@ -398,9 +448,10 @@ export default function (pi: ExtensionAPI): void {
   // protocol work of session_start is never redone per turn. A SECTION (not the
   // result.systemPrompt full-replacement) is what pi diffs into a transcript delta, so an
   // unchanged banner costs no prompt churn after the first run.
-  pi.on("before_agent_start", async (event) => {
+  pi.on("before_agent_start", async (event, ctx) => {
     try {
-      const memo = banner;
+      const sid = sessionIdOf(ctx);
+      const memo = banners.get(sid);
       if (!memo) return; // unregistered cwd / no session yet — no banner by design
       const state = await memo;
       // Gate. POSITIVE IS STICKY, NEGATIVE IS PROVISIONAL — the asymmetry is the whole point. A
@@ -416,17 +467,18 @@ export default function (pi: ExtensionAPI): void {
       // show up — a banner that is useful, delivered once. What it buys: a session that would
       // otherwise never receive the protocol at all. The trace fires on the first negative only,
       // so a subagent does not write a line per turn.
-      if (bannerAllowed !== true) {
-        const firstLook = bannerAllowed === null;
-        bannerAllowed = petboxToolsAreCallable(pi);
-        if (!bannerAllowed && firstLook) {
+      if (bannerAllowedBySession.get(sid) !== true) {
+        const firstLook = !bannerAllowedBySession.has(sid);
+        const allowed = petboxToolsAreCallable(pi);
+        bannerAllowedBySession.set(sid, allowed);
+        if (!allowed && firstLook) {
           wireLog(
             "pi",
             `no petbox MCP tool (${PETBOX_TOOL_PREFIX}*) is declared in this session — the protocol is not injected here (a subagent's strict tool allowlist is the usual reason); re-checked each run`,
           );
         }
       }
-      if (!bannerAllowed) {
+      if (bannerAllowedBySession.get(sid) !== true) {
         // Nothing NEW goes into a session that cannot act on the protocol. A banner the transcript
         // ALREADY carries is a different case and is kept standing byte-for-byte: not setting it
         // would not be silence — pi reads "absent from the options" as a section DELETION and drops
@@ -440,8 +492,8 @@ export default function (pi: ExtensionAPI): void {
       // on the next successful run — the flip this file exists to prevent. An unregistered cwd
       // never gets here at all (`memo` is null), so a stale section cannot be left behind.
       if (state.text !== null) event.systemPromptOptions.sections[BANNER_SECTION] = state.text;
-      if (state.nudge.length > 0 && !nudgeSent) {
-        nudgeSent = true;
+      if (state.nudge.length > 0 && !nudgedSessions.has(sid)) {
+        nudgedSessions.add(sid);
         // A MESSAGE, not a section: it is appended to the transcript once and never diffed, so
         // the resumed session gets the kit's recall line without the banner being re-rendered.
         // `display: false` keeps it out of the TUI — it is context for the model, not chrome
@@ -457,14 +509,21 @@ export default function (pi: ExtensionAPI): void {
   });
 
   pi.on("turn_end", async (_event, ctx) => {
-    const state = mirror;
+    // Per-session lookup: a subagent child has no mirror of its own, and its turn must never
+    // push the parent's slot (nor the parent's turn the child's).
+    const state = mirrors.get(sessionIdOf(ctx));
     if (state) await pushNow(state, ctx, "turn_end"); // pushNow itself never throws
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    const state = mirror;
-    mirror = null; // idempotent cleanup: a repeated shutdown sees null and pushes nothing
-    banner = null;
+    const sid = sessionIdOf(ctx);
+    const state = mirrors.get(sid);
+    // idempotent cleanup: a repeated shutdown sees no state and pushes nothing; only THIS
+    // session's slots are dropped (a child shutting down must leave its parent's standing).
+    mirrors.delete(sid);
+    banners.delete(sid);
+    nudgedSessions.delete(sid);
+    bannerAllowedBySession.delete(sid);
     if (state) await pushNow(state, ctx, "session_shutdown");
   });
 }
