@@ -11226,7 +11226,7 @@
       "post": {
         "operationId": "session_get",
         "summary": "Get a session",
-        "description": "Get the active session blob by id. \u0060sessionId\u0060 may be the full id OR a unique PREFIX of\none (the short form digests and session_search snippets use \u2014 e.g. the first block of the\nUUID); the exact id wins when both match, and a prefix that collides with 2\u002B sessions is\nan ERROR that lists the candidates rather than guessing. A missing/unknown id is a\nnot-found ERROR (never a bare null: a declared outputSchema demands structured content, so\na null result is rejected by strict MCP clients \u2014 the error rides the isError channel\ninstead). The returned \u0060sessionId\u0060 is always the resolved full id. The blob is COMPLETE by\ndefault (this is the pointed full read \u2014 the uniform bodyLen knob still applies: 0 = no\nbody, N\u003E0 = the first N chars, -1 = full). \u0060length\u0060 (total chars, always the FULL blob\u0027s\nlength regardless of bodyLen AND of fromOrdinal) is ALWAYS returned so a caller can poll\nfor growth.\n\nINCREMENTAL READ \u2014 \u0060fromOrdinal\u0060 (1-based, default 1) starts the window at that MESSAGE,\nso a growing session is re-read by what is new, not re-read whole. The unit is the message\nordinal, the same cursor \u0060session_append\u0060 writes against (fromOrdinal/lastOrdinal) and the\nsame ordinal \u0060session_search\u0060 hits carry \u2014 messages are immutable and dense 1..N, so this\ncursor can never go stale. The response\u0027s \u0060lastOrdinal\u0060 (= the message count) is the cursor\nto pass back as \u0060fromOrdinal\u002B1\u0060 next time. \u0060fromOrdinal\u0060 PAST \u0060lastOrdinal\u0060 is NOT an error:\nit is the normal poll for growth and returns an empty body plus the current \u0060lastOrdinal\u0060.\nThe window is exactly a suffix of the full blob. \u0060bodyLen\u0060 and \u0060fromOrdinal\u0060 compose\npredictably \u2014 \u0022from here, this many chars\u0022; neither takes precedence over the other.\nRequires tasks:read.",
+        "description": "Get the active session blob by id. \u0060sessionId\u0060 may be the full id OR a unique PREFIX of\none (the short form digests and session_search snippets use \u2014 e.g. the first block of the\nUUID); the exact id wins when both match, and a prefix that collides with 2\u002B sessions is\nan ERROR that lists the candidates rather than guessing. A missing/unknown id is a\nnot-found ERROR (never a bare null: a declared outputSchema demands structured content, so\na null result is rejected by strict MCP clients \u2014 the error rides the isError channel\ninstead). The returned \u0060sessionId\u0060 is always the resolved full id. The blob is COMPLETE by\ndefault (this is the pointed full read \u2014 the uniform bodyLen knob still applies: 0 = no\nbody, N\u003E0 = the first N chars, -1 = full). \u0060length\u0060 (total chars, always the FULL blob\u0027s\nlength regardless of bodyLen AND of fromOrdinal) is ALWAYS returned so a caller can poll\nfor growth.\n\nINCREMENTAL READ \u2014 \u0060fromOrdinal\u0060 (1-based, default 1) starts the window at that MESSAGE,\nso a growing session is re-read by what is new, not re-read whole. The unit is the message\nordinal, the same cursor \u0060session_append\u0060 writes against (fromOrdinal/lastOrdinal) and the\nsame ordinal \u0060session_search\u0060 hits carry \u2014 messages are immutable and dense 1..N, so this\ncursor can never go stale. The response\u0027s \u0060lastOrdinal\u0060 (= the message count) is the cursor\nto pass back as \u0060fromOrdinal\u002B1\u0060 next time. \u0060fromOrdinal\u0060 PAST \u0060lastOrdinal\u0060 is NOT an error:\nit is the normal poll for growth and returns an empty body plus the current \u0060lastOrdinal\u0060.\nThe window is exactly a suffix of the full blob. \u0060bodyLen\u0060 and \u0060fromOrdinal\u0060 compose\npredictably \u2014 \u0022from here, this many chars\u0022; neither takes precedence over the other.\n\u0060digest\u0060 is the read-only fate of this session\u0027s distillation (card wire-diagnostics \u00A714):\n{ state, detail, cursor, version, attempts, maxAttempts, deadLettered } where \u0060state\u0060 is one\nof ready (digest covers every message) | pending (queued, or the digest lags a newer tail) |\nwaiting-for-quiet (session still hot \u2014 the job waits for silence) | retrying (the model\nrefused / returned an empty answer, attempts of maxAttempts spent) | dead-lettered (budget\nspent \u2014 the job skips this session until a search_reindex clears it) | too-short (below the\ndistillation floor \u2014 no digest is ever written) | no-digest (processed, no entry kept).\nRequires tasks:read.",
         "tags": [
           "session"
         ],
@@ -11316,6 +11316,45 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "digest": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "state": {
+                          "type": "string"
+                        },
+                        "detail": {
+                          "type": "string"
+                        },
+                        "cursor": {
+                          "type": "integer"
+                        },
+                        "version": {
+                          "type": "integer"
+                        },
+                        "attempts": {
+                          "type": "integer"
+                        },
+                        "maxAttempts": {
+                          "type": "integer"
+                        },
+                        "deadLettered": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "detail",
+                        "cursor",
+                        "version",
+                        "attempts",
+                        "maxAttempts",
+                        "deadLettered"
+                      ],
+                      "default": null
                     }
                   },
                   "required": [

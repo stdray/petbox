@@ -37,6 +37,7 @@ public sealed class McpModuleToolsTests : IDisposable
 	readonly MemoryStore _stores;
 	readonly MemoryService _memory;
 	readonly SessionService _sessionSvc;
+	readonly PetBox.Web.Search.SessionDigestStatusService _digestStatus;
 	readonly SessionStore _sessions;
 	readonly CommentService _commentSvc;
 
@@ -63,6 +64,7 @@ public sealed class McpModuleToolsTests : IDisposable
 		_memory = new MemoryService(_stores);
 		_sessions = new SessionStore(_sessFactory);
 		_sessionSvc = new SessionService(_sessions);
+		_digestStatus = new PetBox.Web.Search.SessionDigestStatusService(_sessFactory, _memory);
 		_commentSvc = new CommentService(_tasksFactory);
 	}
 
@@ -186,7 +188,7 @@ public sealed class McpModuleToolsTests : IDisposable
 		var http = Http("tasks:read,tasks:write");
 		await SessionTools.UpsertAsync(http, Flags(), _sessionSvc, Proj, "s1", "claude-code", "# plan");
 
-		var got = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "s1"))!;
+		var got = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "s1"))!;
 		got.Content.Should().Be("# plan");
 		got.LastOrdinal.Should().Be(1); // the ordinal cursor is always reported, not only when polling
 
@@ -208,7 +210,7 @@ public sealed class McpModuleToolsTests : IDisposable
 		var http = Http("tasks:read,tasks:write");
 		await SessionTools.UpsertAsync(http, Flags(), _sessionSvc, Proj, "s2", "claude-code", "0123456789");
 
-		var full = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "s2"))!;
+		var full = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "s2"))!;
 		full.Content.Should().Be("0123456789");
 		full.Length.Should().Be(10);
 	}
@@ -219,7 +221,7 @@ public sealed class McpModuleToolsTests : IDisposable
 		var http = Http("tasks:read,tasks:write");
 		await SessionTools.UpsertAsync(http, Flags(), _sessionSvc, Proj, "s2", "claude-code", "0123456789");
 
-		var none = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "s2", bodyLen: 0))!;
+		var none = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "s2", bodyLen: 0))!;
 		none.Content.Should().BeEmpty();
 		none.Length.Should().Be(10); // length always reports the FULL blob, unaffected by bodyLen
 	}
@@ -230,7 +232,7 @@ public sealed class McpModuleToolsTests : IDisposable
 		var http = Http("tasks:read,tasks:write");
 		await SessionTools.UpsertAsync(http, Flags(), _sessionSvc, Proj, "s2", "claude-code", "0123456789");
 
-		var cut = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "s2", bodyLen: 4))!;
+		var cut = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "s2", bodyLen: 4))!;
 		cut.Content.Should().Be("0123…");
 		cut.Length.Should().Be(10);
 	}
@@ -241,7 +243,7 @@ public sealed class McpModuleToolsTests : IDisposable
 		var http = Http("tasks:read,tasks:write");
 		await SessionTools.UpsertAsync(http, Flags(), _sessionSvc, Proj, "s2", "claude-code", "0123456789");
 
-		var full = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "s2", bodyLen: -1))!;
+		var full = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "s2", bodyLen: -1))!;
 		full.Content.Should().Be("0123456789");
 	}
 
@@ -265,15 +267,15 @@ public sealed class McpModuleToolsTests : IDisposable
 		await SessionTools.AppendAsync(http, Flags(), _sessionSvc, Proj, "sw", "claude-code", 1,
 			Msgs(("user", "one"), ("assistant", "two"), ("user", "three")));
 
-		var full = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sw"))!;
+		var full = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sw"))!;
 
 		for (long from = 1; from <= 4; from++)
 		{
-			var win = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sw", fromOrdinal: from))!;
+			var win = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sw", fromOrdinal: from))!;
 			full.Content.Should().EndWith(win.Content, $"the window from {from} must be a suffix of the full body");
 		}
 
-		var fromTwo = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sw", fromOrdinal: 2))!;
+		var fromTwo = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sw", fromOrdinal: 2))!;
 		fromTwo.Content.Should().NotContain("one");
 		fromTwo.Content.Should().Contain("two").And.Contain("three");
 	}
@@ -288,7 +290,7 @@ public sealed class McpModuleToolsTests : IDisposable
 		await SessionTools.AppendAsync(http, Flags(), _sessionSvc, Proj, "st", "claude-code", 1,
 			Msgs(("user", "one"), ("assistant", "two")));
 
-		var tail = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "st", fromOrdinal: 2))!;
+		var tail = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "st", fromOrdinal: 2))!;
 		tail.Content.Should().Be("### assistant\n\ntwo");
 	}
 
@@ -300,7 +302,7 @@ public sealed class McpModuleToolsTests : IDisposable
 		await SessionTools.AppendAsync(http, Flags(), _sessionSvc, Proj, "sp", "claude-code", 1,
 			Msgs(("user", "a"), ("assistant", "b")));
 
-		var beyond = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sp", fromOrdinal: 99))!;
+		var beyond = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sp", fromOrdinal: 99))!;
 		beyond.Content.Should().BeEmpty();
 		beyond.LastOrdinal.Should().Be(2);
 	}
@@ -314,14 +316,14 @@ public sealed class McpModuleToolsTests : IDisposable
 		await SessionTools.AppendAsync(http, Flags(), _sessionSvc, Proj, "sc", "claude-code", 1,
 			Msgs(("user", "m1"), ("assistant", "m2"), ("user", "m3")));
 
-		var idle = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sc", fromOrdinal: 4))!;
+		var idle = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sc", fromOrdinal: 4))!;
 		idle.Content.Should().BeEmpty();
 		idle.LastOrdinal.Should().Be(3);
 
 		await SessionTools.AppendAsync(http, Flags(), _sessionSvc, Proj, "sc", "claude-code", 4,
 			Msgs(("assistant", "m4"), ("user", "m5")));
 
-		var grown = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sc", fromOrdinal: 4))!;
+		var grown = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sc", fromOrdinal: 4))!;
 		grown.LastOrdinal.Should().Be(5);
 		grown.Content.Should().Be("### assistant\n\nm4\n\n### user\n\nm5");
 		grown.Content.Should().NotContain("m3");
@@ -337,21 +339,21 @@ public sealed class McpModuleToolsTests : IDisposable
 		await SessionTools.AppendAsync(http, Flags(), _sessionSvc, Proj, "sm", "claude-code", 1,
 			Msgs(("user", "one"), ("assistant", "two")));
 
-		var window = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sm", fromOrdinal: 2))!.Content;
-		var fullLen = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sm"))!.Length;
+		var window = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sm", fromOrdinal: 2))!.Content;
+		var fullLen = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sm"))!.Length;
 
 		// N>0 cuts the WINDOW, not the transcript: the first N chars of the window + "…".
-		var cut = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sm", bodyLen: 5, fromOrdinal: 2))!;
+		var cut = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sm", bodyLen: 5, fromOrdinal: 2))!;
 		cut.Content.Should().Be(string.Concat(window.AsSpan(0, 5), "…"));
 
 		// 0 = no body, -1 = the full window — the same meanings as without fromOrdinal.
-		(await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sm", bodyLen: 0, fromOrdinal: 2))!
+		(await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sm", bodyLen: 0, fromOrdinal: 2))!
 			.Content.Should().BeEmpty();
-		(await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sm", bodyLen: -1, fromOrdinal: 2))!
+		(await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sm", bodyLen: -1, fromOrdinal: 2))!
 			.Content.Should().Be(window);
 
 		// `length` is the CHAR axis and stays the FULL transcript's length under both knobs.
-		foreach (var r in new[] { cut, (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sm", bodyLen: 0, fromOrdinal: 2))! })
+		foreach (var r in new[] { cut, (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sm", bodyLen: 0, fromOrdinal: 2))! })
 			r.Length.Should().Be(fullLen);
 	}
 
@@ -363,7 +365,7 @@ public sealed class McpModuleToolsTests : IDisposable
 		var http = Http("tasks:read,tasks:write");
 		await SessionTools.UpsertAsync(http, Flags(), _sessionSvc, Proj, "sz", "claude-code", "x");
 		await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
-			() => SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sz", fromOrdinal: 0));
+			() => SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sz", fromOrdinal: 0));
 	}
 
 	// A missing id is a not-found ERROR, never a null result: session_get declares an
@@ -376,7 +378,7 @@ public sealed class McpModuleToolsTests : IDisposable
 	{
 		var http = Http("tasks:read,tasks:write");
 		await Assert.ThrowsAsync<InvalidOperationException>(
-			() => SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "does-not-exist"));
+			() => SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "does-not-exist"));
 	}
 
 	// session_append: the incremental writer against the server-authoritative cursor.
@@ -409,7 +411,7 @@ public sealed class McpModuleToolsTests : IDisposable
 		gap.LastOrdinal.Should().Be(3);
 
 		// session_get sees the assembled dialogue.
-		var got = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, Proj, "sa"))!;
+		var got = (await SessionTools.GetAsync(http, Flags(), _sessionSvc, _digestStatus, Proj, "sa"))!;
 		got.Version.Should().Be(3);
 		got.Content.Should().Contain("q2");
 	}
