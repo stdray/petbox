@@ -230,6 +230,50 @@ test("acceptance #3: an UNRESOLVED reference fails LOUDLY (named envVar+project 
     // resolveProject is the ONE deliberate exception to its own "never throws" contract: this
     // must propagate, not collapse into null (which a caller treats as "not wired" — silence).
     assert.throws(() => resolveProject(projectDir, home), UnresolvedEnvRefError);
+    // …and the wire.log trace it leaves carries the same names (card wire-diagnostics: the log
+    // must say WHICH variable and WHICH project, not just "not set in this process").
+    const trace = readWireLogTail(20, home).join("\n");
+    assert.ok(trace.includes(envVar), `the unresolved-ref trace must name the env var. Got: ${trace}`);
+    assert.ok(trace.includes("unresolved-proj"), `the unresolved-ref trace must name the project. Got: ${trace}`);
+  } finally {
+    if (prevEnv === undefined) delete process.env[envVar];
+    else process.env[envVar] = prevEnv;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// card wire-diagnostics: the OTHER push-skip shape — a registered project whose key is simply
+// absent (env var unset AND no usable keys.json entry). It used to return null completely
+// silently: the hook skipped the push and the log said nothing at all. The trace must name the
+// env var and the project key, and must never print any key value.
+test("wire-diagnostics: a registered project whose key is missing leaves a traced skip naming the env var AND the project — never a value", () => {
+  const home = freshHome();
+  const envVar = "PETBOX_MISSINGKEY_API_KEY";
+  const prevEnv = process.env[envVar];
+  const secret = "SENTINEL-KEY-VALUE-MUST-NOT-APPEAR";
+  const projectDir = join(home, "proj");
+  try {
+    delete process.env[envVar];
+    mkdirSync(join(home, ".petbox"), { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(
+      registryPath(home),
+      JSON.stringify({ entries: [{ prefix: projectDir, project: "missingkey-proj", envVar }] }),
+      "utf8",
+    );
+    // A sibling literal key sits in the store: it must neither satisfy this project nor leak.
+    writeFileSync(
+      join(home, ".petbox", "keys.json"),
+      JSON.stringify({ PETBOX_SIBLING_API_KEY: secret }),
+      "utf8",
+    );
+
+    assert.equal(resolveProject(projectDir, home), null, "no usable key → the project stays unresolved");
+
+    const trace = readWireLogTail(20, home).join("\n");
+    assert.ok(trace.includes(envVar), `the push-skip trace must name the env var "${envVar}". Got: ${trace}`);
+    assert.ok(trace.includes("missingkey-proj"), `the push-skip trace must name the project key. Got: ${trace}`);
+    assert.ok(!trace.includes(secret), `the trace must never print a key value. Got: ${trace}`);
   } finally {
     if (prevEnv === undefined) delete process.env[envVar];
     else process.env[envVar] = prevEnv;
