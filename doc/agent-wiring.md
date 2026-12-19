@@ -678,6 +678,8 @@ the whole story.
 | `keys.json` | Flat `{ "<ENV_VAR>": "<key>" }` the kit hooks read directly (no env var needed). POSIX `0600`. Ground truth for "what is my env-var actually called". |
 | `env.sh` | POSIX only — regenerated from the whole key store, sourced (marker-guarded) from the login profiles. |
 | `roles.json` | Local role→model bindings (`model` + `origin` + `provider`, format v2 — §2g) + `activeProfile`. Machine-authoritative; never uploaded. |
+| `wire-chains/<projectKey>.json` | opencode chain runtime for ONE project (`user.json` = the machine-wide fallback), written by `apply` — §2i. |
+| `model-aliases.json` | Machine-local alias catalog (`<alias>` → `{opencode?, "claude-code"?, harnesses?, free?}`) the chain candidate resolution reads — §2i. |
 | `agents/` | OPTIONAL machine-wide definition layer (`layer.json` + `petbox-<slug>.{json,md,append.md}`). Absent = no opinion. Applied over the kit base, under a project's own `<root>/.petbox/agents`. |
 | `cache/<project>.canon.md` | LKG copy of the memory canon (§6). The definition has no cache of its own — its layers ARE local files. |
 
@@ -901,6 +903,126 @@ fact is the same confusion in a new place.
 
 (**Withdrawn 2026-12-13:** reading `~/.factory/settings.json` for `customModels[].id` — done for
 droid's gate and nothing else — no longer happens; the file is not read by this gate any more.)
+
+## 2i. Chain runtime (opencode only)
+
+A role can be bound to an ordered fallback **chain** instead of one concrete model:
+`model set worker chain:fast --agent opencode` (or a hand-edited `roles.json` entry
+`chain:<id>`). The kit ships no chains — the data comes from a catalog layer
+(`kind: "chain"` atom: `{ candidates: [{ alias, thinking?, harnesses? }], triggers? }`,
+`triggers` default `["user", "retry"]`), and every candidate `alias` resolves through the
+machine-local `~/.petbox/model-aliases.json` (a candidate written as a full `provider/model`
+id needs no alias record on opencode). A binding whose chain resolves to **zero** candidates
+for the harness is missing-required: `apply` refuses to render it and `doctor` reports it.
+
+**Who executes it.** Only the **opencode V2 plugin**. Claude Code has no chain runtime — a
+claude-code chain binding renders the first candidate and the report says so; a `pi` chain
+binding renders no model at all. Mechanism (`opencode-plugin.ts`, `registerOpencodeChainHooks`):
+
+- the first resolved candidate is what `apply` renders into the agent file;
+- on a new **user turn** the prompt hook resets a chain-bound session to `chain[0]`
+  (pi's `decideRoute` "user") — a session already on `chain[0]` costs one `session.get` and no
+  switch;
+- on a **candidate-local failure** (401/403/404/408/409/425/429/500/502/503/504,
+  `isRetryableChainError`) the retry hook switches the session to the NEXT candidate and forces
+  `{retry: true, delay: 0}`; at the last candidate it leaves opencode's own decision alone;
+- a candidate's `thinking` becomes an opencode model **variant**, dropped with one loud line
+  when the model does not declare that level.
+
+The runtime file itself (`~/.petbox/wire-chains/<projectKey>.json`, `{version: 1, agents}`,
+keyed by role slug) is rewritten by every `apply` for THAT project only and removed when the
+project has no resolvable opencode chain binding left. Apply in project B never touches
+project A's file. The legacy pre-per-project global `~/.petbox/wire-chains.json` is logged and
+IGNORED — never read, never migrated; delete it.
+
+### Chains in ANY folder (the user-scope fallback)
+
+The machine-wide fallback is `~/.petbox/wire-chains/user.json`. Write it with ONE command,
+from any directory:
+
+```
+npx petbox-wire apply --harness opencode --roles=user
+```
+
+`apply --roles=user` renders the role files into the harness profiles and writes
+`user.json`; a fresh machine whose `~/.petbox/wire.json` says `roleScope: user` gets this
+automatically from the step-11 apply of a full `wire` run. The plugin prefers a **project** file
+when the session's directory resolves to a registered project and that project has one, and
+falls back to `user.json` otherwise — INCLUDING in a directory that is **not registered at
+all**: user-scope chains work in a brand-new folder out of the box.
+
+The other half — a per-project file — needs the directory **registered** in
+`~/.petbox/projects.json`. There is no second, lighter registration command: the registration
+is step 6 of the existing wiring command:
+
+```
+npx petbox-wire <dir> <projectKey> --harness opencode --env <VAR>
+```
+
+(`--key` on the first run or an already-stored key — §1/§2.) `apply` from an unregistered
+directory prints a loud `chain runtime NOT written — no resolved registry project` and touches
+nothing (exit 0: an intentional skip). When project chain files exist but the session's
+directory is unregistered AND no `user.json` exists, the plugin logs
+`chain runtime IGNORED — cannot choose a project file for unregistered directory …`, names the
+project files it refused to borrow, and registers no chain hooks — that message is the pointer
+to the two remedies above.
+
+### The primary agent (`default_agent`) is a chain target like any other
+
+The **primary** opencode agent is just a role: `orchestrator`. Bind it exactly the way a worker
+is bound:
+
+```
+npx petbox-wire model set orchestrator chain:fast --agent opencode
+```
+
+- `orchestrator` lands in the same runtime file under the key `orchestrator`, with the same
+  candidate list and triggers;
+- the rendered agent file is `petbox-orchestrator.md` and the plugin matches by that **emitted**
+  name (`petbox-<slug>`) — so opencode's `default_agent` must name `petbox-orchestrator`, which
+  is the name the rendered file carries (`name: petbox-orchestrator`);
+- nothing in the chain runtime treats the primary agent specially: `chain[0]` resets on a new
+  user turn and the retry hook advances it on a candidate-local failure, same as for a subagent
+  role.
+
+An atom profile (`~/.petbox/profiles/<name>.json`) can record the preference
+`bindings: {"orchestrator@opencode": "chain:fast"}`, but a profile binding is a **preference
+only** — `apply --profile` never writes `roles.json` (that stays the machine truth) and prints
+the exact adopt command above instead. The chain named by a preference is graded like any other
+binding: absent from every layer = missing-required, so `apply --profile` refuses rather than
+silently dropping it.
+
+### Manual override: switching the session model by hand takes the session OUT of the chain
+
+The chain governs a session's model **only while that model is one of the chain's candidates**
+(providerID + id). Switch the model by hand in opencode and the session leaves the chain:
+
+- the prompt hook no longer resets it to `chain[0]`;
+- the retry hook does not advance it on a retryable failure (opencode's own retry policy stands);
+- the session's model stays exactly where the user put it, until it is set back to a chain
+  candidate (that resume needs no extra step — the same hooks start governing again).
+
+This is **INFO, not a debug line** (card `wire-chain-runtime-user-scope`) — on every such turn
+the plugin prints to stderr, with no env var required:
+
+```
+[petbox-chains] prompt manual override respected session=<id> agent=<petbox-slug> model=<provider>/<id> chain=<id> — the session is OUT of chain:<id> …
+```
+
+(and the matching `retry manual override respected …` line when an out-of-chain model fails).
+Set `PETBOX_CHAIN_DEBUG=1` for the extra setup/reset lines.
+
+### Known limitation: synthetic prompts cannot be told apart from a user turn
+
+The prompt hook sees only **prompt admission** — there is no flag on it saying who authored the
+prompt. Measured against the opencode **v2.5.1** sources, `session.prompt` (real input from TUI,
+SDK or automation) is the only path that fires it, while a synthetic prompt such as a subagent
+result enters through `SessionInbox.admit` with NO hook — so on that version a synthetic prompt
+does not reach the callback at all. But a harness or opencode version that routes a synthetic
+prompt through `session.prompt` is **indistinguishable from a user turn here**: the prompt hook
+will reset the session to `chain[0]` mid-work. Wire deliberately does not guess (a heuristic on
+prompt text would clobber real user turns); the behaviour is stated as a limitation, and the
+INFO override line above is how a session changing model under you is diagnosed.
 
 ## 3. Migrating a legacy (per-project copy) repo
 

@@ -254,6 +254,8 @@ The skipped step is never lost: it stays in the `summary` JSON those failures pr
 | `~/.petbox/env.sh` | POSIX only — generated from the key store, sourced from your login profiles. |
 | `~/.petbox/roles.json` | Local role→model bindings + `activeProfile`. A binding is `{ model, origin, provider }`: `origin` is `kit` or `owner`, and the kit updates only its own — a binding you set with `model set` is never rewritten. Never uploaded. |
 | `~/.petbox/agents/` | Optional machine-wide definition layer. Absent = no opinion. |
+| `~/.petbox/wire-chains/<projectKey>.json` | opencode chain runtime for one project — `user.json` is the machine-wide fallback that works in ANY directory (even unregistered); written by `apply`, see doc/agent-wiring.md §2i. |
+| `~/.petbox/model-aliases.json` | Machine-local model aliases the chain candidates resolve through (`<alias>` → `{ opencode?, "claude-code"?, harnesses?, free? }`). |
 | `~/.petbox/cache/` | LKG memory canon per project. The definition has no cache — its layers are local files. |
 
 The per-project MCP configs resolve `${<ENV_VAR>}` from the **real** environment, so wire also
