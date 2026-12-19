@@ -376,6 +376,9 @@ public partial class Program
 		// `session-digests` memory store off the write path — rides the same enrichment tick
 		// as the vector jobs. Registered after sessions/memory/llm, which it consumes.
 		builder.Services.AddScoped<PetBox.Web.Search.IBackgroundIndexJob, PetBox.Web.Search.SessionDigestJob>();
+		// Read-only "why is there no digest for this session" verdict (card wire-diagnostics): derives
+		// the status from the job's own cursor/dead-letter rows + the digest entry, no new table.
+		builder.Services.AddScoped<PetBox.Web.Search.SessionDigestStatusService>();
 		// Autocapture: distills durable typed facts from settled sessions into the
 		// quarantined `autocaptured` memory store (dedup via hybrid neighbors + LLM judge).
 		// Dedup thresholds + periodic re-collapse interval are config-tunable (spec: memoverhaul).

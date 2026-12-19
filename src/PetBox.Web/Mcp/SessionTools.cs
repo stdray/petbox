@@ -165,10 +165,21 @@ public static class SessionTools
 		it is the normal poll for growth and returns an empty body plus the current `lastOrdinal`.
 		The window is exactly a suffix of the full blob. `bodyLen` and `fromOrdinal` compose
 		predictably — "from here, this many chars"; neither takes precedence over the other.
+		`digest` is the read-only fate of this session's distillation (card wire-diagnostics §14):
+		{ state, detail, cursor, version, attempts, maxAttempts, deadLettered } where `state` is one
+		of ready (digest covers every message) | pending (queued, or the digest lags a newer tail) |
+		waiting-for-quiet (session still hot — the job waits for silence) | retrying (the model
+		refused / returned an empty answer, attempts of maxAttempts spent, AND text after the cursor
+		is still waiting — the job will ask again) | refused (the model refused the last delta and the
+		cursor moved past it — those messages are NOT retried; a new message is needed) |
+		dead-lettered (budget spent — the job skips this session until a search_reindex clears it) |
+		too-short (below the distillation floor — no digest is ever written) | no-digest (processed,
+		no entry kept). A failure to derive it never fails this read: `digest` is simply absent.
 		Requires tasks:read.
 		""")]
 	public static async Task<SessionGetResult> GetAsync(
 		IHttpContextAccessor http, FeatureFlags features, ISessionService sessions,
+		PetBox.Web.Search.SessionDigestStatusService digestStatus,
 		string projectKey,
 		[Description("Full session id or a unique prefix of one (e.g. the first UUID block).")] string sessionId,
 		[LogArg][Description("Body length knob (uniform contract): omitted = the FULL body (this is the pointed full read); 0 = no body; N>0 = the first N chars (\"…\" when cut); -1 = the full body.")] int? bodyLen = null,
@@ -189,9 +200,26 @@ public static class SessionTools
 		// WINDOW (a suffix of the transcript), bodyLen then cuts LENGTH inside it. `length` keeps
 		// reporting the full transcript so the char-axis growth signal survives both knobs.
 		var window = s.ContentFrom(fromOrdinal);
+		// The digest verdict is DIAGNOSTICS bolted onto the session read — a failure deriving it (a
+		// short-lived SQLite open against the sessions file, the memory-store probe) must never take
+		// the session itself down: on any error session_get still returns the session, just with no
+		// `digest` status, instead of a 500.
+		SessionDigestStatus? digest = null;
+		try
+		{
+			digest = await digestStatus.DescribeAsync(projectKey, s, ct);
+		}
+		catch (Exception ex) when (ex is not OperationCanceledException)
+		{
+			http.HttpContext?.RequestServices.GetService<ILoggerFactory>()
+				?.CreateLogger("PetBox.Web.Mcp.SessionTools")
+				.LogWarning(ex,
+					"session digest status derivation failed — session_get returns the session without a digest status project={Project} session={Session}",
+					projectKey, s.SessionId);
+		}
 		return new SessionGetResult(
 			s.SessionId, s.Agent, ModuleMcp.Body(window, bodyLen, ModuleMcp.FullBody) ?? "",
-			s.Length, s.Version, s.Messages.Count, s.MetaJson);
+			s.Length, s.Version, s.Messages.Count, s.MetaJson, digest);
 	}
 
 	// Resolve a full-or-prefix session id to its stored full id. Returns null on a miss (the

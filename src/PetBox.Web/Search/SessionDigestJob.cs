@@ -31,7 +31,7 @@ public sealed class SessionDigestJob : IBackgroundIndexJob
 	public const string Tag = "session-digest";
 
 	// Dead-letter identity: one row per session in the sessions file's search_deadletter.
-	private const string DeadLetterType = "session-digest";
+	internal const string DeadLetterType = "session-digest";
 
 	// Refusals a session burns before it is dead-lettered — same budget as
 	// AsyncVectorizationWorker's poison-doc allowance.
@@ -40,7 +40,7 @@ public sealed class SessionDigestJob : IBackgroundIndexJob
 	// An actively-pushed session grows every turn; distilling on each 60s tick would burn
 	// a chat call per turn. Only sessions quiet for this long get distilled — the cursor
 	// keeps the delta intact until then.
-	private static readonly TimeSpan DefaultQuietPeriod = TimeSpan.FromMinutes(3);
+	internal static readonly TimeSpan DefaultQuietPeriod = TimeSpan.FromMinutes(3);
 
 	// A transcript can be megabytes; the chat context is not. Each message is capped and
 	// the delta is distilled in sequential merge batches until it is EMPTY or the pass
@@ -56,7 +56,7 @@ public sealed class SessionDigestJob : IBackgroundIndexJob
 	// past the trivial tail so it is not re-examined. Kept low on purpose — the reliable
 	// content judge is the LLM, whose refusal the post-call guard catches; this floor only
 	// spares the obvious empties (spec: session-search discovery hygiene).
-	private const int MinDistillChars = 20;
+	internal const int MinDistillChars = 20;
 
 	// A merged answer this short (after trim) is empty/degenerate, not a digest — a real
 	// digest is a title line plus fact lines. Kept low so it only catches near-empty output;
@@ -113,7 +113,7 @@ public sealed class SessionDigestJob : IBackgroundIndexJob
 		_budget = budget ?? DrainPacing.DefaultBudget;
 	}
 
-	static string CursorName(string sessionId) => "session-digest:" + sessionId;
+	internal static string CursorName(string sessionId) => "session-digest:" + sessionId;
 
 	public async Task<int> DrainAllAsync(CancellationToken ct)
 	{
@@ -334,7 +334,7 @@ public sealed class SessionDigestJob : IBackgroundIndexJob
 
 	// A delta is worth a chat call only if its messages carry at least MinDistillChars of
 	// meaningful (trimmed) text combined. Cheap short-circuit as soon as the floor is met.
-	static bool IsSubstantial(IReadOnlyList<SessionMessage> delta)
+	internal static bool IsSubstantial(IReadOnlyList<SessionMessage> delta)
 	{
 		var chars = 0;
 		foreach (var message in delta)

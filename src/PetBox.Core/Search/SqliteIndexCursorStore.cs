@@ -79,6 +79,16 @@ public sealed class SqliteIndexCursorStore : IIndexCursorStore
 			.AnyAsync(r => r.IndexName == index && r.Type == type && r.Id == id && r.Dead, ct);
 	}
 
+	// Read-only view of one doc's attempt/dead-letter row for DIAGNOSTIC surfaces (e.g. session_get's
+	// digest status): {0,false} when no row exists yet. Never creates a row — the write side stays
+	// BumpAttemptsAsync/MarkDeadAsync/ClearAttemptsAsync.
+	public async Task<(int Attempts, bool Dead)> GetAttemptsAsync(string index, string type, string id, CancellationToken ct = default)
+	{
+		using var db = _connect();
+		var row = await Find(db, index, type, id, ct);
+		return row is null ? (0, false) : (row.Attempts, row.Dead);
+	}
+
 	static Task<DeadLetterRow?> Find(DataConnection db, string index, string type, string id, CancellationToken ct) =>
 		db.GetTable<DeadLetterRow>()
 			.Where(r => r.IndexName == index && r.Type == type && r.Id == id)
