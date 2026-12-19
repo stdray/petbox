@@ -605,7 +605,9 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
 //     opencode itself materializes, so a first-use candidate could not be delegated to.
 //
 // Mechanism (pi decideRoute parity, chains.ts): apply renders a chain-bound role's FIRST
-// resolved candidate and writes ~/.petbox/wire-chains/<projectKey>.json; here the "prompt" hook resets a
+// resolved candidate and writes ~/.petbox/wire-chains/<projectKey>.json (or user.json — the
+// machine-wide fallback the setup below also registers in UNREGISTERED directories, card
+// wire-chain-runtime-user-scope); here the "prompt" hook resets a
 // chain-bound session to chain[0] on a new user turn (decideRoute "user"), and the "retry" hook
 // on a candidate-local failure (isRetryableChainError) switchModels to the NEXT candidate and
 // forces {retry:true, delay:0} (decideRoute "retry"). Manual override (card
@@ -613,7 +615,9 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
 // model is one of its candidates (providerID+id match, like the retry findIndex below; variant
 // still decides the already-at-chain[0] check in the prompt hook). A model outside the chain
 // means the user switched by hand — prompt reset and retry advance both no-op and leave
-// opencode's/user's decision alone until the user returns to a candidate. Continuation steps keep the switched
+// opencode's/user's decision alone until the user returns to a candidate, AND the hook says so
+// at INFO level (owner decision, card wire-chain-runtime-user-scope §8: no PETBOX_CHAIN_DEBUG
+// needed to learn that a session left its chain). Continuation steps keep the switched
 // model — the session's selected model already changed, which is pi's continuation arm.
 // The built-in maximum attempt count remains a hard limit (docs), so a chain longer than
 // opencode's attempt budget advances only that far per request; the NEXT user turn restarts
@@ -717,12 +721,21 @@ export async function registerOpencodeChainHooks(
   // a plugin; continuation steps never re-enter here, so a mid-turn fallback is not reset.
   // Manual override: reset only while the current model is a chain candidate (providerID+id;
   // variant keeps the existing exact-match role in the already-at-chain[0] check below). A
-  // current model outside the chain is a manual user switch — no-op (debug line), never clobber.
-  // Synthetic prompts do NOT reset here — measured against the opencode v2.5.1 sources: the
-  // "prompt" hook fires only in session.prompt (real input from TUI / SDK / automation), while
-  // a synthetic prompt (e.g. a subagent result) enters through SessionInbox.admit with NO hook
-  // — so it never reaches this callback. The in-chain rule above still guards a manual override
-  // (outside the chain nothing is touched, real turn or not).
+  // current model outside the chain is a manual user switch — no-op, never clobber — and it is
+  // SAID OUT LOUD (card wire-chain-runtime-user-scope, §8 of the owner's stand report): the
+  // "manual override respected" line is INFO (always on stderr), not a PETBOX_CHAIN_DEBUG line.
+  // A session that quietly stopped being governed by its chain was exactly the state nobody
+  // could explain from the logs: the model stays where the user put it, the chain neither
+  // resets this session to chain[0] nor advances it on a retryable failure.
+  // Synthetic prompts are NOT distinguishable from a user turn here: the hook only sees prompt
+  // admission (measured against the opencode v2.5.1 sources the "prompt" hook fires only in
+  // session.prompt, real input from TUI / SDK / automation, while a synthetic prompt such as a
+  // subagent result enters through SessionInbox.admit with NO hook — so on 2.5.1 it never
+  // reaches this callback). A harness/version that routes a synthetic prompt through
+  // session.prompt IS indistinguishable from a user turn and WILL be reset to chain[0]; this is
+  // a documented limitation (doc/agent-wiring.md, chain runtime section), not a guess wire acts
+  // on. The in-chain rule above still guards a manual override (outside the chain nothing is
+  // touched, real turn or not).
   await ctx.session.hook("prompt", async (event: any) => {
     try {
       if (typeof ctx.session.get !== "function" || typeof event?.sessionID !== "string") return;
@@ -735,12 +748,13 @@ export async function registerOpencodeChainHooks(
         typeof current === "object" &&
         entry.candidates.some((c) => c.providerID === current.providerID && c.id === current.id);
       if (!inChain) {
-        if (process.env["PETBOX_CHAIN_DEBUG"]) {
-          console.error(
-            `[petbox-chains] prompt manual override respected session=${event.sessionID} agent=${String(session?.agent ?? session?.agentID)} ` +
-              `model=${String(current?.providerID)}/${String(current?.id)} chain=${entry.chainId}`,
-          );
-        }
+        console.error(
+          `[petbox-chains] prompt manual override respected session=${event.sessionID} agent=${String(session?.agent ?? session?.agentID)} ` +
+            `model=${String(current?.providerID)}/${String(current?.id)} chain=${entry.chainId} — the session is OUT of ` +
+            `chain:${entry.chainId} (its current model is not one of that chain's candidates): it is left as the user set ` +
+            `it, the chain does not reset it to the first candidate and does not advance it on retry; put the session back ` +
+            `on a chain candidate to resume the chain`,
+        );
         return;
       }
       const items = itemsOf(entry);
@@ -787,7 +801,18 @@ export async function registerOpencodeChainHooks(
       const failedIdx = entry.candidates.findIndex(
         (c) => c.providerID === event.model?.providerID && c.id === event.model?.id,
       );
-      if (failedIdx < 0) return;
+      if (failedIdx < 0) {
+        // Same manual-override story as the prompt hook above, same INFO level: the failing
+        // model is not a candidate of this session's chain, so the session is out of the chain and
+        // the chain does not advance it — opencode's own retry decision stands untouched.
+        console.error(
+          `[petbox-chains] retry manual override respected session=${String(event?.sessionID)} agent=${String(event?.agent)} ` +
+            `model=${String(event?.model?.providerID)}/${String(event?.model?.id)} chain=${entry.chainId} — the session is OUT of ` +
+            `chain:${entry.chainId} (the failing model is not one of that chain's candidates): the chain does not advance it; ` +
+            `opencode's own retry decision stands`,
+        );
+        return;
+      }
       const items = itemsOf(entry);
       const pick = decideRoute(items, {
         reason: "retry",
@@ -1245,14 +1270,25 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
   // Chain runtime (phase 7, per-project since card wire-chains-runtime-per-project):
   // registered ONLY when apply wrote a non-empty runtime file for THIS project
   // (~/.petbox/wire-chains/<projectKey>.json; user.json is the fallback when the project
-  // has no file of its own) — a machine/project without chain bindings sees zero new
-  // hooks. Gated on a REGISTERED project (boot.resolved, same gate as every other hook
-  // here): without the gate a foreign session in an unwired directory whose agent happens
-  // to be named e.g. `worker` would still get switchModel calls from chains it never
-  // opted into. The legacy GLOBAL file (~/.petbox/wire-chains.json) is logged + IGNORED
-  // — never read, never silently migrated; a fresh apply writes the project's own file.
-  // And when project files exist but neither a resolved project nor a user fallback can
-  // be picked, that refusal is LOGGED loudly instead of quietly choosing one.
+  // has no file of its own or there IS no project) — a machine/project without chain
+  // bindings sees zero new hooks.
+  //
+  // THE GATE (card wire-chain-runtime-user-scope, §9 of the owner's stand report): a PROJECT
+  // file registers only for the project it belongs to (boot.resolved — an unregistered
+  // directory must never borrow another project's chains: that is the "cannot choose a
+  // project file" refusal below, loud, never a guess). The USER-scope fallback (user.json) is
+  // the opposite on purpose: it is machine-wide, written by the owner with ONE command
+  // (`petbox-wire apply --harness opencode --roles=user`), and the owner expects it to work
+  // "in any new folder" — INCLUDING an unregistered one. So `selection.kind === "user"`
+  // registers the hooks without boot.resolved. A foreign session is still untouchable: the
+  // lookup inside the hooks matches only an EMITTED `petbox-<slug>` agent name, so a session
+  // running some other agent in an unwired directory never gets switchModel calls — the exact
+  // reasoning the preload runtime below states for its own no-gate rule.
+  //
+  // The legacy GLOBAL file (~/.petbox/wire-chains.json) is logged + IGNORED — never read,
+  // never silently migrated; a fresh apply writes the project's own file or user.json. And
+  // when project files exist but neither a resolved project nor a user fallback can be picked,
+  // that refusal is LOGGED loudly (with the remedy) instead of quietly choosing one.
   // Load/registration failures are swallowed (best-effort, never break plugin load) —
   // the refusals above are the loud part, before any swallow.
   try {
@@ -1279,13 +1315,20 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
       const projectKeys = listChainRuntimeProjectKeys(home);
       if (projectKeys.length > 0) {
         console.error(
-          `[petbox-chains] chain runtime IGNORED — cannot choose a project file for unregistered directory ${directory}: no resolved project and no user fallback, but project chain file(s) exist: ${projectKeys.join(", ")}. No hooks registered; run opencode from a registered project directory (or wire this directory first).`,
+          `[petbox-chains] chain runtime IGNORED — cannot choose a project file for unregistered directory ${directory}: no resolved project and no user fallback, but project chain file(s) exist: ${projectKeys.join(", ")}. No hooks registered. ` +
+            `For chains in EVERY directory, write the machine-wide fallback: \`petbox-wire apply --harness opencode --roles=user\` ` +
+            `(~/.petbox/wire-chains/user.json); to register this directory as a project: \`petbox-wire <dir> <projectKey> --harness opencode --env <VAR>\`.`,
         );
       }
     }
-    if (boot.resolved && chainRuntime && Object.keys(chainRuntime.agents).length > 0) {
+    // boot.resolved for a project file; ALWAYS for the user-scope fallback (see the gate
+    // comment above — user.json is the machine-wide fallback and works in any folder).
+    const userScopeFallback = selection.kind === "user";
+    if ((boot.resolved || userScopeFallback) && chainRuntime && Object.keys(chainRuntime.agents).length > 0) {
       await registerOpencodeChainHooks(ctx as unknown as ChainHookContext, chainRuntime);
-      if (process.env["PETBOX_CHAIN_DEBUG"]) console.error("[petbox-chains] hooks registered");
+      if (process.env["PETBOX_CHAIN_DEBUG"]) {
+        console.error(`[petbox-chains] hooks registered (scope=${userScopeFallback ? "user" : "project"})`);
+      }
     }
   } catch (err) {
     // The plugin still loads (best-effort contract), but chains are inert for the whole
@@ -1298,9 +1341,10 @@ export const petboxPluginV2Setup: PluginV2.Plugin["setup"] = async (ctx) => {
 
   // Preload runtime (card opencode-preload-context-hook): registered whenever a
   // per-project (or user fallback) preload file was selected and is non-empty —
-  // deliberately NO registered-project gate and NO boot.resolved condition (the
+  // intentionally NO registered-project gate and NO boot.resolved condition (the
   // chain gate above exists because switchModel must never fire in a foreign
-  // directory; preload injection is filtered by the emitted agent name inside the
+  // directory — its user.json fallback registers everywhere for the same reason this does;
+  // injection is filtered by the emitted agent name inside the
   // hook instead, so an unregistered directory can only ever receive the user-scope
   // file's bodies for a `petbox-<slug>` agent, never another project's). An unsafe
   // project key is refused loudly; load/registration failures are swallowed.

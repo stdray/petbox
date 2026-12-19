@@ -326,6 +326,88 @@ test("v2 setup gate: unregistered project gets NO prompt/retry chain hooks even 
   }
 });
 
+test("v2 setup: an UNREGISTERED directory with the user-scope fallback (user.json) registers chain hooks — for a worker AND for the primary agent (card wire-chain-runtime-user-scope)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "petbox-chains-userscope-home-"));
+  const projectDir = mkdtempSync(join(tmpdir(), "petbox-chains-userscope-proj-")); // no projects.json entry
+  const prevHome = process.env["HOME"];
+  const prevUserProfile = process.env["USERPROFILE"];
+  process.env["HOME"] = home;
+  process.env["USERPROFILE"] = home;
+  const errorLines: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => {
+    errorLines.push(args.map(String).join(" "));
+  };
+  try {
+    // Machine-wide fallback (written by `petbox-wire apply --harness opencode --roles=user`) plus
+    // ANOTHER project's file, which an unregistered directory must still never borrow.
+    mkdirSync(join(home, ".petbox", "wire-chains"), { recursive: true });
+    const runtimeJson = JSON.stringify({
+      version: 1,
+      agents: {
+        worker: { chainId: "fast", candidates: [{ providerID: "p", id: "m1" }, { providerID: "p", id: "m2" }] },
+        orchestrator: { chainId: "fast", candidates: [{ providerID: "p", id: "m1" }, { providerID: "p", id: "m2" }] },
+      },
+    });
+    writeFileSync(join(home, ".petbox", "wire-chains", "other-proj.json"), runtimeJson, "utf8");
+    writeFileSync(join(home, ".petbox", "wire-chains", "user.json"), runtimeJson, "utf8");
+
+    const hooks = new Map<string, (event: any) => Promise<void>>();
+    const switches: Array<{ sessionID: string; model: any }> = [];
+    let sessionAgent = "petbox-worker";
+    let sessionModel: any = { providerID: "p", id: "m2" };
+    const ctx: any = {
+      location: { directory: projectDir },
+      session: {
+        hook: async (name: string, cb: any) => {
+          hooks.set(name, cb);
+          return { dispose: async () => {} };
+        },
+        context: async () => [],
+        get: async () => ({ agent: sessionAgent, model: sessionModel }),
+        switchModel: async (input: any) => {
+          switches.push(input);
+          sessionModel = input.model;
+        },
+      },
+      model: { list: async () => [] },
+      event: { subscribe: async function* () {} },
+    };
+    await petboxPluginV2Setup(ctx);
+    assert.ok(hooks.has("prompt") && hooks.has("retry"), `user.json fallback registers the chain hooks, saw: ${[...hooks.keys()].join(",")}`);
+
+    // A chain-bound worker session in the unregistered directory is reset to chain[0].
+    await hooks.get("prompt")!({ sessionID: "ses_u" });
+    assert.deepEqual(switches, [{ sessionID: "ses_u", model: { providerID: "p", id: "m1" } }]);
+
+    // The PRIMARY agent (opencode's default_agent → `petbox-orchestrator`) is chain-governed the
+    // same way: the lookup strips the emitted `petbox-` prefix and finds `orchestrator`.
+    sessionAgent = "petbox-orchestrator";
+    sessionModel = { providerID: "p", id: "m2" };
+    await hooks.get("prompt")!({ sessionID: "ses_o" });
+    assert.deepEqual(switches[1], { sessionID: "ses_o", model: { providerID: "p", id: "m1" } });
+
+    // A session running some OTHER agent in the same unwired directory is never switched (and
+    // never logged about): only emitted petbox-<slug> names are chain-governed.
+    sessionAgent = "build";
+    sessionModel = { providerID: "p", id: "m2" };
+    await hooks.get("prompt")!({ sessionID: "ses_foreign" });
+    assert.equal(switches.length, 2, "a foreign agent is never switched, even with the user fallback present");
+    assert.ok(
+      !errorLines.join("\n").includes("IGNORED") && !errorLines.join("\n").includes("cannot choose a project file"),
+      `no cannot-choose refusal when the user fallback exists, got: ${errorLines.join(" | ")}`,
+    );
+  } finally {
+    console.error = origError;
+    if (prevHome === undefined) delete process.env["HOME"];
+    else process.env["HOME"] = prevHome;
+    if (prevUserProfile === undefined) delete process.env["USERPROFILE"];
+    else process.env["USERPROFILE"] = prevUserProfile;
+    rmSync(home, { recursive: true, force: true });
+    rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
 test("v2 setup: a throwing hook registration is loud (stderr + wire.log) and the plugin still loads; the healthy path stays quiet", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "petbox-chains-regfail-home-")));
   const projectDir = realpathSync(mkdtempSync(join(tmpdir(), "petbox-chains-regfail-proj-")));
@@ -503,6 +585,35 @@ test("manual override: a model outside the chain survives the next prompt turn (
   assert.ok(
     lines.some((l) => l.includes("manual override respected") && l.includes("ses_manual") && l.includes("manual/gpt-x")),
     `expected a manual-override debug line, got: ${lines.join(" | ")}`,
+  );
+});
+
+test("manual override: the INFO line is emitted WITHOUT PETBOX_CHAIN_DEBUG and says the session is OUT of the chain (card wire-chain-runtime-user-scope)", async () => {
+  const { ctx, rec } = mockCtx({
+    sessionAgent: "petbox-worker",
+    sessionModel: { providerID: "manual", id: "gpt-x" },
+    modelList: ALL_MODELS,
+  });
+  const lines: string[] = [];
+  const origError = console.error;
+  const prevDebug = process.env["PETBOX_CHAIN_DEBUG"];
+  delete process.env["PETBOX_CHAIN_DEBUG"]; // default operator setup: no debug env var
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    await rec.hooks.get("prompt")!({ sessionID: "ses_info" });
+  } finally {
+    console.error = origError;
+    if (prevDebug !== undefined) process.env["PETBOX_CHAIN_DEBUG"] = prevDebug;
+  }
+  assert.equal(rec.switches.length, 0, "the manual override is still respected (no switchModel)");
+  const line = lines.find((l) => l.includes("manual override respected"));
+  assert.ok(line !== undefined, `expected an unconditional INFO line, got: ${lines.join(" | ")}`);
+  assert.ok(
+    line.includes("ses_info") && line.includes("manual/gpt-x") && line.includes("OUT of chain:fast"),
+    `the line names the session, the model and that it left the chain: ${line}`,
   );
 });
 

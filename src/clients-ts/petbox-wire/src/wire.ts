@@ -1496,17 +1496,12 @@ async function runDoctor(argv: string[]): Promise<void> {
         log(`doctor: ${line}`);
       }
       for (const diff of bindingPreferenceDiffs(atomProfile, roles)) {
-        if (diff.kind === "chain") {
-          log(
-            `doctor: binding preference ${diff.key} = ${diff.preference} — recorded as preference, NOT written by apply; ` +
-              `adopt with: ${modelSetHint(diff)}`,
-          );
-        } else {
-          console.error(
-            `doctor: binding preference ${diff.key}: profile wants '${diff.preference}', roles.json has ` +
-              `${diff.current !== null ? `'${diff.current}'` : "(unbound)"} — NOT written by apply; adopt with: ${modelSetHint(diff)}`,
-          );
-        }
+        // Models AND chains: a profile binding is a PREFERENCE either way — never written by
+        // apply — and the adopt command is the same `model set` (chain:<id> included).
+        console.error(
+          `doctor: binding preference ${diff.key}: profile wants '${diff.preference}', roles.json has ` +
+            `${diff.current !== null ? `'${diff.current}'` : "(unbound)"} — NOT written by apply; adopt with: ${modelSetHint(diff)}`,
+        );
       }
       if (resolution.missingRequired.length > 0) {
         doctorAtomHardError = true;
@@ -1996,9 +1991,15 @@ function applyAtomProfileGate(opts: {
   }
   for (const diff of bindingPreferenceDiffs(opts.profile, opts.rolesData)) {
     if (diff.kind === "chain") {
-      log(
-        `${opts.label}: binding preference ${diff.key} = ${diff.preference} — chain execution is ` +
-          `phase 7; recorded as a preference, not applied.`,
+      // Chain execution exists (opencode chain runtime) — what does NOT happen is apply writing
+      // roles.json from a profile preference, chain or model alike: roles.json stays the machine
+      // truth and adopting a preference is the operator's `model set` (which takes chain:<id>
+      // natively, for the primary agent (`orchestrator@opencode`) exactly like for any worker).
+      // Until that runs the preference is RECORDED ONLY, so say so and name the command.
+      console.error(
+        `${opts.label}: binding preference ${diff.key}: profile wants '${diff.preference}', roles.json has ` +
+          `${diff.current !== null ? `'${diff.current}'` : "(unbound)"} — NOT written (roles.json stays the ` +
+          `machine truth). Adopt it with: ${modelSetHint(diff)}`,
       );
     } else {
       console.error(
@@ -4124,14 +4125,14 @@ async function runAtomProfileCommand(sub: string, argv: string[]): Promise<void>
       log(`profile: ${line}`);
     }
     for (const diff of bindingPreferenceDiffs(profile, resolved.roles)) {
-      if (diff.kind === "chain") {
-        log(`profile: binding preference ${diff.key} = ${diff.preference} — chain execution is phase 7; recorded, not applied.`);
-      } else {
-        console.error(
-          `profile: binding preference ${diff.key}: profile wants '${diff.preference}', roles.json has ` +
-            `${diff.current !== null ? `'${diff.current}'` : "(unbound)"} — NOT written; adopt with: ${modelSetHint(diff)}`,
-        );
-      }
+      // One branch for models AND chains: a profile binding is a PREFERENCE and apply/model-set
+      // never writes roles.json from it — `model set` takes both forms (chain:<id> included, for
+      // the primary agent `orchestrator@opencode` just like for a worker), so the same adopt
+      // command is the whole answer either way.
+      console.error(
+        `profile: binding preference ${diff.key}: profile wants '${diff.preference}', roles.json has ` +
+          `${diff.current !== null ? `'${diff.current}'` : "(unbound)"} — NOT written; adopt with: ${modelSetHint(diff)}`,
+      );
     }
     if (resolved.resolution.missingRequired.length > 0) {
       exitWith(WIRE_EXIT.hard);
