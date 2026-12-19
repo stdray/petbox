@@ -677,8 +677,9 @@ public sealed record SessionAppendResult(string SessionId, bool Applied, long La
 // (always the full transcript's length, regardless of bodyLen AND of fromOrdinal), so the
 // two growth signals never have to be read as one.
 // Digest (card wire-diagnostics §14) is the read-only "fate of the distillation" verdict for
-// this session (ready / pending / waiting-for-quiet / retrying / dead-lettered / too-short /
-// no-digest, plus cursor/version/attempts) — derived from state the digest job already writes.
+// this session (ready / pending / waiting-for-quiet / retrying / refused / dead-lettered /
+// too-short / no-digest, plus cursor/version/attempts) — derived from state the digest job
+// already writes.
 public sealed record SessionGetResult(string SessionId, string Agent, string Content, int Length, long Version, long LastOrdinal = 0, string? Meta = null, SessionDigestStatus? Digest = null);
 
 public sealed record SessionDeletedResult(bool Deleted, string SessionId);
