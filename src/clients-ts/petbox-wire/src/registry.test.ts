@@ -274,6 +274,70 @@ test("wire-diagnostics: a registered project whose key is missing leaves a trace
     assert.ok(trace.includes(envVar), `the push-skip trace must name the env var "${envVar}". Got: ${trace}`);
     assert.ok(trace.includes("missingkey-proj"), `the push-skip trace must name the project key. Got: ${trace}`);
     assert.ok(!trace.includes(secret), `the trace must never print a key value. Got: ${trace}`);
+    assert.ok(trace.includes("is unset in this process"), `env var absent → the trace says so. Got: ${trace}`);
+  } finally {
+    if (prevEnv === undefined) delete process.env[envVar];
+    else process.env[envVar] = prevEnv;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// card wire-diagnostics P2: the SAME skip branch is reached when the env var IS set but blank
+// (`"   "` is truthy → the trim check rejects it). Saying "is unset in this process" there sends
+// the reader looking for a variable that is actually present. The trace must say which story it is.
+test("wire-diagnostics: a blank env var is reported as SET BUT BLANK, not as unset", () => {
+  const home = freshHome();
+  const envVar = "PETBOX_BLANKENV_API_KEY";
+  const prevEnv = process.env[envVar];
+  const projectDir = join(home, "proj");
+  try {
+    process.env[envVar] = "   "; // set, but blank
+    mkdirSync(join(home, ".petbox"), { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(
+      registryPath(home),
+      JSON.stringify({ entries: [{ prefix: projectDir, project: "blankenv-proj", envVar }] }),
+      "utf8",
+    );
+
+    assert.equal(resolveProject(projectDir, home), null, "a blank env var is not a key");
+
+    const trace = readWireLogTail(20, home).join("\n");
+    assert.ok(trace.includes(envVar), `the trace must name the env var. Got: ${trace}`);
+    assert.ok(trace.includes("blankenv-proj"), `the trace must name the project. Got: ${trace}`);
+    assert.ok(trace.includes("is set but blank in this process"), `must say the var IS set but blank. Got: ${trace}`);
+    assert.ok(!trace.includes("is unset in this process"), `must not claim the var is unset. Got: ${trace}`);
+  } finally {
+    if (prevEnv === undefined) delete process.env[envVar];
+    else process.env[envVar] = prevEnv;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// The third story in the same branch: env var unset AND keys.json holds a whitespace-only literal.
+test("wire-diagnostics: a blank keys.json value is reported as a BLANK VALUE, not as a missing entry", () => {
+  const home = freshHome();
+  const envVar = "PETBOX_BLANKFILE_API_KEY";
+  const prevEnv = process.env[envVar];
+  const projectDir = join(home, "proj");
+  try {
+    delete process.env[envVar];
+    mkdirSync(join(home, ".petbox"), { recursive: true });
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(
+      registryPath(home),
+      JSON.stringify({ entries: [{ prefix: projectDir, project: "blankfile-proj", envVar }] }),
+      "utf8",
+    );
+    writeFileSync(join(home, ".petbox", "keys.json"), JSON.stringify({ [envVar]: "  " }), "utf8");
+
+    assert.equal(resolveProject(projectDir, home), null);
+
+    const trace = readWireLogTail(20, home).join("\n");
+    assert.ok(trace.includes(envVar), `the trace must name the env var. Got: ${trace}`);
+    assert.ok(trace.includes("blankfile-proj"), `the trace must name the project. Got: ${trace}`);
+    assert.ok(trace.includes("holds a blank value"), `must say keys.json holds a blank value. Got: ${trace}`);
+    assert.ok(trace.includes("is unset in this process"), `the env var really is unset here. Got: ${trace}`);
   } finally {
     if (prevEnv === undefined) delete process.env[envVar];
     else process.env[envVar] = prevEnv;

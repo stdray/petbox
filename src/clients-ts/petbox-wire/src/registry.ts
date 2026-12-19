@@ -248,17 +248,25 @@ export function resolveProject(dir: string, homeDir: string = homedir()): Resolv
 
     // env var wins; fall back to ~/.petbox/keys.json (the wire.ts key store — literal or
     // reference; readKeyStore throws UnresolvedEnvRefError for an unresolvable reference).
-    const apiKey = process.env[best.envVar] || readKeyStore(best.envVar, homeDir, best.project);
+    const envValue = process.env[best.envVar];
+    const apiKey = envValue || readKeyStore(best.envVar, homeDir, best.project);
     if (!apiKey || apiKey.trim().length === 0) {
       // Class Б: the directory IS a registered project, so a key SHOULD exist — a hook/plugin
       // that skips the push on this null must not do it silently (card wire-diagnostics: the
       // skip log names WHAT is missing, another round of guessing is the bug). Names only —
-      // the env var and the project key — never a key value.
+      // the env var and the project key — never a key value. Say WHICH absence it is: a var that
+      // IS set but blank is not the same story as one that is unset (sending `doctor` to look
+      // for a missing env var that is actually there-but-empty is the same wasted round).
+      const entry = inspectKeyStoreEntry(best.envVar, homeDir);
+      const why =
+        envValue !== undefined && envValue.trim().length === 0
+          ? `env var ${best.envVar} is set but blank in this process`
+          : entry.kind === "literal"
+            ? `env var ${best.envVar} is unset in this process and ~/.petbox/keys.json holds a blank value for it`
+            : `env var ${best.envVar} is unset in this process and ~/.petbox/keys.json has no entry for it`;
       wireLog(
         "registry",
-        `resolveProject(dir=${dir}) — project "${best.project}": API key not set — env var ` +
-          `${best.envVar} is unset in this process and ~/.petbox/keys.json has no usable entry ` +
-          `for it; push skipped`,
+        `resolveProject(dir=${dir}) — project "${best.project}": API key not set — ${why}; push skipped`,
         homeDir,
       );
       return null;
