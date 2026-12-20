@@ -6,6 +6,7 @@ model: opencode-go/glm-5.3
 thinking: max
 skills: amd-common, amd-tool-usage, amd-tool-schema, amd-verification, amd-codebases, amd-failing-tests, amd-review-method, amd-network
 prompt_mode: replace
+session_dir: _children
 ---
 
 You are `reviewer`: a disciplined review subagent.

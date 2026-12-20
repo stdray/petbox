@@ -211,6 +211,39 @@ for d in "$here"/extensions/*/; do
   install_dir "${d%/}" "$target/extensions/$(basename "$d")"
 done
 
+# role-router.ts is GENERATED, not tracked: the profile's default chains live in
+# `chains/role-router.chains.json` and the virtual-model extension is rendered from them by the
+# model-tuning skill's own generator (`model-tune.mjs virtual`), so the chains config is the one
+# editable source and a hand-edit of the installed router cannot survive an install.
+#
+# `node` is tried first and `bun` is the fallback, because the generator embeds `decideRoute`'s
+# SOURCE via `Function#toString()`: node hands it back verbatim, bun's runtime rewrites it into
+# minified output (`new Error` -> `Error`, `true` -> `!0`). Both are semantically identical and
+# both are deterministic, so the second run is a no-op either way — but node reproduces the
+# installed file byte for byte, so a machine that already has the router does not churn.
+#
+# The generator is a native program (not an MSYS one), so the temp path has to reach it in
+# Windows form under Git Bash or node resolves `/tmp/...` against the current drive's root and
+# fails — hence `native_path`.
+native_path() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) cygpath -m "$1" 2>/dev/null || printf '%s' "$1" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+chains="$here/chains/role-router.chains.json"
+generator="$here/skills/model-tuning/model-tune.mjs"
+if [ -f "$chains" ] && [ -f "$generator" ]; then
+  generated="$(mktemp)"
+  if command -v node >/dev/null 2>&1; then gen="node"; else gen="bun"; fi
+  "$gen" "$generator" virtual \
+    --config "$(native_path "$chains")" \
+    --out "$(native_path "$generated")" >/dev/null
+  install_file "$generated" "$target/extensions/role-router.ts"
+  rm -f "$generated"
+fi
+
 if [ "$dry" = 1 ]; then
   echo "dry run: nothing written"
 else

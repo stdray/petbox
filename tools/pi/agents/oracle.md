@@ -7,6 +7,7 @@ thinking: high
 allowed_subagents: scout
 skills: amd-common, amd-tool-usage, amd-tool-schema, amd-verification, amd-delegation, amd-autonomy, amd-network
 prompt_mode: replace
+session_dir: _children
 inherit_context: true
 ---
 

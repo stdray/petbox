@@ -6,6 +6,7 @@ model: opencode-go/hy4-flash-free
 thinking: low
 skills: amd-common, amd-tool-usage, amd-tool-schema, amd-loops, amd-verification, amd-codebases, amd-sources, amd-network
 prompt_mode: replace
+session_dir: _children
 ---
 
 You are `scout`: the PetBox utility tier.

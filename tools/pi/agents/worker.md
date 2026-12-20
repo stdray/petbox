@@ -7,6 +7,7 @@ thinking: high
 allowed_subagents: scout
 skills: amd-common, amd-tool-usage, amd-tool-schema, amd-exit-codes, amd-loops, amd-failing-tests, amd-verification, amd-codebases, amd-destructive-actions, amd-risky-scripts, amd-delegation, amd-sources, amd-compact-history, amd-network
 prompt_mode: replace
+session_dir: _children
 ---
 
 You are `worker`: the PetBox writer tier.

@@ -1,0 +1,109 @@
+{
+  "roles": {
+    "scout": {
+      "provider": "router",
+      "id": "scout-auto",
+      "levels": [
+        "low"
+      ],
+      "chain": [
+        {
+          "model": "opencode-go/subq-savant-1.4-free",
+          "thinkingLevel": "low"
+        },
+        {
+          "model": "opencode-go/hy4-flash",
+          "thinkingLevel": "high"
+        },
+        {
+          "model": "opencode-go/glm-5.3-flash",
+          "thinkingLevel": "low"
+        }
+      ]
+    },
+    "worker": {
+      "provider": "router",
+      "id": "worker-auto",
+      "levels": [
+        "high"
+      ],
+      "chain": [
+        {
+          "model": "opencode-go/muse-ember-1.1",
+          "thinkingLevel": "high"
+        },
+        {
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "thinkingLevel": "high"
+        },
+        {
+          "model": "opencode-go/glm-5.3",
+          "thinkingLevel": "high"
+        }
+      ]
+    },
+    "main": {
+      "provider": "router",
+      "id": "main-auto",
+      "levels": [
+        "high"
+      ],
+      "chain": [
+        {
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "thinkingLevel": "high"
+        },
+        {
+          "model": "opencode-go/muse-ember-1.1",
+          "thinkingLevel": "high"
+        },
+        {
+          "model": "opencode-go/glm-5.3",
+          "thinkingLevel": "high"
+        }
+      ]
+    },
+    "reviewer": {
+      "provider": "router",
+      "id": "reviewer-auto",
+      "levels": [
+        "max"
+      ],
+      "chain": [
+        {
+          "model": "opencode-go/glm-5.3",
+          "thinkingLevel": "max"
+        },
+        {
+          "model": "opencode-go/glm-5.3-flash",
+          "thinkingLevel": "high"
+        },
+        {
+          "model": "opencode-go/deepseek-v4.1-flash",
+          "thinkingLevel": "high"
+        }
+      ]
+    },
+    "oracle": {
+      "provider": "router",
+      "id": "oracle-auto",
+      "levels": [
+        "xhigh"
+      ],
+      "chain": [
+        {
+          "model": "opencode-go/kimi-k3.1-pro",
+          "thinkingLevel": "max"
+        },
+        {
+          "model": "opencode-go/glm-5.3",
+          "thinkingLevel": "max"
+        },
+        {
+          "model": "opencode-go/gpt-5.6-luna",
+          "thinkingLevel": "xhigh"
+        }
+      ]
+    }
+  }
+}

@@ -10,13 +10,17 @@ The [pi](https://pi.dev) coding agent is wired to PetBox by **hand-deployed file
 loads live in `~/.pi/agent/`, outside the repo, and are refreshed by `deploy.sh`:
 
 ```
-tools/pi/extensions/petbox-pi.ts   ──▶  ~/.pi/agent/extensions/petbox-pi.ts
-tools/pi/extensions/agent-rules.ts ──▶  ~/.pi/agent/extensions/agent-rules.ts
-tools/pi/extensions/strata-models.ts ──▶  ~/.pi/agent/extensions/strata-models.ts
-tools/pi/extensions/<name>/        ──▶  ~/.pi/agent/extensions/<name>/   (whole directory)
-tools/pi/agents/*.md               ──▶  ~/.pi/agent/agents/*.md
-tools/pi/rules/amd-*.md            ──▶  ~/.pi/agent/skills/amd-*.md
+tools/pi/extensions/petbox-pi.ts         ──▶  ~/.pi/agent/extensions/petbox-pi.ts
+tools/pi/extensions/agent-rules.ts       ──▶  ~/.pi/agent/extensions/agent-rules.ts
+tools/pi/extensions/<name>/              ──▶  ~/.pi/agent/extensions/<name>/   (whole directory)
+tools/pi/chains/role-router.chains.json  ──▶  ~/.pi/agent/extensions/role-router.ts  (GENERATED, see below)
+tools/pi/agents/*.md                     ──▶  ~/.pi/agent/agents/*.md
+tools/pi/rules/amd-*.md                  ──▶  ~/.pi/agent/skills/amd-*.md
+tools/pi/skills/model-tuning/*           ──▶  ~/.pi/agent/skills/model-tuning/*
 ```
+
+**Not installed by `deploy.sh`:** `tools/pi/pi-web/` — an optional host-specific adapter for
+pi-web, copied by hand only where pi-web runs (see below).
 
 Flat `extensions/*.ts` files are copied with a `cmp` check; `extensions/<name>/`
 directories are mirrored with `diff -r` (pi loads `index.ts` from a subdirectory and its
@@ -34,69 +38,87 @@ Then restart pi: extensions load at startup, and `/reload` re-reads config but n
 pi's load path, so a `*.test.ts` sitting there would be loaded as an extension. Run them with:
 
 ```sh
-bun test tools/pi/tests/opencode-bridge/          # or: node --test tools/pi/tests/opencode-bridge/*.test.ts
-OPENCODE_BRIDGE_SKIP_LIVE=1 bun test …            # unit only; the live tests spawn real opencode
+bun test tools/pi/tests/                          # the whole suite; no network, no opencode needed
+bun test tools/pi/tests/deploy-install.test.ts    # the install itself, into a temp PI_AGENT_DIR
 ```
 
 **This folder has its own gate, not the Cake one.** A change confined to `tools/pi/**` is proven by
-`bun test tools/pi/tests/` (unit, then live) plus a real `tools/pi/deploy.sh` run whose *second*
+`bun test tools/pi/tests/` plus a real `tools/pi/deploy.sh` run whose *second*
 invocation writes nothing (`+` absent, everything `=`) — not by the repo's Cake `Test` target, because
 this folder is shipped to `~/.pi/agent`, not built into the product, and `dotnet format` / `WebTs*`
 never see it. The moment a diff escapes into `src/`, `tests/` or `build.cs`, the full Cake gate
 applies to that change again.
 
-**Role-derived child config (`opencode-bridge/role-config.ts`).** With a `role` parameter the tool
-stops using its fixed read-only policy and derives the child's opencode config from that role's
-file in `~/.pi/agent/agents/<role>.md`: the markdown body becomes `agents.<role>.system` (measured:
-that REPLACES opencode's base prompt, and `instructions` is emitted empty for the same reason), the
-frontmatter `tools` list becomes `agents.<role>.permissions` — `read`/`find`/`ls`/`grep` → `read`,
-`glob`, `grep`; `edit`/`write` → `edit` only with `allowWrite`; `bash`/`powershell` → `shell` only
-with `allowShell`; `subagent` needs BOTH a role declaration (`subagent`/`task` in `tools:`, or a
-non-empty `allowed_subagents:`, and never `subagent` in `disallowed_tools`) AND the caller's
-`allowSubagent` — the role is the ceiling, the flag only lowers it — behind a leading catch-all
-`"*": "deny"` rule (the per-agent permission shape is an ARRAY of rules; the object form is ignored
-there, which was measured the hard way). `model:` pins the model (a caller's `model` still wins) and
-`thinking:` becomes the single opencode `providers.<p>.models.<id>.variants` entry plus
-`-m provider/model#variant`. The production PetBox MCP server is included only with `mcp: true`,
-and `websearch.provider` only for a role that declares a web tool. Without `role` the behaviour is
-the old one: pinned model plus the fixed read-only policy. One caveat, measured: a role's own
-`model:` is used unless the caller passes `model`, and some role pins name a subscription provider
-the standalone child cannot authenticate to (`opencode-go/hy4-flash-free` failed with
-`Header 'Authorization' has invalid value` while `opencode/hy4-flash-free` ran the same role fine) —
-pass `model` explicitly when delegating in an environment with only free-tier credentials.
+## `extensions/session-origin/` — the calling session id, stamped at the tool call
 
-**Tool parity on the opencode leg (`bridge-parity`).** A role's `tools:` list is pi's vocabulary;
-the child only has what opencode can express. `EXPRESSIBLE_TOOLS` in `role-config.ts` is the single
-source of truth, and `analyzeToolParity` reports the difference **in the tool result**
-(`parity: codemode — …`), because silently losing a capability is how two earlier defects shipped.
+`originSessionId` on a task node is write-once and is filled ONLY from the `sessionId` argument of
+a write, and nothing delivers this session's id to the model: the kit's SessionStart hook drops
+`session_id`, and pi's banner carries no id. Telling the model its id does not work either (the
+parameter existed and worked while 182 server warnings accumulated). So the extension stamps it
+one level below the model: one `tool_call` handler, no prompt text, no state.
 
-| Carries over | Notes |
-|---|---|
-| `read` | opencode `read` |
-| `grep` | opencode `grep` |
-| `find`, `ls` | both collapse to opencode's `glob` — there is no separate list tool |
-| `edit`, `write`, `notebook_edit` | one `edit` action; opencode normalises write to edit |
-| `bash`, `powershell`, `shell` | one `shell` action (gated by `allowShell`) |
-| `websearch`, `fetch_content`, `web_fetch`, … | `websearch` + `webfetch`, plus `websearch.provider: exa` — only when the role declares one of them |
-| `subagent`, `task` | `subagent` action (needs the role to declare it AND the caller's `allowSubagent`) |
-| MCP (PetBox) | only via `mcp: true` — the whole server, never per-tool |
+- **Whitelist, never "any tool with a `sessionId`".** `CALLER_SESSION_TOOLS` in `origin.ts` is
+  `tasks_upsert` and `tasks_observation_promote` only. The `session_*` verbs use the same field
+  name for the session being READ, and stamping there would relabel somebody else's session as
+  this one's — a wrong provenance is worse than a missing one, because nobody can retract it.
+- **An explicit value wins.** Only an absent, `null` or blank `sessionId` is filled; a model that
+  names a session of its own keeps it. A non-object input is never patched, and a blank session id
+  writes nothing.
+- **Nested calls are covered for free.** A codemode script reaches the MCP verb through its own
+  `tool_call` event, which is why one generic handler serves both the direct and the nested route.
+- **An injection that throws must not take the write down with it** — the failure is caught and
+  reported on stderr only.
 
-| Does NOT carry over | What to do |
-|---|---|
-| `codemode` — pi-side surface that can call MCP tools | the child loses that MCP reach: pass `mcp: true`, or restate the role without it |
-| `pwsh` — the pi extension re-registering PowerShell under another name | declare `powershell` instead; it maps to `shell` |
-| pi extension tools, `mcp__*` tool names, skill tools | not expressible per-tool; do not delegate that role if it depends on them |
-| `Agent`, `get_subagent_result`, any pi-only tool | same — restate the role for the opencode leg |
+`origin.ts` holds the pure rule and is imported by `tests/session-origin/`; `index.ts` is only the
+pi wiring. Nothing under `extensions/<name>/` may import the wire kit (the directory is mirrored
+with `cp -r`, with no placeholder rendering).
 
-A role whose **entire** tool list is unexpressible is reported as `BLOCK` rather than `parity`: the
-child would start with no tools and its "I cannot do that" would read as a task failure.
+## `chains/` — the default role chains and the generated `role-router.ts`
+
+`chains/role-router.chains.json` is the profile's default fallback chain per role
+(`scout`, `worker`, `main`, `reviewer`, `oracle`) — the config the `model-tuning` skill writes and
+reads. It is the ONE editable source for the virtual models: `deploy.sh` renders the extension from
+it on every install and puts the result at `<target>/extensions/role-router.ts`:
+
+```sh
+bun tools/pi/skills/model-tuning/model-tune.mjs virtual \
+  --config tools/pi/chains/role-router.chains.json --out <ext.ts>
+```
+
+The generated file is NOT tracked and must not be hand-edited — an install replaces it. Editing a
+chain is editing the JSON (or `/model-tuning`), then `deploy.sh`.
+
+`deploy.sh` runs the generator with `node` when it is on PATH and `bun` otherwise. The difference
+is cosmetic but real: the generator embeds `decideRoute`'s source via `Function#toString()`, which
+node returns verbatim and bun returns rewritten (`new Error` → `Error`, `true` → `!0`). Both are
+chosen from the same config and both are deterministic, so the second install writes nothing
+either way; node is preferred because it reproduces the router the owner's machine already has
+byte for byte.
+
+## `pi-web/` — the optional pi-web adapter (NOT installed by `deploy.sh`)
+
+`@tintinweb/pi-subagents` children are invisible to pi-web's sidebar: pi-web classifies a session
+from a `pi-web:subagent` marker in the CHILD's file, and the third-party engine cannot write
+another session's file. `pi-web/piweb-family.ts` is the adapter that adds it from the parent's
+process; two one-shot `.mjs` scripts repair the children that finished before it existed.
+
+It lives here, outside `extensions/`, precisely so `deploy.sh` does NOT install it — it is only
+meaningful where pi-web runs and its listeners are dead weight in the terminal host. Install it by
+hand where needed; see `pi-web/README.md`.
 
 **Role files are merged, not copied.** `model:` and `thinking:` in a role's frontmatter are owned
 by the Roles panel, which writes them into the *installed* file (that is where the
 `*.md.bak-before-models-panel-*` files come from). A plain copy reverted the owner's model choice
 on every deploy, so `deploy.sh` keeps the installed pins for those two keys and the repo's own
-values are the baseline a fresh machine gets. Everything else in the file still comes from the
-repo.
+values are the baseline a fresh machine gets. Everything else in the file — `session_dir:` and
+`skills:` included — still comes from the repo: those two keys are the ONLY ones taken from the
+installed copy.
+
+Every role declares `session_dir: _children` (a `@tintinweb/pi-subagents` 0.26.3 frontmatter
+field): a persisted child session is written to `_children/` under the agent's cwd instead of
+landing in the project's ordinary session directory. A session outside the parent's session
+directory is listed separately by the hosts, so children stop looking like ordinary project
+sessions.
 
 It is deliberately **not part of `petbox-wire`**: the kit owns the shared ladder (registry,
 transcript filters, protocol + canon rendering, budget), and these files only adapt pi's
@@ -111,37 +133,16 @@ from `src/common/default-agents.json`.
 |---|---|
 | `extensions/petbox-pi.ts` | session mirror + memory banner + recall nudge (see below) |
 | `extensions/agent-rules.ts` | assembles `rules/amd-*.md` into the `agent_rules` prompt section for the main session; reports an unreadable or missing fragment once to the log and the UI instead of dropping the whole section silently, and checks that every role's `skills:` resolves to an installed fragment — in the same roots `pi-subagents` searches (the session's `.pi/skills` and `.agents/skills`, then the user scope), `<name>.md` or `<name>/SKILL.md` |
-| `extensions/strata-models.ts` | registers the local Strata server (`strata`) as a provider whose model list comes from `GET /v1/models`, so `contextWindow`/`maxTokens` follow the profile that is actually serving (262K/512K/704K/1M) instead of a hand-kept value in `models.json` |
-| `extensions/pwsh-tool.ts` | the built-in PowerShell tool registered a second time as `pwsh` — see "Why a second PowerShell tool" below |
 | `extensions/session-id-status.ts` | one extra footer line: `sid:xxxxxxxx · up 12m · compact×2` |
 | `extensions/review-scope/` | `review_scope` + `review_coverage`: compute `git diff --name-status <base>..HEAD` classified by this repo's policy (tests and markdown in; generated, snapshot, lockfile, vendored, binary and `data/` out with a reason) and cross-check a reviewer's coverage ledger against it — read-only, git only (directory extension: `index.ts` + `scope.ts`) |
-| `extensions/opencode-bridge/` | `opencode_delegate` tool: runs a prompt through the external `opencode` CLI and returns its answer, tool calls, usage and cost (directory extension: `index.ts` + `types.ts`/`parse.ts`/`delegate.ts`/`role-config.ts`) |
-| `agents/*.md` | our five subagent roles: `worker`, `scout`, `oracle`, `reviewer`, `researcher` |
+| `extensions/session-origin/` | stamps the CALLING session id onto the petbox writes that accept one — `tasks_upsert` and `tasks_observation_promote` only (directory extension: `index.ts` wiring + `origin.ts` rule, imported by its test) |
+| `chains/role-router.chains.json` | the profile's default fallback chain per role; `deploy.sh` renders `extensions/role-router.ts` from it (`model-tune.mjs virtual`) — generated, not tracked |
+| `agents/*.md` | our seven subagent roles: `worker`, `scout`, `oracle`, `reviewer`, `researcher`, plus the local-model pair `worker-local`, `researcher-local` |
 | `rules/amd-*.md` | the operating rules, one topic per file (always injected) |
 | `rules/pbx-*.md` | PetBox-specific rules — injected only when the session declares a petbox MCP tool |
-
-## Why a second PowerShell tool (`pwsh`)
-
-`pwsh-tool.ts` re-registers pi's **own** PowerShell tool definition under the name `pwsh`.
-Nothing is reimplemented: `createPowerShellToolDefinition` is imported from the SDK and only
-`name`/`label` are overridden, so the parameter schema (`command`, `timeout`), output
-truncation, temp-file spill and session environment are the built-in's. The export exists in
-the package root of both `pi-coding-agent` 1.3.0 (CLI) and 1.2.0 (nested inside pi-web), and
-extensions resolve that specifier through the loader's virtual-module table, so one file
-serves both hosts.
-
-It exists because **pi-web collapses the two shells into one**. Its
-`lib/powershell-settings.ts` renames every name in `{bash, powershell}` to whichever shell is
-configured, so with both listed in `defaultTools` the model gets `bash` only — `powershell`
-is rewritten away. A tool whose name is outside pi-web's fixed `CODING_TOOL_NAMES` set is
-carried through untouched, which is why `pwsh` survives.
-
-Consequence, deliberately accepted: in the terminal both `powershell` and `pwsh` are active.
-They are the *same* code and the *same* binary — the tool named `powershell` resolves
-`pwsh.exe` first and only falls back to `powershell.exe` (`dist/utils/shell.js:105-114`), so
-the second name buys ~6 characters of prompt rather than a second engine. Banishing the
-canonical name instead would cost a rename across `settings.json`, this prose and four agent
-profiles, and would leave PowerShell unavailable whenever this extension fails to load.
+| `skills/model-tuning/` | the `model-tuning` skill and its zero-dependency CLI |
+| `skills.mjs` | renders the three PetBox skills from the kit's templates |
+| `pi-web/` | optional pi-web adapter — **not** installed by `deploy.sh`, copied by hand where pi-web runs (see `pi-web/README.md`) |
 
 ## Rules: why skills and not `AGENTS.md`
 
@@ -294,10 +295,12 @@ PETBOX_WIRE_ROOT=/opt/petbox/wire tools/pi/deploy.sh --dry-run   # what would ch
 | --- | --- |
 | `tools/pi/extensions/petbox-pi.ts` | session mirror, memory banner, recall nudge |
 | `tools/pi/extensions/agent-rules.ts` | assembles `rules/amd-*.md` into the `agent_rules` prompt section |
-| `tools/pi/agents/*.md` | subagent roles (`worker`, `scout`, `oracle`, `reviewer`, `researcher`) |
+| `tools/pi/agents/*.md` | subagent roles (`worker`, `scout`, `oracle`, `reviewer`, `researcher`, and the local-model pair `worker-local`, `researcher-local`) |
 | `tools/pi/rules/amd-*.md` | operating rules, one topic per file |
 | `tools/pi/skills/model-tuning/` | `model-tuning` skill: quota-aware role/model tuning — `model-tune.mjs` (zero-dependency) collects the pi catalog, opencode-go meters/activity, nominal costs vs Go caps and effective roles by tier, and generates virtual-model fallback chains and an `opencode-go2` provider snippet |
 | `tools/pi/skills.mjs` | renders `petbox-methodology`, `petbox-write-economy` and `petbox-node-authoring` from the kit's own templates (`src/clients-ts/petbox-wire/src/templates`) through the kit's own `renderSkillTemplate`, applies the pi-specific deltas (each pinned to an anchor, so an upstream template edit fails the install loudly instead of silently dropping a delta), and writes `<target>/skills/<name>/SKILL.md` plus its `extraFiles` (`validate-body.mjs` and `page-render.mjs` for `petbox-node-authoring`) — `<target>` is `$PI_AGENT_DIR` or `~/.pi/agent`, same as `deploy.sh` |
+| `tools/pi/chains/role-router.chains.json` | the profile's default fallback chains; the source `deploy.sh` renders `<target>/extensions/role-router.ts` from (generated, never hand-edited) |
+| `tools/pi/pi-web/` | optional pi-web adapter (**not** installed by `deploy.sh`) |
 | `tools/pi/deploy.sh` | installs all of the above into `~/.pi/agent` |
 | `.pi/mcp.json` | pi MCP config for **this** project — the template for others |
 | `~/.petbox/wire/*` | the petbox-wire kit mirror `petbox-pi.ts` imports (installed by `petbox-wire`, not by us) |

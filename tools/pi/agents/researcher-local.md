@@ -6,6 +6,7 @@ model: strata/qwen4-35b-a3b-gsq-rco-iq3_xxs
 thinking: xhigh
 skills: amd-common, amd-tool-usage, amd-tool-schema, amd-loops, amd-exit-codes, amd-verification, amd-sources, amd-network, amd-compact-history
 prompt_mode: replace
+session_dir: _children
 ---
 
 <!--
