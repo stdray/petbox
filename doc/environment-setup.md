@@ -50,8 +50,9 @@ npm install -g @agegr/pi-web      # the host AND the web UI, one package
 pi --version
 ```
 
-**Decision point — will this machine also drive `opencode`?** Optional. Without it everything
-except the `opencode-bridge` extension works. If needed: `opencode --version` (reference 2.3.2).
+**Decision point — will this machine also drive `opencode`?** Optional. Nothing in the pi config
+this repository deploys needs it (`tools/pi` carries no bridge to it); the opencode harness is
+wired separately by `petbox-wire apply`. If needed: `opencode --version` (reference 2.3.2).
 
 ## 1. Clone and stand in the repository
 
@@ -231,7 +232,7 @@ export PETBOX_API_KEY=...        # read by .mcp.json (pi) and by the opencode MC
 Nothing else is required for the pi side. For **smoke tests**, use a `sandboxOnly` key and the
 project `smoke` — never a real project, never the session's `$system` key.
 
-## 6. opencode (optional, needed by the bridge)
+## 6. opencode CLI (optional)
 
 `~/.config/opencode/opencode.json` holds the model default, `websearch.provider`, the
 `instructions` file and the `agent.petbox-*` blocks (mode/steps/options) — all written by
@@ -251,38 +252,35 @@ holds a different credential. Pick models bound to a provider the CLI can authen
 ## 7. Verify the whole thing
 
 ```sh
-bun test tools/pi/tests/                       # Windows and Linux
-OPENCODE_BRIDGE_SKIP_LIVE=1 bun test tools/pi/tests/   # unit only, no opencode needed
-pi -p --no-session "List the names of your tools that contain 'opencode'. Names only."
+bun test tools/pi/tests/                       # Windows and Linux, no network
+pi -p --no-session "List the names of your tools. Names only."
 ```
 
-The last command must name `opencode_delegate` (and `delegate`, `steer_delegate`,
-`abort_delegate`, `delegate_result`). Then one real delegation:
+The last command must name the tools the vendored extensions register — `codemode`,
+`review_scope`, `review_coverage` — plus `Agent` / `get_subagent_result` from
+`@tintinweb/pi-subagents`. Then one real delegation:
 
 ```
-pi -p --no-session "Call delegate with role='scout' and prompt='Reply with exactly: PONG'.
-                     Report the route line and the text."
+pi -p --no-session "Call Agent with role='scout' and prompt='Reply with exactly: PONG'.
+                     Report the text."
 ```
-
-A route line looks like `route pi · scout · <provider>/<model> · <level> · <reason>`; the
-`opencode` leg instead prints `route opencode · … · opencode:<provider>/<model> · …`.
 
 ## 8. Platform differences (all measured)
 
 | | |
 |---|---|
-| **Windows** | `cwd` in Git-Bash form (`/c/…`) is converted to `C:/…`; a POSIX path there is a real path and is left alone. Process trees are killed with `taskkill /T /F`. `opencode serve` flashes a console window per child spawn until upstream #60471 lands. Command-line length is capped at 32 000 characters (CreateProcess). |
-| **Linux/macOS** | `/c/anything` is an ordinary path — no drive logic runs at all. Children are spawned as a process group and killed as a group. The argv budget is 128 KiB (ARG_MAX is ~2 MB; we stay an order of magnitude under because argv shares the budget with `env`). |
+| **Windows** | `cwd` in Git-Bash form (`/c/…`) is converted to `C:/…`; a POSIX path there is a real path and is left alone. A path handed to a NATIVE program (node, pi) must be in Windows form — `cygpath -m` is what `deploy.sh` renders the wire root through, and it hard-fails when `cygpath` is missing. Process trees spawned by the harness are killed with `taskkill /T /F`. Command-line length is capped at 32 000 characters (CreateProcess). |
+| **Linux/macOS** | `/c/anything` is an ordinary path — no drive logic runs at all. The argv budget is 128 KiB (ARG_MAX is ~2 MB). |
 
 ## 9. Traps that already cost time
 
 - **`pi` loads extensions at startup.** `/reload` does not see new files; restart.
-- **`opencode` takes its working directory from `PWD`, not from the spawn cwd.** The bridge
-  pins `PWD` for that reason; a hand-written wrapper must too.
+- **`opencode` takes its working directory from `PWD`, not from the spawn cwd**, so any
+  wrapper that spawns it has to pin `PWD` too.
 - **`opencode run` reads stdin to EOF** and hangs if the parent keeps the pipe open. Close it.
 - **A model pin that cannot be resolved is silently replaced by the parent model** in
-  `@tintinweb/pi-subagents` for a role's frontmatter `model:`. The bridge detects and reports
-  the substitution; a plain `Agent` call will not.
+  `@tintinweb/pi-subagents` for a role's frontmatter `model:`, and nothing reports the
+  substitution — check which model the child actually ran on.
 - **`opencode api`** cannot parse its own arguments on 2.3.2 — drive the server with HTTP.
 - **Free models are quota-limited per model, not per plan**, and the quota burns fast; the same
   model that answered `cost: 0` an hour ago can answer `provider.free-limit`.
@@ -294,4 +292,4 @@ A route line looks like `route pi · scout · <provider>/<model> · <level> · <
 
 - mint the API key(s) and tell the agent which project to wire;
 - choose the provider/models if the account differs from the reference machine;
-- log in to `opencode` (its auth is separate from pi's) if the bridge is wanted.
+- log in to `opencode` (its auth is separate from pi's) if the opencode CLI will be used.

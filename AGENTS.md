@@ -140,14 +140,19 @@ history now, while the current plan and status are the boards above.
    green Cake `Test` run already proves formatting, the frontend lint, and its unit tests, not just the
    .NET suite passing. `Test` does NOT reach the client SDKs (`TsSdk*`/`PyClient*`/`TsWire*`,
    `build.cs`'s `SdkChecks`) — those need `Verify` (`Test` + `SdkChecks`), so for a change under
-   `src/clients-ts/**` (including the `petbox-wire` kit) or `src/clients-py/**`, `Verify` is the
-   gate, not `Test` (wire-kit-checks-in-no-pipeline: `TsWireTest`/`TsWireTypecheck` were reachable
-   only from the `NpmWirePublish` publish target until they joined `SdkChecks`).
+   `src/clients-ts/**` (the `petbox-wire` kit aside) or `src/clients-py/**`, `Verify` is the gate,
+   not `Test` (wire-kit-checks-in-no-pipeline: `TsWireTest`/`TsWireTypecheck` were reachable only
+   from the `NpmWirePublish` publish target until they joined `SdkChecks`).
+   **The `petbox-wire` kit is the exception:** for `src/clients-ts/petbox-wire/**` the gate is the
+   kit's own checks — `cd src/clients-ts/petbox-wire && bun run test && bun run typecheck` — not
+   the full .NET `Verify` (owner decision 2026-12-19). It is a self-contained npm package
+   (`node --test src/*.test.ts` + `tsc --noEmit`), so the .NET suite proves nothing about it and
+   `Verify` only adds build time.
    **`tools/pi/**` has its own gate, not this one.** That tree is pi's agents, rules and
    extension sources: versioned here, but shipped to `~/.pi/agent` by `tools/pi/deploy.sh`,
    so it is not part of the product and the Cake `Test` target tells you nothing about it. A
-   change confined to `tools/pi/**` is proven by `bun test tools/pi/tests/` (unit always; the
-   live cases spawn a real `opencode`) plus a real `deploy.sh` run whose **second** invocation
+   change confined to `tools/pi/**` is proven by `bun test tools/pi/tests/` plus a real
+   `deploy.sh` run whose **second** invocation
    writes nothing — and by a fresh `pi` process seeing the change, since extensions load at
    startup and `/reload` does not pick up new files. The exemption is per PATH, not per agent:
    the moment a diff escapes into `src/`, `tests/`, `build.cs` or any other product path, the

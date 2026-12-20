@@ -45,11 +45,10 @@
 
 ## Two shells — pick by the job
 
-You have `bash` (Git Bash on Windows) and PowerShell — exposed under one tool name, `pwsh`
-or `powershell`, or under both; check the tool list. **Prefer `pwsh` when both are listed**:
-same tool, and the name resolved first.
+You have `bash` (Git Bash on Windows) and PowerShell — the latter as the tool named
+`powershell` (or under the host's own name for it; check the tool list).
 
-- **`pwsh` / `powershell`** — use it for Windows-native work: `Get-*`/`Start-Process`,
+- **`powershell`** — use it for Windows-native work: `Get-*`/`Start-Process`,
   services, the registry, event logs, `New-Item`, paths with backslashes and spaces, anything
   whose only documentation is PowerShell. A repo command documented as
   `./build.ps1 -Target X` is native here.
