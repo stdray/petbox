@@ -154,7 +154,11 @@ history now, while the current plan and status are the boards above.
    change confined to `tools/pi/**` is proven by `bun test tools/pi/tests/` plus a real
    `deploy.sh` run whose **second** invocation
    writes nothing — and by a fresh `pi` process seeing the change, since extensions load at
-   startup and `/reload` does not pick up new files. The exemption is per PATH, not per agent:
+   startup and `/reload` does not pick up new files. In a fresh worktree,
+   `bun test tools/pi/tests/` first requires
+   `node src/clients-ts/petbox-wire/scripts/sync-default-agents.mjs` (it writes the gitignored
+   `default-agents.json`; without it, 4 tests in `pi-subagent-session-mirror.test.ts` fail).
+   The exemption is per PATH, not per agent:
    the moment a diff escapes into `src/`, `tests/`, `build.cs` or any other product path, the
    full Cake gate is back (owner decision 2026-11-20; the same contract is stated in
    `tools/pi/README.md`). A filtered

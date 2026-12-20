@@ -137,7 +137,7 @@ from `src/common/default-agents.json`.
 | `extensions/review-scope/` | `review_scope` + `review_coverage`: compute `git diff --name-status <base>..HEAD` classified by this repo's policy (tests and markdown in; generated, snapshot, lockfile, vendored, binary and `data/` out with a reason) and cross-check a reviewer's coverage ledger against it — read-only, git only (directory extension: `index.ts` + `scope.ts`) |
 | `extensions/session-origin/` | stamps the CALLING session id onto the petbox writes that accept one — `tasks_upsert` and `tasks_observation_promote` only (directory extension: `index.ts` wiring + `origin.ts` rule, imported by its test) |
 | `chains/role-router.chains.json` | the profile's default fallback chain per role; `deploy.sh` renders `extensions/role-router.ts` from it (`model-tune.mjs virtual`) — generated, not tracked |
-| `agents/*.md` | our seven subagent roles: `worker`, `scout`, `oracle`, `reviewer`, `researcher`, plus the local-model pair `worker-local`, `researcher-local` |
+| `agents/*.md` | our five subagent roles: `worker`, `scout`, `oracle`, `reviewer`, `researcher` |
 | `rules/amd-*.md` | the operating rules, one topic per file (always injected) |
 | `rules/pbx-*.md` | PetBox-specific rules — injected only when the session declares a petbox MCP tool |
 | `skills/model-tuning/` | the `model-tuning` skill and its zero-dependency CLI |
@@ -205,6 +205,16 @@ section later — another re-bill, and none at all in headless runs.
 Prerequisites for `petbox-pi.ts`: `petbox-wire` has run on this machine at least once (the
 `extension imports the stable kit mirror `~/.petbox/wire`), the project is registered in
 `~/.petbox/projects.json`, and its key is reachable as an env var (or via `~/.petbox/keys.json`).
+
+**`deploy.sh` copies and NEVER deletes.** A file removed from this repo stays in
+`~/.pi/agent/…` and pi keeps loading it — remove such leftovers by hand. Current leftovers
+from earlier deploys: `~/.pi/agent/extensions/pwsh-tool.ts`,
+`~/.pi/agent/extensions/opencode-bridge/`, `~/.pi/agent/extensions/child-session-dir.ts`,
+`~/.pi/agent/extensions/role-router.chains.json` (and the removed `worker-local` /
+`researcher-local` role files under `~/.pi/agent/agents/`).
+
+Subagent child sessions land in `<project>/_children/` (`session_dir: _children` in the role
+files): keep `_children/` in the project's `.gitignore` (this repo's root `.gitignore` does).
 
 What `petbox-pi.ts` does, once deployed:
 cp .pi/mcp.json <project>/.pi/mcp.json     # adjust the key env var if the project is not $system
@@ -295,7 +305,7 @@ PETBOX_WIRE_ROOT=/opt/petbox/wire tools/pi/deploy.sh --dry-run   # what would ch
 | --- | --- |
 | `tools/pi/extensions/petbox-pi.ts` | session mirror, memory banner, recall nudge |
 | `tools/pi/extensions/agent-rules.ts` | assembles `rules/amd-*.md` into the `agent_rules` prompt section |
-| `tools/pi/agents/*.md` | subagent roles (`worker`, `scout`, `oracle`, `reviewer`, `researcher`, and the local-model pair `worker-local`, `researcher-local`) |
+| `tools/pi/agents/*.md` | subagent roles (`worker`, `scout`, `oracle`, `reviewer`, `researcher`) |
 | `tools/pi/rules/amd-*.md` | operating rules, one topic per file |
 | `tools/pi/skills/model-tuning/` | `model-tuning` skill: quota-aware role/model tuning — `model-tune.mjs` (zero-dependency) collects the pi catalog, opencode-go meters/activity, nominal costs vs Go caps and effective roles by tier, and generates virtual-model fallback chains and an `opencode-go2` provider snippet |
 | `tools/pi/skills.mjs` | renders `petbox-methodology`, `petbox-write-economy` and `petbox-node-authoring` from the kit's own templates (`src/clients-ts/petbox-wire/src/templates`) through the kit's own `renderSkillTemplate`, applies the pi-specific deltas (each pinned to an anchor, so an upstream template edit fails the install loudly instead of silently dropping a delta), and writes `<target>/skills/<name>/SKILL.md` plus its `extraFiles` (`validate-body.mjs` and `page-render.mjs` for `petbox-node-authoring`) — `<target>` is `$PI_AGENT_DIR` or `~/.pi/agent`, same as `deploy.sh` |

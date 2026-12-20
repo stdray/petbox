@@ -127,6 +127,9 @@ secrets.local.env
 # portable: the key is a ${VAR} reference, nothing per-machine), a hand-made backup is not.
 .pi/mcp.backup.json
 
+# pi-subagents child sessions (session_dir: _children in tools/pi/agents/*.md)
+_children/
+
 # Playwright MCP artifacts
 .playwright-mcp/
 tmp/
