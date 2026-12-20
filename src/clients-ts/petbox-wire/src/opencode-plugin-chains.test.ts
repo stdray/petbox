@@ -718,6 +718,81 @@ test("context observation: an OUT-of-chain model observed in context still print
   }
 });
 
+test("context observation is consumed by one admission: a second prompt turn with no new observation neither switches nor claims an override; a fresh one restores both", async () => {
+  // Review P2 of wire-chain-agent-model-from-context: the observed model is the model of the
+  // LAST request; a manual /model switch between turns is invisible until that turn's first
+  // model request reaches the context hook. Deciding a second admission from the same
+  // observation would silently clobber the user's switch back to chain[0].
+  const { ctx, rec } = mockCtx({ sessionAgent: null, sessionModel: null, modelList: ALL_MODELS });
+  // The live v2.5.1 reading this test models: Session.Info keeps reporting agent:null/model:null
+  // even after the plugin's own switchModel (the mock's default get() would start echoing the
+  // switched model back, which is the explicit-report path, not this one).
+  (ctx.session as any).get = async () => ({ agent: null, model: null });
+  const lines: string[] = [];
+  const origError = console.error;
+  const prevDebug = process.env["PETBOX_CHAIN_DEBUG"];
+  delete process.env["PETBOX_CHAIN_DEBUG"];
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    const context = rec.hooks.get("context")!;
+    const prompt = rec.hooks.get("prompt")!;
+
+    // Turn 1: a fresh in-chain observation → the admission decides and resets to chain[0].
+    await context({ sessionID: "ses_stale", agent: "petbox-worker", model: { providerID: "other", id: "m2", variant: "high" } });
+    await prompt({ sessionID: "ses_stale" });
+    assert.deepEqual(rec.switches, [
+      { sessionID: "ses_stale", model: { providerID: "opencode-go", id: "m1", variant: "low" } },
+    ]);
+
+    // Turn 2 with NO new context observation: the record was consumed → no switch, no claim.
+    lines.length = 0;
+    await prompt({ sessionID: "ses_stale" });
+    assert.equal(rec.switches.length, 1, "a stale observation must not decide a second admission");
+    assert.ok(
+      !lines.some((l) => l.includes("manual override")),
+      `no override claim from a stale observation, got: ${lines.join(" | ")}`,
+    );
+
+    // A NEW in-chain observation (this turn's model request) restores governance.
+    await context({ sessionID: "ses_stale", agent: "petbox-worker", model: { providerID: "other", id: "m2", variant: "high" } });
+    await prompt({ sessionID: "ses_stale" });
+    assert.equal(rec.switches.length, 2, "a fresh observation governs the next admission again");
+    assert.deepEqual(rec.switches[1], {
+      sessionID: "ses_stale",
+      model: { providerID: "opencode-go", id: "m1", variant: "low" },
+    });
+
+    // A NEW out-of-chain observation (the user switched by hand and the next request used it)
+    // → INFO override, NO switch.
+    lines.length = 0;
+    await context({ sessionID: "ses_stale", agent: "petbox-worker", model: { providerID: "manual", id: "gpt-x" } });
+    await prompt({ sessionID: "ses_stale" });
+    assert.equal(rec.switches.length, 2, "an observed out-of-chain model is never reset to chain[0]");
+    const overrideLines = lines.filter((l) => l.includes("prompt manual override respected"));
+    assert.equal(overrideLines.length, 1, `exactly one override INFO line, got: ${lines.join(" | ")}`);
+    assert.ok(
+      overrideLines[0]!.includes("model=manual/gpt-x") && overrideLines[0]!.includes("ses_stale"),
+      `override line names session and model: ${overrideLines[0]}`,
+    );
+
+    // And that override observation is spent too: the next admission stays silent.
+    lines.length = 0;
+    await prompt({ sessionID: "ses_stale" });
+    assert.equal(rec.switches.length, 2);
+    assert.equal(
+      lines.filter((l) => l.includes("manual override")).length,
+      0,
+      `the override observation is consumed too, got: ${lines.join(" | ")}`,
+    );
+  } finally {
+    console.error = origError;
+    if (prevDebug !== undefined) process.env["PETBOX_CHAIN_DEBUG"] = prevDebug;
+  }
+});
+
 test("prompt hook debug: PETBOX_CHAIN_DEBUG logs the reset switch", async () => {
   const { ctx, rec } = mockCtx({
     sessionAgent: "petbox-worker",

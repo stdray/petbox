@@ -758,19 +758,39 @@ export async function registerOpencodeChainHooks(
   // or the retry event does not report — a session that explicitly names its agent/model
   // (`--agent petbox-worker --model …`) keeps taking the direct reading. A session whose agent
   // is still unknown is untouched, exactly as before (lookup only matches petbox-<slug>).
-  type ObservedChainSession = { agent?: string; model?: { providerID: string; id: string; variant?: string } };
+  // ONE ADMISSION PER OBSERVATION (review P2 of this card): a context observation describes the
+  // model of the LAST request, and a manual /model switch between two turns is invisible to the
+  // plugin until that turn's first model request reaches the context hook (prompt admission
+  // runs earlier). Deciding a second admission from the SAME observation would silently reset
+  // the user's fresh manual switch back to chain[0] — the exact clobber the manual-override
+  // promise forbids. So a record is CONSUMED by the prompt admission that decided on it
+  // (`consumed: true`) and only a NEW context observation makes the session's fallback usable
+  // again. With no fresh observation the prompt hook does not act and claims nothing (debug
+  // says why). The retry hook reads the record WITHOUT consuming it — there it is the model of
+  // the very request that just failed, which is exactly the evidence the retry decision needs.
+  type ObservedChainSession = {
+    agent?: string;
+    model?: { providerID: string; id: string; variant?: string };
+    consumed?: boolean;
+  };
   const observedBySession = new Map<string, ObservedChainSession>();
   const OBSERVED_SESSIONS_MAX = 512; // one opencode process sees many sessions; keep the map bounded
   const observeSession = (sessionID: unknown, agent: unknown, model: unknown): void => {
     if (typeof sessionID !== "string" || sessionID === "") return;
     const next: ObservedChainSession = { ...(observedBySession.get(sessionID) ?? {}) };
-    if (typeof agent === "string" && agent !== "") next.agent = agent;
+    let sawAnything = false;
+    if (typeof agent === "string" && agent !== "") {
+      next.agent = agent;
+      sawAnything = true;
+    }
     const ref = chainModelRefOf(model);
     if (ref !== null) {
       const variant = (model as Record<string, unknown>)["variant"];
       next.model = { ...ref, ...(typeof variant === "string" ? { variant } : {}) };
+      sawAnything = true;
     }
-    if (next.agent === undefined && next.model === undefined) return;
+    if (!sawAnything) return;
+    next.consumed = false; // a new model request is fresh evidence again
     // Re-insert to refresh insertion order, then evict the oldest entry past the cap.
     observedBySession.delete(sessionID);
     observedBySession.set(sessionID, next);
@@ -828,20 +848,33 @@ export async function registerOpencodeChainHooks(
     try {
       if (typeof ctx.session.get !== "function" || typeof event?.sessionID !== "string") return;
       const session = await ctx.session.get({ sessionID: event.sessionID });
-      // Fallback to what the context hook observed for this session (see the comment above).
-      const observed = observedBySession.get(event.sessionID);
-      const agent = session?.agent ?? session?.agentID ?? observed?.agent;
+      // Fallback to what the context hook observed for this session — ONLY while that
+      // observation is FRESH (not yet consumed by an earlier admission): deciding twice from one
+      // observation would clobber a manual /model switch made between the turns (see the
+      // ONE ADMISSION PER OBSERVATION note above).
+      const recorded = observedBySession.get(event.sessionID);
+      const fresh = recorded !== undefined && recorded.consumed !== true ? recorded : undefined;
+      const reportedAgent = session?.agent ?? session?.agentID;
+      const agent = reportedAgent ?? fresh?.agent;
       const entry = lookup(agent);
       if (!entry || entry.candidates.length === 0 || !triggersOf(entry).includes("user")) return;
-      const current = session?.model ?? observed?.model;
+      // This admission is about to decide for this chain-bound session: whatever the context
+      // hook observed is now spent for prompt purposes until the next model request.
+      if (fresh !== undefined) fresh.consumed = true;
+      const reportedModel = session?.model;
+      const current = chainModelRefOf(reportedModel) !== null ? reportedModel : fresh?.model;
       const currentRef = chainModelRefOf(current);
       if (currentRef === null) {
-        // Neither the report nor a context observation carried a model: the chain cannot be
-        // applied and this is NOT an override.
+        // Neither the report nor a FRESH context observation carried a model: the chain cannot
+        // be applied and this is NOT an override (nothing is claimed at INFO).
         if (process.env["PETBOX_CHAIN_DEBUG"]) {
           console.error(
             `[petbox-chains] prompt chain NOT applied session=${event.sessionID} agent=${String(agent)} ` +
-              `chain=${entry.chainId} — the session report carried no model (Session.Info.model is optional in opencode's schema) and the context hook has not observed one yet, ` +
+              `chain=${entry.chainId} — ${
+                recorded?.consumed === true && recorded.model !== undefined
+                  ? "the last context observation was consumed by an earlier admission and no fresh one has arrived since (a manual model switch between turns is invisible until the next model request): no fresh observation — chain not applied this turn"
+                  : "the session report carried no model (Session.Info.model is optional in opencode's schema) and the context hook has not observed one yet"
+              }, ` +
               `so the chain cannot tell a chain candidate from a manual switch; no claim made, no switch`,
           );
         }
@@ -894,14 +927,15 @@ export async function registerOpencodeChainHooks(
   // retries would change behavior the chain never promised to change).
   await ctx.session.hook("retry", async (event: any) => {
     try {
-      // Same context-observed fallback as the prompt hook: the retry event's own agent/model win
-      // when present, otherwise the last pair the context hook saw for this session is used.
-      const observed = observedBySession.get(event?.sessionID);
-      const agent = event?.agent ?? observed?.agent;
-      const failedModel = event?.model ?? observed?.model;
+      // Same context-observed fallback as the prompt hook, but NOT consumed: here the observed
+      // record IS the model of the request that just failed, which is the evidence this
+      // decision needs.
+      const recorded = observedBySession.get(event?.sessionID);
+      const agent = event?.agent ?? recorded?.agent;
+      const failedModel = event?.model ?? recorded?.model;
       if (process.env["PETBOX_CHAIN_DEBUG"]) {
         console.error(
-          `[petbox-chains] retry agent=${String(agent)} model=${failedModel?.providerID}/${failedModel?.id} error=${JSON.stringify(event?.error)} attempt=${String(event?.attempt)} known=${lookup(agent)?.chainId ?? "-"}`,
+          `[petbox-chains] retry agent=${String(agent)} model=${failedModel?.providerID ?? "-"}/${failedModel?.id ?? "-"} error=${JSON.stringify(event?.error)} attempt=${String(event?.attempt)} known=${lookup(agent)?.chainId ?? "-"}`,
         );
       }
       const entry = lookup(agent);

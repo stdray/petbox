@@ -1053,6 +1053,20 @@ arrives before its first model request) is a no-op for that one turn and chain-g
 the next user turn on; the INFO override line fires when the observed model is outside the
 chain.
 
+**One observation, one admission** (review P2 of the same card): a context observation
+describes the model of the **last request**, and a manual `/model` switch between two turns is
+invisible to the plugin until that turn's first model request reaches the context hook (prompt
+admission runs earlier). So the prompt hook **consumes** the record it decided on — the next
+user turn acts on nothing until a new context observation refreshes it (debug says
+`no fresh observation — chain not applied this turn`), and it makes **no** override claim from
+the stale model. Deciding twice from one observation would silently reset a fresh manual
+switch back to `chain[0]`, which the no-clobber promise above forbids. The **retry** hook is
+exempt (it reads the record without consuming it): there the observed model is the very
+request that just failed, which is exactly the evidence the retry decision needs. *Unmeasured:
+whether a live opencode v2.5.1 fills `Session.Info.model` after a TUI `/model` switch — the
+verification card measured an untouched session only; if it does, the direct reading wins and
+the window does not exist for that session.*
+
 ### Known limitation: synthetic prompts cannot be told apart from a user turn
 
 The prompt hook sees only **prompt admission** — there is no flag on it saying who authored the
