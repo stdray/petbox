@@ -590,6 +590,13 @@ export const PetboxPlugin: PluginV1 = async ({ client, directory }) => {
 //   - `ctx.session.hook("retry", …)` gives {sessionID, agent, model, error, attempt, decision}
 //     and the hook may REPLACE the decision ({retry:true, delay}) — including making a terminal
 //     failure retryable. It does NOT expose a model switch by itself.
+//   - `ctx.session.hook("context", …)` gives SessionContext (SessionRequest + agent + tools):
+//     {sessionID, agent, model:{providerID, id, variant?}, system, messages, …} right before
+//     every model request. This is the ONLY reliable source of the session's agent/model on a
+//     live opencode v2.5.1: a plain `opencode run` session reports `agent: null, model: null`
+//     in Session.Info (before and after a successful turn) and the prompt event carries no
+//     agent/model at all. Hence the context observer below (card
+//     wire-chain-agent-model-from-context).
 //   - `ctx.session.switchModel({sessionID, model:{providerID, id, variant}})` changes the model
 //     "used by subsequent requests" with NO same-provider restriction in type or docs — this is
 //     the cross-provider advance the chain needs.
@@ -740,14 +747,57 @@ export async function registerOpencodeChainHooks(
   const triggersOf = (entry: ChainRuntimeAgent): readonly string[] => entry.triggers ?? ["user", "retry"];
   const itemsOf = (entry: ChainRuntimeAgent) =>
     entry.candidates.map((c) => ({ model: `${c.providerID}/${c.id}`, ...(c.variant !== undefined ? { thinkingLevel: c.variant } : {}) }));
+  // WHERE agent/model COME FROM (card wire-chain-agent-model-from-context, measured live on
+  // opencode v2.5.1): the prompt hook's Session.Info report does NOT reliably carry them — a
+  // session created by a plain `opencode run` (no --agent/--model) reports `agent: null,
+  // model: null` before AND after a successful turn, and the prompt event itself is exactly
+  // ["sessionID","messageID","prompt","metadata","delivery"]. They ARE on the "context"
+  // hook event (SessionContext extends SessionRequest: sessionID + agent + model), which
+  // fires immediately before EVERY model request. So the hooks remember the last pair observed
+  // in "context" per session and use it ONLY as a fallback for what ctx.session.get() (prompt)
+  // or the retry event does not report — a session that explicitly names its agent/model
+  // (`--agent petbox-worker --model …`) keeps taking the direct reading. A session whose agent
+  // is still unknown is untouched, exactly as before (lookup only matches petbox-<slug>).
+  type ObservedChainSession = { agent?: string; model?: { providerID: string; id: string; variant?: string } };
+  const observedBySession = new Map<string, ObservedChainSession>();
+  const OBSERVED_SESSIONS_MAX = 512; // one opencode process sees many sessions; keep the map bounded
+  const observeSession = (sessionID: unknown, agent: unknown, model: unknown): void => {
+    if (typeof sessionID !== "string" || sessionID === "") return;
+    const next: ObservedChainSession = { ...(observedBySession.get(sessionID) ?? {}) };
+    if (typeof agent === "string" && agent !== "") next.agent = agent;
+    const ref = chainModelRefOf(model);
+    if (ref !== null) {
+      const variant = (model as Record<string, unknown>)["variant"];
+      next.model = { ...ref, ...(typeof variant === "string" ? { variant } : {}) };
+    }
+    if (next.agent === undefined && next.model === undefined) return;
+    // Re-insert to refresh insertion order, then evict the oldest entry past the cap.
+    observedBySession.delete(sessionID);
+    observedBySession.set(sessionID, next);
+    while (observedBySession.size > OBSERVED_SESSIONS_MAX) {
+      const oldest = observedBySession.keys().next().value;
+      if (oldest === undefined) break;
+      observedBySession.delete(oldest);
+    }
+  };
+  // The context hook is an OBSERVER only: it never mutates the request, so it is safe on every
+  // model request (primary, and the compaction/generate hooks are separate names and not read).
+  await ctx.session.hook("context", (event: any) => {
+    try {
+      observeSession(event?.sessionID, event?.agent, event?.model);
+    } catch {
+      /* best-effort: never break a model request */
+    }
+  });
   // POSITIVE evidence of "the session's current model" — the ONLY thing that may license the
   // word "override". BOTH Session.Info.agent AND Session.Info.model are OPTIONAL in opencode's
   // own schema (@opencode/schema Session.Info: `agent?`, `model?`), so an absent/empty model is
   // evidence of NOTHING: it is not a user switch, and calling it one printed a false
   // "manual override respected … OUT of chain" alarm on every prompt of an opencode build that
   // leaves the field unset (review P2 of card wire-chain-runtime-user-scope). With no model
-  // reference the chain still cannot be applied — exactly as before — but the hook makes no
-  // claim about WHY (one debug line, nothing at INFO).
+  // reference — neither in the report NOR observed in the context hook — the chain still
+  // cannot be applied, exactly as before, but the hook makes no claim about WHY (one debug
+  // line, nothing at INFO).
 
   // New user turn → decideRoute "user" → chain[0] (+ its variant). switchModel runs only when
   // the session's current model differs, so a plain chain[0] session costs one session.get on
@@ -778,16 +828,20 @@ export async function registerOpencodeChainHooks(
     try {
       if (typeof ctx.session.get !== "function" || typeof event?.sessionID !== "string") return;
       const session = await ctx.session.get({ sessionID: event.sessionID });
-      const entry = lookup(session?.agent ?? session?.agentID);
+      // Fallback to what the context hook observed for this session (see the comment above).
+      const observed = observedBySession.get(event.sessionID);
+      const agent = session?.agent ?? session?.agentID ?? observed?.agent;
+      const entry = lookup(agent);
       if (!entry || entry.candidates.length === 0 || !triggersOf(entry).includes("user")) return;
-      const current = session?.model;
+      const current = session?.model ?? observed?.model;
       const currentRef = chainModelRefOf(current);
       if (currentRef === null) {
-        // The report carried no model: the chain cannot be applied and this is NOT an override.
+        // Neither the report nor a context observation carried a model: the chain cannot be
+        // applied and this is NOT an override.
         if (process.env["PETBOX_CHAIN_DEBUG"]) {
           console.error(
-            `[petbox-chains] prompt chain NOT applied session=${event.sessionID} agent=${String(session?.agent ?? session?.agentID)} ` +
-              `chain=${entry.chainId} — the session report carried no model (Session.Info.model is optional in opencode's schema), ` +
+            `[petbox-chains] prompt chain NOT applied session=${event.sessionID} agent=${String(agent)} ` +
+              `chain=${entry.chainId} — the session report carried no model (Session.Info.model is optional in opencode's schema) and the context hook has not observed one yet, ` +
               `so the chain cannot tell a chain candidate from a manual switch; no claim made, no switch`,
           );
         }
@@ -800,7 +854,7 @@ export async function registerOpencodeChainHooks(
         // Positive evidence: the session DOES report a model, and it is not one of this
         // chain's candidates → this really is a manual override, said at INFO (always on).
         console.error(
-          `[petbox-chains] prompt manual override respected session=${event.sessionID} agent=${String(session?.agent ?? session?.agentID)} ` +
+          `[petbox-chains] prompt manual override respected session=${event.sessionID} agent=${String(agent)} ` +
             `model=${currentRef.providerID}/${currentRef.id} chain=${entry.chainId} — the session is OUT of ` +
             `chain:${entry.chainId} (its current model is not one of that chain's candidates): it is left as the user set ` +
             `it, the chain does not reset it to the first candidate and does not advance it on retry; put the session back ` +
@@ -820,7 +874,7 @@ export async function registerOpencodeChainHooks(
       if (!same) {
         if (process.env["PETBOX_CHAIN_DEBUG"]) {
           console.error(
-            `[petbox-chains] prompt reset session=${event.sessionID} agent=${String(session?.agent ?? session?.agentID)} ` +
+            `[petbox-chains] prompt reset session=${event.sessionID} agent=${String(agent)} ` +
               `to ${candidate.providerID}/${candidate.id}${candidate.variant !== undefined ? ` variant=${candidate.variant}` : ""}`,
           );
         }
@@ -840,17 +894,23 @@ export async function registerOpencodeChainHooks(
   // retries would change behavior the chain never promised to change).
   await ctx.session.hook("retry", async (event: any) => {
     try {
+      // Same context-observed fallback as the prompt hook: the retry event's own agent/model win
+      // when present, otherwise the last pair the context hook saw for this session is used.
+      const observed = observedBySession.get(event?.sessionID);
+      const agent = event?.agent ?? observed?.agent;
+      const failedModel = event?.model ?? observed?.model;
       if (process.env["PETBOX_CHAIN_DEBUG"]) {
         console.error(
-          `[petbox-chains] retry agent=${String(event?.agent)} model=${event?.model?.providerID}/${event?.model?.id} error=${JSON.stringify(event?.error)} attempt=${String(event?.attempt)} known=${lookup(event?.agent)?.chainId ?? "-"}`,
+          `[petbox-chains] retry agent=${String(agent)} model=${failedModel?.providerID}/${failedModel?.id} error=${JSON.stringify(event?.error)} attempt=${String(event?.attempt)} known=${lookup(agent)?.chainId ?? "-"}`,
         );
       }
-      const entry = lookup(event?.agent);
+      const entry = lookup(agent);
       if (!entry || entry.candidates.length === 0 || !triggersOf(entry).includes("retry")) return;
       if (!isRetryableChainError(event.error ?? {})) return;
-      // Same positive-evidence rule as the prompt hook above: an absent event.model is NOT an
-      // override — the chain simply cannot advance (it never could), and nothing is claimed.
-      const failedRef = chainModelRefOf(event?.model);
+      // Same positive-evidence rule as the prompt hook above: an absent model (in the event AND
+      // in any context observation) is NOT an override — the chain simply cannot advance (it
+      // never could), and nothing is claimed.
+      const failedRef = chainModelRefOf(failedModel);
       if (failedRef === null) return;
       const failedIdx = entry.candidates.findIndex(
         (c) => c.providerID === failedRef.providerID && c.id === failedRef.id,
@@ -860,7 +920,7 @@ export async function registerOpencodeChainHooks(
         // this session's chain → the session is out of the chain, said at INFO, and the chain
         // does not advance it — opencode's own retry decision stands untouched.
         console.error(
-          `[petbox-chains] retry manual override respected session=${String(event?.sessionID)} agent=${String(event?.agent)} ` +
+          `[petbox-chains] retry manual override respected session=${String(event?.sessionID)} agent=${String(agent)} ` +
             `model=${failedRef.providerID}/${failedRef.id} chain=${entry.chainId} — the session is OUT of ` +
             `chain:${entry.chainId} (the failing model is not one of that chain's candidates): the chain does not advance it; ` +
             `opencode's own retry decision stands`,
@@ -870,7 +930,7 @@ export async function registerOpencodeChainHooks(
       const items = itemsOf(entry);
       const pick = decideRoute(items, {
         reason: "retry",
-        failed: { model: `${event.model.providerID}/${event.model.id}` },
+        failed: { model: `${failedRef.providerID}/${failedRef.id}` },
       });
       const pickIdx = items.indexOf(pick as any);
       if (pickIdx <= failedIdx) return;

@@ -986,10 +986,15 @@ npx petbox-wire model set orchestrator chain:fast --agent opencode
   is the name the rendered file carries (`name: petbox-orchestrator`);
 - nothing in the chain runtime treats the primary agent specially: `chain[0]` resets on a new
   user turn and the retry hook advances it on a candidate-local failure, same as for a subagent
-  role. **Caveat (see the manual-override section below):** this relies on opencode reporting
-  the session's `agent` (`petbox-orchestrator`) and `model` in `Session.Info` — both fields are
-  optional in opencode's schema and a live opencode was not measured; if `agent` is absent the
-  hooks simply do not act on that session, if `model` is absent the chain is not applied and
+  role. **Where `agent`/`model` come from (see the manual-override section below):** opencode
+  does not reliably report them on the session — a live opencode **v2.5.1** session created
+  without `--agent`/`--model` reports `agent: null, model: null` before AND after a successful
+  turn, and the prompt event carries neither field. The **`context` hook** (fires immediately
+  before every model request; carries `{sessionID, agent, model}`) is the reliable source: the
+  chain hooks remember the last observed pair per session and fall back to it whenever the
+  session report / retry event reports nothing. A session whose agent is still unknown (no
+  report and no observation yet — e.g. the very first prompt of a brand-new session, which is
+  admitted before its first model request) is left untouched; with no model evidence at all
   nothing is claimed about an override.
 
 An atom profile (`~/.petbox/profiles/<name>.json`) can record the preference
@@ -1019,23 +1024,34 @@ the plugin prints to stderr, with no env var required:
 (and the matching `retry manual override respected …` line when an out-of-chain model fails).
 Set `PETBOX_CHAIN_DEBUG=1` for the extra setup/reset lines.
 
-**The override line is printed only on positive evidence** — when the session report actually
-**carried a model** and that model is not one of the chain's candidates. Both
-`Session.Info.agent` and `Session.Info.model` are **optional** in opencode's own schema
-(`@opencode/schema`, `Session.Info`: `agent?`, `model?`), and an absent field is evidence of
-nothing:
+**The override line is printed only on positive evidence** — when the session's model is
+actually known (**reported** by the session report, or **observed** in the `context` hook) and
+that model is not one of the chain's candidates. Both `Session.Info.agent` and
+`Session.Info.model` are **optional** in opencode's own schema (`@opencode/schema`,
+`Session.Info`: `agent?`, `model?`), and a live opencode v2.5.1 leaves them `null` on a session
+created without `--agent`/`--model` — so an absent field is evidence of nothing:
 
-- no `model` in the report → the chain cannot be applied (unchanged behaviour: no switch, the
-  retry hook does not advance either) and the plugin makes **no claim** about why — no
-  `manual override …` line at INFO; `PETBOX_CHAIN_DEBUG=1` prints the honest
-  `prompt chain NOT applied … the session report carried no model …` instead;
-- no `agent` (or an agent that is not an emitted `petbox-<slug>`) → the hooks do not act on
-  that session at all, silently, exactly as before.
+- no `model` anywhere (neither reported nor observed in `context` yet) → the chain cannot be
+  applied (unchanged behaviour: no switch, the retry hook does not advance either) and the
+  plugin makes **no claim** about why — no `manual override …` line at INFO;
+  `PETBOX_CHAIN_DEBUG=1` prints the honest `prompt chain NOT applied … carried no model …`
+  instead;
+- no `agent` anywhere (or an agent that is not an emitted `petbox-<slug>`) → the hooks do not
+  act on that session at all, silently, exactly as before.
 
-**Not verified against a live opencode**: every statement above about which fields opencode
-fills comes from the shipped schema/types and the plugin's own mock-context tests. If a given
-opencode build omits `Session.Info.model`, chains are inert there (as they always were) and the
-only way to see it is the debug line — not a false "override" alarm.
+**Where `agent`/`model` actually come from** (card `wire-chain-agent-model-from-context`,
+measured live — see `wire-live-opencode-verification`): the prompt event itself is exactly
+`["sessionID","messageID","prompt","metadata","delivery"]` and a plain `opencode run`
+session's `Session.Info` reports `agent: null, model: null` throughout, while the **`context`**
+hook carries the real pair (`agent: "build"`, `model: {providerID, id}`). The chain hooks
+therefore keep an observer on the `context` hook, remember the last observed pair per session,
+and use it **only as a fallback** for what the session report / retry event does not report —
+a session created with an explicit `--agent petbox-worker --model …` still reports both fields
+and is chain-governed from its very first prompt (verified live: reset to `chain[0]` and the
+manual-override INFO line both observed). A session with no observation yet (its first prompt
+arrives before its first model request) is a no-op for that one turn and chain-governed from
+the next user turn on; the INFO override line fires when the observed model is outside the
+chain.
 
 ### Known limitation: synthetic prompts cannot be told apart from a user turn
 

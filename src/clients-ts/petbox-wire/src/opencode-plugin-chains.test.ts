@@ -19,7 +19,7 @@ type Recorded = {
 
 function mockCtx(opts: {
   sessionModel?: any;
-  sessionAgent?: string;
+  sessionAgent?: any;
   modelList?: unknown;
 }): { ctx: ChainHookContext; rec: Recorded } {
   // Mutable session model: switchModel updates it (like opencode), setSessionModel simulates
@@ -42,7 +42,13 @@ function mockCtx(opts: {
         rec.switches.push(input);
         sessionModel = input.model;
       },
-      get: async () => ({ agent: opts.sessionAgent ?? "petbox-worker", model: sessionModel }),
+      // `sessionAgent: null` / `sessionModel: null` are REAL opencode v2.5.1 readings (a plain
+      // `opencode run` reports agent:null, model:null) — pass them through verbatim instead of
+      // defaulting; an ABSENT sessionAgent key keeps the historical "petbox-worker" default.
+      get: async () => ({
+        agent: "sessionAgent" in opts ? opts.sessionAgent : "petbox-worker",
+        model: sessionModel,
+      }),
     },
     model: {
       list: async () => (opts.modelList === undefined ? [] : opts.modelList),
@@ -601,6 +607,114 @@ test("v2 setup: a throwing hook registration is loud (stderr + wire.log) and the
     else process.env["USERPROFILE"] = prevUserProfile;
     rmSync(home, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
+  }
+});
+
+test("context observation: a session whose Session.Info reports agent:null/model:null is governed from the pair the context hook observed", async () => {
+  // Measured live on opencode v2.5.1 (card wire-live-opencode-verification): a plain
+  // `opencode run` session reports `agent: null, model: null` before AND after a successful
+  // turn, and the prompt event carries no agent/model at all. The context hook (before every
+  // model request) carries both.
+  const { ctx, rec } = mockCtx({ sessionAgent: null, sessionModel: null, modelList: ALL_MODELS });
+  const lines: string[] = [];
+  const origError = console.error;
+  const prevDebug = process.env["PETBOX_CHAIN_DEBUG"];
+  delete process.env["PETBOX_CHAIN_DEBUG"];
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    const context = rec.hooks.get("context");
+    assert.ok(context !== undefined, "chain hooks register a context observer");
+
+    // Before any observation: the session is untouched and nothing is claimed about an override.
+    await rec.hooks.get("prompt")!({ sessionID: "ses_ctx" });
+    assert.equal(rec.switches.length, 0, "no pair observed yet → no-op, exactly as before");
+    assert.ok(
+      !lines.some((l) => l.includes("manual override")),
+      `no override claim without any model evidence, got: ${lines.join(" | ")}`,
+    );
+
+    // A model request happened: the context hook observed the real pair for this session.
+    await context!({ sessionID: "ses_ctx", agent: "petbox-worker", model: { providerID: "other", id: "m2", variant: "high" } });
+
+    // The next user turn: the prompt hook falls back to that pair and resets to chain[0].
+    await rec.hooks.get("prompt")!({ sessionID: "ses_ctx" });
+    assert.deepEqual(rec.switches, [
+      { sessionID: "ses_ctx", model: { providerID: "opencode-go", id: "m1", variant: "low" } },
+    ]);
+    assert.ok(
+      !lines.some((l) => l.includes("manual override")),
+      `a chain-governed session must not print an override line, got: ${lines.join(" | ")}`,
+    );
+  } finally {
+    console.error = origError;
+    if (prevDebug !== undefined) process.env["PETBOX_CHAIN_DEBUG"] = prevDebug;
+  }
+});
+
+test("context observation: the retry hook falls back to the observed pair (no-op before it, advance after)", async () => {
+  const { ctx, rec } = mockCtx({ sessionAgent: null, sessionModel: null, modelList: ALL_MODELS });
+  await registerOpencodeChainHooks(ctx, RUNTIME);
+  const context = rec.hooks.get("context")!;
+
+  // No observation yet: the event carries no agent/model → untouched decision, no switch.
+  const before: any = {
+    sessionID: "ses_ctx_retry",
+    error: { status: 429, message: "slow down" },
+    attempt: 1,
+    decision: { retry: false, delay: 5000 },
+  };
+  await rec.hooks.get("retry")!(before);
+  assert.equal(rec.switches.length, 0);
+  assert.deepEqual(before.decision, { retry: false, delay: 5000 });
+
+  // The failed attempt's model request was observed in context → the retry advances the chain.
+  await context({
+    sessionID: "ses_ctx_retry",
+    agent: "petbox-worker",
+    model: { providerID: "opencode-go", id: "m1" },
+  });
+  const after: any = {
+    sessionID: "ses_ctx_retry",
+    error: { status: 429, message: "slow down" },
+    attempt: 2,
+    decision: { retry: false },
+  };
+  await rec.hooks.get("retry")!(after);
+  assert.deepEqual(rec.switches, [
+    { sessionID: "ses_ctx_retry", model: { providerID: "other", id: "m2", variant: "high" } },
+  ]);
+  assert.deepEqual(after.decision, { retry: true, delay: 0 });
+});
+
+test("context observation: an OUT-of-chain model observed in context still prints the INFO override, no switch", async () => {
+  const { ctx, rec } = mockCtx({ sessionAgent: null, sessionModel: null, modelList: ALL_MODELS });
+  const lines: string[] = [];
+  const origError = console.error;
+  const prevDebug = process.env["PETBOX_CHAIN_DEBUG"];
+  delete process.env["PETBOX_CHAIN_DEBUG"];
+  console.error = (...args: unknown[]) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await registerOpencodeChainHooks(ctx, RUNTIME);
+    await rec.hooks.get("context")!({
+      sessionID: "ses_ctx_override",
+      agent: "petbox-worker",
+      model: { providerID: "manual", id: "gpt-x" },
+    });
+    await rec.hooks.get("prompt")!({ sessionID: "ses_ctx_override" });
+  } finally {
+    console.error = origError;
+    if (prevDebug !== undefined) process.env["PETBOX_CHAIN_DEBUG"] = prevDebug;
+  }
+  assert.equal(rec.switches.length, 0, "an out-of-chain model is left where the user put it");
+  const line = lines.find((l) => l.includes("prompt manual override respected"));
+  assert.ok(line !== undefined, `expected the INFO override line, got: ${lines.join(" | ")}`);
+  for (const needle of ["ses_ctx_override", "agent=petbox-worker", "model=manual/gpt-x", "chain=fast"]) {
+    assert.ok(line.includes(needle), `the override line must carry ${needle}: ${line}`);
   }
 });
 
