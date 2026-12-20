@@ -676,8 +676,18 @@ export async function registerOpencodeChainHooks(
   let variantsByModel: ReadonlyMap<string, ReadonlySet<string>> | null = null;
   if (typeof ctx.model?.list === "function") {
     try {
-      const models = (await ctx.model.list()) as any[];
-      if (Array.isArray(models)) {
+      // opencode v2.5+ returns an OBJECT ({location, data: Model.Info[]}) from
+      // ctx.model.list(); earlier builds returned the bare array. Accept both, and ONLY
+      // both: anything else (null, {}, {data: "nope"}) stays loud "unreadable" rather
+      // than silently skipping variant validation. Same normalization as skill.list()
+      // below (out / out.data).
+      const raw: unknown = await ctx.model.list();
+      const models: any[] | null = Array.isArray(raw)
+        ? (raw as any[])
+        : raw !== null && typeof raw === "object" && Array.isArray((raw as any).data)
+          ? ((raw as any).data as any[])
+          : null;
+      if (models !== null) {
         const map = new Map<string, ReadonlySet<string>>();
         for (const m of models) {
           if (typeof m?.providerID !== "string" || typeof m?.id !== "string") continue;
@@ -691,7 +701,7 @@ export async function registerOpencodeChainHooks(
         variantsByModel = map;
       } else {
         console.error(
-          `[petbox-chains] model list UNREADABLE — ctx.model.list() returned ${models === null ? "null" : typeof models} instead of an array; candidate variants pass through unvalidated.`,
+          `[petbox-chains] model list UNREADABLE — ctx.model.list() returned ${raw === null ? "null" : typeof raw} instead of an array (or an object carrying one in .data); candidate variants pass through unvalidated.`,
         );
       }
     } catch (err) {

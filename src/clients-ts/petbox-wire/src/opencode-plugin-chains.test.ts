@@ -20,7 +20,7 @@ type Recorded = {
 function mockCtx(opts: {
   sessionModel?: any;
   sessionAgent?: string;
-  modelList?: any[];
+  modelList?: unknown;
 }): { ctx: ChainHookContext; rec: Recorded } {
   // Mutable session model: switchModel updates it (like opencode), setSessionModel simulates
   // a manual user switch between turns.
@@ -45,7 +45,7 @@ function mockCtx(opts: {
       get: async () => ({ agent: opts.sessionAgent ?? "petbox-worker", model: sessionModel }),
     },
     model: {
-      list: async () => opts.modelList ?? [],
+      list: async () => (opts.modelList === undefined ? [] : opts.modelList),
     },
   };
   return { ctx, rec };
@@ -206,6 +206,93 @@ test("model list unreadable (list throws): one loud pass-through line, variants 
     0,
     "pass-through must not report drops",
   );
+});
+
+test("model list shape: bare array AND opencode v2.5 {location, data} object both restore the variant-DROPPED guard", async () => {
+  const declared = [
+    { providerID: "opencode-go", id: "m1", variants: [] },
+    { providerID: "other", id: "m2", variants: [{ id: "medium" }] }, // "high" NOT declared
+    { providerID: "opencode-go", id: "m3", variants: [] },
+  ];
+  const shapes: Array<[string, unknown]> = [
+    ["array", declared],
+    // observed live on opencode v2.5.1: isArray:false, keys ["location","data"]
+    ["object {location, data}", { location: { directory: "/repo" }, data: declared }],
+  ];
+  for (const [label, modelList] of shapes) {
+    const { ctx, rec } = mockCtx({ modelList });
+    const lines: string[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      await registerOpencodeChainHooks(ctx, RUNTIME);
+    } finally {
+      console.error = origError;
+    }
+    assert.equal(
+      lines.filter((l) => l.includes("model list UNREADABLE")).length,
+      0,
+      `${label}: a readable list must not log UNREADABLE, got: ${lines.join(" | ")}`,
+    );
+    const event: any = {
+      sessionID: "s",
+      agent: "petbox-worker",
+      model: { providerID: "opencode-go", id: "m1", variant: "low" },
+      error: { status: 404 },
+      attempt: 1,
+      decision: { retry: false },
+    };
+    await rec.hooks.get("retry")!(event);
+    // m2's undeclared variant "high" is DROPPED: the switch carries no variant key.
+    assert.deepEqual(
+      rec.switches,
+      [{ sessionID: "s", model: { providerID: "other", id: "m2" } }],
+      `${label}: variant-DROPPED guard must shape the switch`,
+    );
+    const drops = lines.filter((l) => l.includes("[petbox-chains]") && l.includes("variant DROPPED"));
+    assert.equal(drops.length, 2, `${label}: one drop line per dropped candidate, got: ${lines.join(" | ")}`);
+  }
+});
+
+test("model list unreadable (garbage shape): loud UNREADABLE line, variants pass through unvalidated", async () => {
+  const garbageShapes: Array<[string, unknown]> = [
+    ["empty object", {}],
+    ["object with non-array data", { data: "not-an-array" }],
+    ["null", null],
+    ["number", 42],
+  ];
+  for (const [label, modelList] of garbageShapes) {
+    const { ctx, rec } = mockCtx({
+      sessionModel: { providerID: "other", id: "m2", variant: "high" },
+      modelList,
+    });
+    const lines: string[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => {
+      lines.push(args.map(String).join(" "));
+    };
+    try {
+      await registerOpencodeChainHooks(ctx, RUNTIME);
+      await rec.hooks.get("prompt")!({ sessionID: `ses_garbage_${label}` });
+    } finally {
+      console.error = origError;
+    }
+    // Pass-through: the first candidate keeps its declared variant.
+    assert.deepEqual(
+      rec.switches,
+      [{ sessionID: `ses_garbage_${label}`, model: { providerID: "opencode-go", id: "m1", variant: "low" } }],
+      `${label}: unreadable list must pass candidates through unchanged`,
+    );
+    const unreadable = lines.filter((l) => l.includes("[petbox-chains] model list UNREADABLE"));
+    assert.equal(unreadable.length, 1, `${label}: exactly one unreadable-list line, got: ${lines.join(" | ")}`);
+    assert.equal(
+      lines.filter((l) => l.includes("variant DROPPED")).length,
+      0,
+      `${label}: pass-through must not report drops`,
+    );
+  }
 });
 
 test("lookup: only emitted petbox-<slug> names match — bare role names never switch or touch the decision", async () => {
