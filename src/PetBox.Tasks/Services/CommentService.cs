@@ -453,6 +453,26 @@ public sealed class CommentService : ICommentService
 		return ToView(row, tags);
 	}
 
+	public async Task<CommentView?> GetBySlugAsync(
+		string projectKey, string nodeId, string slug, CancellationToken ct = default)
+	{
+		// Normalize the address exactly as the WRITE that stored it did (CommentSlug.Validate: trim +
+		// lowercase), so the spelling a body quotes — `[[#My-Slug]]` — reaches the row held as
+		// `my-slug`. An invalid shape is the same ArgumentException a write would refuse with, not a
+		// silent "not found": the caller can then tell a typo from a missing comment.
+		var normalized = CommentSlug.Validate(slug);
+		using var ctx = _factory.NewEnsuredConnection(projectKey);
+		// No board predicate on purpose: a NodeId names ONE node project-wide, so `(NodeId, Slug)` is
+		// already the narrowest key — the same identity the per-node uniqueness check is written
+		// against (comment-slug-and-refs). `ActiveTo == null` is what makes a deleted comment's
+		// address stop resolving; the address is write-once, so no other active row can hold it.
+		var row = await ctx.GetTable<CommentRow>()
+			.FirstOrDefaultAsync(c => c.NodeId == nodeId && c.Slug == normalized && c.ActiveTo == null, ct);
+		if (row is null) return null;
+		var tags = await TagsForAsync(ctx, row.Board, ct);
+		return ToView(row, tags);
+	}
+
 	// ── low-ceremony single-write door (board UI) ──────────────────────────────────────
 
 	public async Task<CommentUpsertResult> AddAsync(

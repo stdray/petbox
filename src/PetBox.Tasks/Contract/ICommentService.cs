@@ -44,6 +44,16 @@ public interface ICommentService
 	// addressed single read that completes the uniform-entity matrix (mirrors memory_get).
 	Task<CommentView?> GetAsync(string projectKey, string id, CancellationToken ct = default);
 
+	// One active comment by its human-readable ADDRESS inside its owning node (work
+	// comments-get-slug-addressing) — the `(node, slug)` form comments_get accepts beside the
+	// comment id, so a body's `[[#slug]]` mention is readable without a search + manual match.
+	// `nodeId` is the ALREADY-RESOLVED 32-hex owner (the adapter resolves the uniform node ref —
+	// ITasksService never enters this module); `slug` is normalized here exactly as a WRITE
+	// normalizes it (CommentSlug.Validate: trim + lowercase), so `[[#My-Slug]]` finds `my-slug`.
+	// Uniqueness of (node, slug) is per owning node among its ACTIVE comments (checked on write),
+	// so at most one row answers; null when there is none (the caller decides if that is an error).
+	Task<CommentView?> GetBySlugAsync(string projectKey, string nodeId, string slug, CancellationToken ct = default);
+
 	// Add a comment under a node. parentId (a comment Key) makes it a reply; it must be an
 	// active comment under the SAME (board, nodeId), else the call is rejected. New Key.
 	// Retained as the low-ceremony single-write door the board UI uses (comments_upsert is the
