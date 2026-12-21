@@ -213,7 +213,7 @@ static class McpNodeAddressFilter
 			"tasks_upsert" => await UpsertAsync(args, tasks, candidates, board, needProject, needBoard, ct),
 			"comments_upsert" => await CommentsUpsertAsync(request, args, tasks, candidates, board, needProject, needBoard, ct),
 			"comments_search" => await CommentsSearchAsync(args, tasks, candidates, board, ct),
-			"comments_get" => await CommentsGetAsync(request, args, candidates, ct),
+			"comments_get" => await CommentsGetAsync(request, args, tasks, candidates, board, ct),
 			"comments_delete" => await CommentsDeleteAsync(request, args, tasks, candidates, board, needProject, needBoard, ct),
 			_ => Decision.None,
 		};
@@ -362,21 +362,36 @@ static class McpNodeAddressFilter
 		return ProjectOnly("node", node, projects, candidates, hits);
 	}
 
-	// comments_get: `id` → the PROJECT only (the tool has no board parameter at all).
+	// comments_get: the PROJECT only — neither address form names a board. The `id` form names its
+	// project through the comment row; the `(node, slug)` form (comments-get-slug-addressing) names
+	// it through `node`, the same read comments_search does (the slug adds nothing to the question —
+	// it lives under that node). The tool's own `board` is optional by design — it scopes the NODE
+	// REF resolution, never a store lookup — so `needBoard` is already false by the schema gate and
+	// this method must never inject one.
 	static async Task<Decision> CommentsGetAsync(
 		RequestContext<CallToolRequestParams> request, IDictionary<string, JsonElement>? args,
-		IReadOnlyList<string> candidates, CancellationToken ct)
+		ITasksService tasks, IReadOnlyList<string> candidates, string? board, CancellationToken ct)
 	{
-		var id = Text(args, "id");
-		if (id is null) return Decision.None;
-		var comments = request.Services?.GetService<ICommentService>();
-		if (comments is null) return Decision.None;
+		if (Text(args, "id") is { } id)
+		{
+			var comments = request.Services?.GetService<ICommentService>();
+			if (comments is null) return Decision.None;
 
-		var projects = new List<string>();
-		foreach (var candidate in candidates)
-			if (await comments.GetAsync(candidate, id, ct) is not null) projects.Add(candidate);
+			var projects = new List<string>();
+			foreach (var candidate in candidates)
+				if (await comments.GetAsync(candidate, id, ct) is not null) projects.Add(candidate);
 
-		return ProjectOnly("comment", id, projects, candidates, []);
+			return ProjectOnly("comment", id, projects, candidates, []);
+		}
+
+		// The `(node, slug)` form: only `node` can name a project. `board`, when the caller sent one,
+		// narrows the lookup — it is the board that node slug is meant to resolve on.
+		var node = Text(args, "node");
+		if (node is null) return Decision.None;   // the tool's own "id or (node, slug) is required"
+
+		var hits = await NodeHitsAsync(tasks, candidates, [node], board, ct);
+		var nodeProjects = hits.Select(h => h.Project).Distinct(StringComparer.Ordinal).ToList();
+		return ProjectOnly("node", node, nodeProjects, candidates, hits);
 	}
 
 	// comments_delete: `id` → project AND board. The comment names its owning NodeId; the board is

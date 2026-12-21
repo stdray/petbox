@@ -919,7 +919,7 @@
       "post": {
         "operationId": "comments_get",
         "summary": "Get one comment in full",
-        "description": "Return ONE comment in FULL by its id (the addressed single read; mirrors memory_get/tasks_node_get). A missing/deleted id is a not-found ERROR (never a bare null \u2014 a declared outputSchema demands structured content, so the error rides the isError channel). The body is COMPLETE by default; the uniform bodyLen knob still applies. \u0060includeUrl\u0060 adds an absolute \u0060url\u0060 \u2014 the owner node\u0027s page plus this comment\u0027s \u0060#comment-{id}\u0060 anchor. Requires tasks:read.",
+        "description": "Return ONE comment in FULL by ONE of two PEER address forms (the addressed single read; mirrors memory_get/tasks_node_get): \u0060id\u0060 \u2014 the comment\u0027s 32-hex id \u2014 OR the pair \u0060node\u0060 \u002B \u0060slug\u0060, where \u0060node\u0060 is the owning node as a node reference \u2014 its slug key or its 32-hex NodeId, both accepted \u2014 and \u0060slug\u0060 is the comment\u0027s human-readable address within that node, the thing a body quotes as \u0060[[#slug]]\u0060 (normalized exactly as a write normalized it: trim \u002B lowercase, so \u0060[[#My-Slug]]\u0060 finds \u0060my-slug\u0060). The two forms are MUTUALLY EXCLUSIVE and exactly one is needed: \u0060id\u0060 alone, or \u0060node\u0060 \u002B \u0060slug\u0060. Sending both, sending neither, or sending only half of the slug pair (\u0060node\u0060 without \u0060slug\u0060, or \u0060slug\u0060 without \u0060node\u0060) is REFUSED with a message naming the alternatives \u2014 never answered as a not-found. \u0060board\u0060 is optional, exactly as on comments_search: with it the \u0060node\u0060 slug resolves on that board; without it the slug resolves PROJECT-WIDE and must be unambiguous (a slug on 2\u002B boards is an error naming them \u2014 pass the NodeId then). A comment that is not there \u2014 a missing/deleted id, or no ACTIVE comment carrying that slug under that node \u2014 is a not-found ERROR (never a bare null or an empty answer: a declared outputSchema demands structured content, so the error rides the isError channel). The body is COMPLETE by default; the uniform bodyLen knob still applies. \u0060includeUrl\u0060 adds an absolute \u0060url\u0060 \u2014 the owner node\u0027s page plus this comment\u0027s \u0060#comment-{id}\u0060 anchor, the SAME anchor however the comment was addressed (the slug does not replace it). Requires tasks:read.",
         "tags": [
           "comments"
         ],
@@ -937,7 +937,52 @@
                         "type": "string"
                       },
                       "id": {
-                        "type": "string"
+                        "description": "A comment\u0027s 32-hex id \u2014 the first of the two address forms. Mutually exclusive with the \u0060node\u0060 \u002B \u0060slug\u0060 pair: send ONE form, not both. Omit it and pass \u0060node\u0060 \u002B \u0060slug\u0060 to read the comment by its human-readable address instead.",
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "node": {
+                        "description": "The owning node of the comment you are addressing by \u0060slug\u0060 \u2014 a node reference: its slug key or its 32-hex NodeId, both accepted. The slug resolves on \u0060board\u0060 when \u0060board\u0060 is given; when \u0060board\u0060 is omitted it resolves project-wide and must be unambiguous (2\u002B boards sharing the slug is an error naming them \u2014 pass the NodeId then). Needs \u0060slug\u0060; mutually exclusive with \u0060id\u0060.",
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "slug": {
+                        "description": "The comment\u0027s human-readable address WITHIN its owning node \u2014 what a body quotes as \u0060[[#slug]]\u0060 (unique per owning node, not globally). Normalized exactly as it was written (trim \u002B lowercase), so \u0060[[#My-Slug]]\u0060 finds \u0060my-slug\u0060. Needs \u0060node\u0060; mutually exclusive with \u0060id\u0060.",
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "board": {
+                        "description": "Board the \u0060node\u0060 slug resolves on (optional, as on comments_search). Omit it and the node slug resolves project-wide, which must then be unambiguous. Ignored by the \u0060id\u0060 form.",
+                        "default": null,
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       },
                       "bodyLen": {
                         "description": "Body length knob (uniform contract): omitted = the FULL body (this is the pointed full read); 0 = no body; N\u003E0 = the first N chars (\u0022\u2026\u0022 when cut); -1 = the full body.",
@@ -958,8 +1003,7 @@
                       }
                     },
                     "required": [
-                      "projectKey",
-                      "id"
+                      "projectKey"
                     ]
                   }
                 },

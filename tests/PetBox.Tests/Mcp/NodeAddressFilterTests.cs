@@ -143,7 +143,7 @@ public sealed class NodeAddressFilterFixture : IAsyncLifetime
 		{
 			projectKey = Home,
 			board = "work",
-			items = new[] { new { node = AlphaId, author = "fixture", body = "the alpha comment" } },
+			items = new[] { new { node = AlphaId, author = "fixture", body = "the alpha comment", slug = "fixture-seg" } },
 		});
 		CommentId = comment.StructuredContent!.Value.GetProperty("added")[0].GetProperty("id").GetString()!;
 	}
@@ -461,7 +461,8 @@ public sealed class NodeAddressFilterTests : IClassFixture<NodeAddressFilterFixt
 
 	// ── leg 1: the comment verbs ──────────────────────────────────────────────────────────────
 
-	// A comment id names its project (comments_get takes no board at all).
+	// A comment id names its project (the `id` form needs no board, and comments_get's own `board` is
+	// optional — it scopes the node-ref resolution of the OTHER address form, never a store lookup).
 	[Fact]
 	public async Task CommentsGet_ById_DerivesTheProject()
 	{
@@ -470,6 +471,18 @@ public sealed class NodeAddressFilterTests : IClassFixture<NodeAddressFilterFixt
 		result.IsError.Should().NotBe(true, Text(result));
 		result.StructuredContent!.Value.GetProperty("id").GetString().Should().Be(_fx.CommentId);
 		result.StructuredContent!.Value.GetProperty("nodeId").GetString().Should().Be(_fx.AlphaId);
+	}
+
+	// comments-get-slug-addressing: the `(node, slug)` address form names its project through the NODE,
+	// the same leg comments_search uses — so an addressed read by slug needs neither projectKey nor board.
+	[Fact]
+	public async Task CommentsGet_ByNodeAndSlug_DerivesTheProject()
+	{
+		var result = await StarAsync("comments_get", new { node = _fx.AlphaId, slug = "fixture-seg" });
+
+		result.IsError.Should().NotBe(true, Text(result));
+		result.StructuredContent!.Value.GetProperty("id").GetString().Should().Be(_fx.CommentId);
+		result.StructuredContent!.Value.GetProperty("slug").GetString().Should().Be("fixture-seg");
 	}
 
 	// comments_search derives the PROJECT only. Its board is optional by design (an absent one means

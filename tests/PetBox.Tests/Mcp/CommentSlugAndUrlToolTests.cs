@@ -82,6 +82,15 @@ public sealed class CommentSlugAndUrlToolTests : IDisposable
 	Task<CommentsUpsertResult> Upsert(IHttpContextAccessor http, params CommentItemInput[] items) =>
 		CommentTools.UpsertAsync(http, Flags(), _comments, _tasks, Proj, Board, items);
 
+	Task<CommentsUpsertResult> UpsertOn(IHttpContextAccessor http, string board, params CommentItemInput[] items) =>
+		CommentTools.UpsertAsync(http, Flags(), _comments, _tasks, Proj, board, items);
+
+	async Task<string> NodeOnAsync(string board, string key)
+	{
+		await _tasks.UpsertAsync(Proj, board, [new NodePatch { Key = key, Title = "T", Body = "b" }]);
+		return (await _tasks.GetNodeBySlugAsync(Proj, board, key))!.Node.NodeId;
+	}
+
 	[Fact]
 	public async Task Upsert_CarriesTheSlug_ThroughTheAdapter_AndEchoesIt()
 	{
@@ -137,5 +146,191 @@ public sealed class CommentSlugAndUrlToolTests : IDisposable
 		list.Items.Should().OnlyContain(c => c.Url!.StartsWith("https://box.example/ui/ws/") && c.Url.Contains("#comment-"));
 		list.Items.Should().Contain(c => c.Slug == "part-one")
 			.And.Contain(c => c.Slug == null, "a comment without an address is a normal row, not an omission");
+	}
+
+	// ── work comments-get-slug-addressing: comments_get by the (node, slug) address form ───────
+
+	// The address a body quotes — `[[#slug]]` plus the node the thread hangs under — reads the
+	// comment WITHOUT a search and a manual match: `node` is the uniform node reference (a slug key
+	// here, the 32-hex NodeId in the next test), `slug` the comment's address inside that node.
+	[Fact]
+	public async Task Get_BySlugKeyAndSlug_ReadsTheCommentWithoutSearching()
+	{
+		var http = Http();
+		var node = await NodeAsync("the-article");
+		var id = (await Upsert(http, new CommentItemInput { Node = "the-article", Author = "alice", Body = "segment", Slug = "part-04" }))
+			.Added.Single().Id;
+
+		var got = await CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: null, node: "the-article", slug: "part-04");
+
+		got.Id.Should().Be(id, "the SAME comment the id form returns, reached by its other address");
+		got.NodeId.Should().Be(node);
+		got.Slug.Should().Be("part-04");
+		got.Body.Should().Be("segment");
+	}
+
+	[Fact]
+	public async Task Get_ByNodeIdAndSlug_ResolvesTheSameComment()
+	{
+		var http = Http();
+		var node = await NodeAsync("the-article");
+		var id = (await Upsert(http, new CommentItemInput { Node = "the-article", Author = "alice", Body = "segment", Slug = "part-04" }))
+			.Added.Single().Id;
+
+		var got = await CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: null, node: node, slug: "part-04");
+
+		got.Id.Should().Be(id);
+		got.Slug.Should().Be("part-04");
+	}
+
+	// The slug is normalized exactly as a write normalized it (CommentSlug.Validate: trim + lowercase),
+	// so the spelling a body quotes in `[[#My-Slug]]` reaches the row stored as `my-slug`.
+	[Fact]
+	public async Task Get_BySlug_NormalizesCaseAndWhitespaceLikeAWrite()
+	{
+		var http = Http();
+		await NodeAsync("the-article");
+		var id = (await Upsert(http, new CommentItemInput { Node = "the-article", Author = "alice", Body = "segment", Slug = "part-04" }))
+			.Added.Single().Id;
+
+		var got = await CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: null, node: "the-article", slug: "  PART-04  ");
+
+		got.Id.Should().Be(id);
+		got.Slug.Should().Be("part-04");
+	}
+
+	// A slug is unique WITHIN its owning node, not across the project: two nodes on two boards may
+	// each carry a `dup`, and an omitted `board` then makes the NODE ref ambiguous — the resolver's
+	// own error, naming the boards, exactly as comments_search answers it.
+	[Fact]
+	public async Task Get_AmbiguousNodeSlug_WithoutBoard_IsTheResolversErrorNamingTheBoards()
+	{
+		var http = Http();
+		await NodeOnAsync("work", "dup");
+		await NodeOnAsync("other", "dup");
+
+		var act = () => CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: null, node: "dup", slug: "part-04");
+
+		(await act.Should().ThrowAsync<ArgumentException>())
+			.WithMessage("*ambiguous slug 'dup'*boards: [other, work]*pass the node's NodeId instead*");
+	}
+
+	[Fact]
+	public async Task Get_AmbiguousNodeSlug_WithBoard_ResolvesOnThatBoard()
+	{
+		var http = Http();
+		await NodeOnAsync("work", "dup");
+		var otherNode = await NodeOnAsync("other", "dup");
+		var onOther = (await UpsertOn(http, "other",
+				new CommentItemInput { Node = "dup", Author = "bob", Body = "the other board's segment", Slug = "part-04" }))
+			.Added.Single().Id;
+		// The same slug under the SAME-NAMED node on the other board: the board is what picks one.
+		await UpsertOn(http, "work", new CommentItemInput { Node = "dup", Author = "alice", Body = "work's own segment", Slug = "part-04" });
+
+		var got = await CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: null, node: "dup", slug: "part-04", board: "other");
+
+		got.Id.Should().Be(onOther);
+		got.NodeId.Should().Be(otherNode);
+		got.Body.Should().Be("the other board's segment");
+	}
+
+	// Neither form is a REQUEST error naming the alternatives — never the not-found answer a caller
+	// who forgot to address anything would otherwise be left to guess at.
+	[Fact]
+	public async Task Get_WithNeitherForm_IsRefusedNamingTheAlternatives()
+	{
+		var http = Http();
+		await NodeAsync("the-article");
+
+		var act = () => CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj);
+
+		(await act.Should().ThrowAsync<ArgumentException>())
+			.WithMessage("*needs an address*`id`*`node` + `slug`*");
+	}
+
+	[Fact]
+	public async Task Get_WithBothForms_IsRefusedNamingTheAlternatives()
+	{
+		var http = Http();
+		await NodeAsync("the-article");
+		var id = (await Upsert(http, new CommentItemInput { Node = "the-article", Author = "alice", Body = "segment", Slug = "part-04" }))
+			.Added.Single().Id;
+
+		var act = () => CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: id, node: "the-article", slug: "part-04");
+
+		(await act.Should().ThrowAsync<ArgumentException>())
+			.WithMessage("*ONE address form*`id`*`node` + `slug`*not both*");
+	}
+
+	[Theory]
+	[InlineData("the-article", null, "node")]
+	[InlineData(null, "part-04", "slug")]
+	public async Task Get_WithHalfASlugPair_IsRefusedNamingTheHalfItGot(string? node, string? slug, string sent)
+	{
+		var http = Http();
+		await NodeAsync("the-article");
+		await Upsert(http, new CommentItemInput { Node = "the-article", Author = "alice", Body = "segment", Slug = "part-04" });
+
+		var act = () => CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: null, node: node, slug: slug);
+
+		(await act.Should().ThrowAsync<ArgumentException>())
+			.WithMessage($"*needs BOTH `node` and `slug` — got only `{sent}`*");
+	}
+
+	// No soft read here: comments_get answers a miss as an ERROR (as it always did for an id), never
+	// as an empty result — that is comments_search's contract, not this verb's.
+	[Fact]
+	public async Task Get_UnknownSlug_IsAnError_NotAnEmptyAnswer()
+	{
+		var http = Http();
+		await NodeAsync("the-article");
+		await Upsert(http, new CommentItemInput { Node = "the-article", Author = "alice", Body = "segment", Slug = "part-04" });
+
+		var act = () => CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: null, node: "the-article", slug: "no-such-slug");
+
+		(await act.Should().ThrowAsync<InvalidOperationException>())
+			.WithMessage("*no active comment with slug 'no-such-slug' under node 'the-article'*");
+	}
+
+	[Fact]
+	public async Task Get_UnknownNode_IsAnError()
+	{
+		var http = Http();
+
+		var act = () => CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: null, node: "no-such-node", slug: "part-04");
+
+		(await act.Should().ThrowAsync<ArgumentException>())
+			.WithMessage("*node 'no-such-node' does not match any active node*");
+	}
+
+	// A deleted comment's address stops resolving — the row is still in the store (soft delete), so
+	// this is the ActiveTo guard doing its work, not an accident of a hard delete.
+	[Fact]
+	public async Task Get_BySlug_StopsResolvingOnceTheCommentIsDeleted()
+	{
+		var http = Http();
+		await NodeAsync("the-article");
+		var id = (await Upsert(http, new CommentItemInput { Node = "the-article", Author = "alice", Body = "segment", Slug = "part-04" }))
+			.Added.Single().Id;
+		await CommentTools.DeleteAsync(http, Flags(), _comments, Proj, Board, id);
+
+		var act = () => CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: null, node: "the-article", slug: "part-04");
+
+		await act.Should().ThrowAsync<InvalidOperationException>();
+	}
+
+	// `includeUrl` is unchanged by the new address form: the permalink is still the owner node's page
+	// plus the `#comment-{id}` anchor the board renders — a slug never replaces that anchor.
+	[Fact]
+	public async Task Get_BySlug_WithIncludeUrl_StillAnchorsOnTheCommentId()
+	{
+		var http = Http();
+		await NodeAsync("the-article");
+		var id = (await Upsert(http, new CommentItemInput { Node = "the-article", Author = "alice", Body = "segment", Slug = "part-04" }))
+			.Added.Single().Id;
+
+		var got = await CommentTools.GetAsync(http, Flags(), _comments, _tasks, Proj, id: null, node: "the-article", slug: "part-04", includeUrl: true);
+
+		got.Url.Should().EndWith($"#comment-{id}");
 	}
 }

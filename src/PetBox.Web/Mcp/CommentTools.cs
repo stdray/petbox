@@ -272,17 +272,57 @@ public static class CommentTools
 
 	[RequiresScope(ApiKeyScopes.TasksRead)]
 	[McpServerTool(Name = "comments_get", Title = "Get one comment in full", ReadOnly = true, UseStructuredContent = true, OutputSchemaType = typeof(CommentView))]
-	[Description("Return ONE comment in FULL by its id (the addressed single read; mirrors memory_get/tasks_node_get). A missing/deleted id is a not-found ERROR (never a bare null — a declared outputSchema demands structured content, so the error rides the isError channel). The body is COMPLETE by default; the uniform bodyLen knob still applies. `includeUrl` adds an absolute `url` — the owner node's page plus this comment's `#comment-{id}` anchor. Requires tasks:read.")]
+	[Description("Return ONE comment in FULL by ONE of two PEER address forms (the addressed single read; mirrors memory_get/tasks_node_get): `id` — the comment's 32-hex id — OR the pair `node` + `slug`, where `node` is the owning node as a node reference — its slug key or its 32-hex NodeId, both accepted — and `slug` is the comment's human-readable address within that node, the thing a body quotes as `[[#slug]]` (normalized exactly as a write normalized it: trim + lowercase, so `[[#My-Slug]]` finds `my-slug`). The two forms are MUTUALLY EXCLUSIVE and exactly one is needed: `id` alone, or `node` + `slug`. Sending both, sending neither, or sending only half of the slug pair (`node` without `slug`, or `slug` without `node`) is REFUSED with a message naming the alternatives — never answered as a not-found. `board` is optional, exactly as on comments_search: with it the `node` slug resolves on that board; without it the slug resolves PROJECT-WIDE and must be unambiguous (a slug on 2+ boards is an error naming them — pass the NodeId then). A comment that is not there — a missing/deleted id, or no ACTIVE comment carrying that slug under that node — is a not-found ERROR (never a bare null or an empty answer: a declared outputSchema demands structured content, so the error rides the isError channel). The body is COMPLETE by default; the uniform bodyLen knob still applies. `includeUrl` adds an absolute `url` — the owner node's page plus this comment's `#comment-{id}` anchor, the SAME anchor however the comment was addressed (the slug does not replace it). Requires tasks:read.")]
 	public static async Task<CommentView> GetAsync(
 		IHttpContextAccessor http, FeatureFlags features, ICommentService comments, ITasksService tasks,
-		string projectKey, string id,
+		string projectKey,
+		[Description("A comment's 32-hex id — the first of the two address forms. Mutually exclusive with the `node` + `slug` pair: send ONE form, not both. Omit it and pass `node` + `slug` to read the comment by its human-readable address instead.")] string? id = null,
+		[Description("The owning node of the comment you are addressing by `slug` — a node reference: its slug key or its 32-hex NodeId, both accepted. The slug resolves on `board` when `board` is given; when `board` is omitted it resolves project-wide and must be unambiguous (2+ boards sharing the slug is an error naming them — pass the NodeId then). Needs `slug`; mutually exclusive with `id`.")] string? node = null,
+		[Description("The comment's human-readable address WITHIN its owning node — what a body quotes as `[[#slug]]` (unique per owning node, not globally). Normalized exactly as it was written (trim + lowercase), so `[[#My-Slug]]` finds `my-slug`. Needs `node`; mutually exclusive with `id`.")] string? slug = null,
+		[Description("Board the `node` slug resolves on (optional, as on comments_search). Omit it and the node slug resolves project-wide, which must then be unambiguous. Ignored by the `id` form.")] string? board = null,
 		[LogArg][Description("Body length knob (uniform contract): omitted = the FULL body (this is the pointed full read); 0 = no body; N>0 = the first N chars (\"…\" when cut); -1 = the full body.")] int? bodyLen = null,
 		[Description("Include an absolute `url` permalink to this comment (off by default) — the owner node's page plus its own `#comment-{id}` anchor.")] bool includeUrl = false,
 		CancellationToken ct = default)
 	{
 		ModuleMcp.AssertFeature(features, Feature.Tasks);
-		var c = await comments.GetAsync(projectKey, id, ct)
-			?? throw new InvalidOperationException($"comment '{id}' not found or already deleted in project '{projectKey}'");
+
+		// comments-get-slug-addressing: TWO peer address forms, never a mixture. The refusals below are
+		// about the REQUEST (what the call asked for), so they name the alternatives the caller can
+		// still send — a caller that sent neither form must not be told its comment "was not found".
+		var byId = !string.IsNullOrWhiteSpace(id);
+		var hasNode = !string.IsNullOrWhiteSpace(node);
+		var hasSlug = !string.IsNullOrWhiteSpace(slug);
+		var bySlug = hasNode || hasSlug;
+		if (byId && bySlug)
+			throw new ArgumentException(
+				"comments_get takes ONE address form — either `id` (a comment id) or the pair `node` + `slug` — not both. "
+				+ "Drop `node`/`slug` to read by id, or drop `id` to read by (node, slug).");
+		if (!byId && !bySlug)
+			throw new ArgumentException(
+				"comments_get needs an address: either `id` (a comment id) or the pair `node` + `slug` "
+				+ "(`node` = the owning node — a slug key or a 32-hex NodeId — and `slug` = the comment's human-readable address within it).");
+		if (bySlug && !(hasNode && hasSlug))
+			throw new ArgumentException(
+				$"comments_get by slug needs BOTH `node` and `slug` — got only `{(hasNode ? "node" : "slug")}`. "
+				+ "`node` is the owning node (a slug key or a 32-hex NodeId) and `slug` is the comment's address within it; "
+				+ "if you already hold the comment id, pass `id` instead.");
+
+		CommentView? c;
+		if (byId)
+			c = await comments.GetAsync(projectKey, id!, ct)
+				?? throw new InvalidOperationException($"comment '{id}' not found or already deleted in project '{projectKey}'");
+		else
+		{
+			// The SAME uniform node-reference resolver comments_search uses (the adapter's door to the task
+			// board): a slug on `board` when given, else project-wide and required to be unambiguous (2+
+			// boards → the resolver's own "ambiguous slug … boards: […]" error). Strict, not soft: this
+			// is an ADDRESSED read, so a node that matches nothing is an error, never an empty answer.
+			var nodeId = await tasks.ResolveNodeRefAsync(projectKey, node!, board, ct);
+			c = await comments.GetBySlugAsync(projectKey, nodeId, slug!, ct)
+				?? throw new InvalidOperationException(
+					$"no active comment with slug '{slug}' under node '{node}' (NodeId '{nodeId}') in project '{projectKey}' — "
+					+ "a comment slug is unique within its owning node; comments_search with that node lists the thread's slugs");
+		}
 		return Shape(c, bodyLen, ModuleMcp.FullBody, await UrlPrefixAsync(http, tasks, projectKey, includeUrl, ct));
 	}
 

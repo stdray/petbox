@@ -291,8 +291,12 @@ public sealed class ProjectDefaultFilterTests : IClassFixture<ProjectDefaultFilt
 		tool.InputSchema.GetProperty("properties").TryGetProperty("projectKey", out _).Should().BeTrue();
 
 		// A tool with OTHER required args keeps them — only projectKey is dropped.
-		var multi = (await Tool(mcp, "comments_get")).ProtocolTool;
-		Required(multi).Should().Contain("id").And.NotContain("projectKey");
+		// (comments_get used to be the example here, but comments-get-slug-addressing gave it a SECOND
+		// address form: `id` and `node`+`slug` are peers, so neither may be required any more and the
+		// tool's own body refuses an address-less call. memory_get's `store` is still unconditionally
+		// required — a tool the filters never strip anything else from.)
+		var multi = (await Tool(mcp, "memory_get")).ProtocolTool;
+		Required(multi).Should().Contain("store").And.NotContain("projectKey");
 	}
 
 	// ── the parameter NAME both filters key on ─────────────────────────────────────────────────
