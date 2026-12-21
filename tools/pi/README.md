@@ -110,7 +110,7 @@ from `src/common/default-agents.json`.
 | Path | What it is |
 |---|---|
 | `extensions/petbox-pi.ts` | session mirror + memory banner + recall nudge (see below) |
-| `extensions/agent-rules.ts` | assembles `rules/amd-*.md` into the `agent_rules` prompt section for the main session; reports an unreadable or missing fragment once to the log and the UI instead of dropping the whole section silently, and checks that every role's `skills:` resolves to an installed fragment — in the same roots `pi-subagents` searches (the session's `.pi/skills` and `.agents/skills`, then the user scope), `<name>.md` or `<name>/SKILL.md` |
+| `extensions/agent-rules.ts` | assembles `rules/amd-*.md` into the `agent_rules` prompt section for the main session; reports an unreadable or missing fragment once to the log and the UI instead of dropping the whole section silently, and checks that every role's `skills:` resolves to an installed fragment — in the same roots `pi-subagents` searches (the session's `.pi/skills` and `.agents/skills`, then the user scope), `<name>.md` or `<name>/SKILL.md`. A child whose role file declares NO `skills:` field (the wire-rendered `petbox-*.md` roles) gets the always-set `agent_rules` section from this extension instead, since `pi-subagents` preloads only what the field names |
 | `extensions/strata-models.ts` | registers the local Strata server (`strata`) as a provider whose model list comes from `GET /v1/models`, so `contextWindow`/`maxTokens` follow the profile that is actually serving (262K/512K/704K/1M) instead of a hand-kept value in `models.json` |
 | `extensions/pwsh-tool.ts` | the built-in PowerShell tool registered a second time as `pwsh` — see "Why a second PowerShell tool" below |
 | `extensions/session-id-status.ts` | one extra footer line: `sid:xxxxxxxx · up 12m · compact×2` |
@@ -161,7 +161,11 @@ children, never both. The rules are therefore one file per topic, consumed by tw
   call the board. Same capability test and asymmetry as `petbox-pi.ts`'s banner: a positive
   sticks, a negative is re-checked every run because MCP tools register asynchronously;
 - **children** — each role lists the files it needs in its `skills:` frontmatter, and
-  `pi-subagents` preloads exactly those.
+  `pi-subagents` preloads exactly those. A role file that declares no `skills:` field at all
+  (the wire-rendered `petbox-*.md` roles, since `src/common/default-agents.json` names no
+  `preloadSkills`) has no such list, and `prompt_mode: replace` would leave that child with no
+  rules — so `agent-rules.ts` sees the role tag, finds the role file, and delivers the whole
+  always-set as that child's `agent_rules` section itself.
 
 The files sit in a skills directory but are **flat `.md`**, which pi's skill discovery ignores
 (it only accepts directories containing `SKILL.md`), so they never pollute the main session's

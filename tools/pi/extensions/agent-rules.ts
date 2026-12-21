@@ -150,8 +150,11 @@ function declaresPetbox(pi: any, sessionCwd?: string): boolean {
 // one odd line among many, and not the owner, who never opens a child's prompt. So the check
 // runs here, once, on the main session's start — the only place left that can still speak.
 //
-// `prompt_mode: replace` also means a role with NO `skills:` line runs with no rules at all:
-// the same silent hole wearing a different hat, reported the same way.
+// `prompt_mode: replace` also means a role with NO `skills:` line would run with no rules at
+// all: the same silent hole wearing a different hat. That hole is CLOSED here instead of only
+// reported — the extension delivers the always-set to such a child itself (see the
+// `before_agent_start` handler, `roleDeclaresNoSkills`) — so the report is left for the
+// declarations that name something pi still cannot resolve.
 //
 // The verdict has to agree with `skill-loader.ts`, or this becomes the failure it reports: a
 // name that resolves fine but is called missing is a warning nobody can act on, and the owner
@@ -291,10 +294,10 @@ function missingRoleSkills(sessionCwd?: string): string[] {
 		const value = field(frontmatter, "skills") ?? field(frontmatter, "inherit_skills");
 		const names = skillNames(value);
 		if (names === undefined) continue; // inherit all: every installed skill is preloaded
-		if (names === null) {
-			problems.push(`${role}: no skills: line, so the child preloads no rules`);
-			continue;
-		}
+		// A role with no `skills:` field (the wire-rendered `petbox-*.md` roles) is not a
+		// problem: the extension supplies the always-set to its children (`childRuleText`),
+		// so it is covered here rather than reported as a hole.
+		if (names === null) continue;
 		if (names.length === 0) {
 			problems.push(`${role}: skills: ${value?.inline ?? ""} preloads no rules`);
 			continue;
@@ -304,6 +307,40 @@ function missingRoleSkills(sessionCwd?: string): string[] {
 		}
 	}
 	return problems;
+}
+
+const ROLE_TAG = /<active_agent name="([^"]+)"/;
+
+/** The role name from pi-subagents' role tag in a child prompt, or undefined. */
+export function activeRoleName(text: unknown): string | undefined {
+	if (typeof text !== "string") return undefined;
+	return ROLE_TAG.exec(text)?.[1];
+}
+
+/**
+ * Whether a role file exists for this child and declares NO `skills:` field — the one case
+ * where pi-subagents hands the child an empty rule set (it preloads only what the field
+ * names, and `prompt_mode: replace` drops everything else). A role whose file is not at hand
+ * (a built-in agent type) is not ours to judge and answers false.
+ */
+export function roleDeclaresNoSkills(role: string, sessionCwd?: string): boolean {
+	const candidates: string[] = [];
+	if (typeof sessionCwd === "string" && sessionCwd.length > 0) {
+		candidates.push(join(sessionCwd, ".pi", "agents", `${role}.md`));
+	}
+	candidates.push(join(AGENTS_DIR, `${role}.md`));
+	for (const path of candidates) {
+		if (!existsSync(path)) continue;
+		let raw: string;
+		try {
+			raw = readFileSync(path, "utf8");
+		} catch {
+			return false; // an unreadable role file is reported as itself, not as a missing field
+		}
+		const frontmatter = frontmatterOf(raw);
+		return (field(frontmatter, "skills") ?? field(frontmatter, "inherit_skills")) === undefined;
+	}
+	return false;
 }
 
 export default function (pi: any) {
@@ -376,7 +413,17 @@ export default function (pi: any) {
 		// The sections are added AFTER pi-subagents replaces the child's preamble, so `replace`
 		// alone does not keep them off a child. Refuse on either side of the prompt that can carry
 		// the role tag: the preamble section itself, or the composed system prompt.
-		if (isSubagentPrompt(options.sections.preamble) || isSubagentPrompt(event?.systemPrompt)) return;
+		if (isSubagentPrompt(options.sections.preamble) || isSubagentPrompt(event?.systemPrompt)) {
+			if (!loaded) load(ctx, ctx?.cwd);
+			// The child's half of the split is its role's `skills:` list — pi-subagents preloads
+			// those bodies. A role that declares none gets nothing that way, so the always-set
+			// is delivered here rather than leaving the child to run rule-free.
+			const role = activeRoleName(options.sections.preamble) ?? activeRoleName(event?.systemPrompt);
+			if (role !== undefined && roleDeclaresNoSkills(role, ctx?.cwd) && alwaysText) {
+				options.sections[ALWAYS_SECTION] = alwaysText;
+			}
+			return;
+		}
 		if (!loaded) load(ctx, ctx?.cwd);
 		if (alwaysText) options.sections[ALWAYS_SECTION] = alwaysText;
 		if (petboxText) options.sections[PETBOX_SECTION] = petboxText;
