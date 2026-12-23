@@ -1,7 +1,7 @@
 ---
 name: petbox-node-authoring
 description: >-
-  How to structure the BODY of a {{PROJECT}} node or comment so a person reads it, not an agent.
+  How to structure the BODY of a PetBox node or comment so a person reads it, not an agent.
   Use before writing any node/comment body longer than a couple of lines, and before reaching for
   a diagram. The formatting conventions, the callout syntax, and the actual test for whether a
   diagram earns its place all live in the skill body — open it before writing, don't answer from

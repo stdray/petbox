@@ -650,7 +650,11 @@ test("classification: placeholder-bearing {{PROJECT}} skills are project-scoped 
   assert.equal(kitSkillIsProjectScoped("petbox"), true);
   assert.equal(kitSkillIsProjectScoped("petbox-methodology"), true, "{{PROJECT}} in template → scoped");
   assert.equal(kitSkillIsProjectScoped("petbox-write-economy"), true, "{{PROJECT}}/{{ENV_VAR}} → scoped");
-  assert.equal(kitSkillIsProjectScoped("petbox-node-authoring"), true, "{{PROJECT}} → scoped");
+  assert.equal(
+    kitSkillIsProjectScoped("petbox-node-authoring"),
+    false,
+    "generic: its template carries no placeholder, so a HOME copy is correct for every project",
+  );
   assert.equal(kitSkillIsProjectScoped("petbox-agent-factory"), false, "generic");
   assert.equal(kitSkillIsProjectScoped("petbox-profile-adoption"), false, "generic");
   const spec = PROJECT_SKILLS.find((s) => s.dir === "petbox-agent-factory")!;

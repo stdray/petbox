@@ -195,12 +195,10 @@ const DELTAS = [
   },
 
   // ===== petbox-node-authoring ===============================================================
-  {
-    skill: "petbox-node-authoring",
-    delta: "project key: the frontmatter description",
-    find: `How to structure the BODY of a ${PROJECT} node or comment so a person reads it, not an agent.`,
-    replace: "How to structure the BODY of a PetBox node or comment so a person reads it, not an agent.",
-  },
+  // No delta for the frontmatter description: the template now names PetBox itself (the
+  // `{{PROJECT}}` placeholder that this delta used to rewrite is gone, card
+  // work/node-authoring-skill-wrongly-project-scoped), so the skill is generic and its rendered
+  // text is already machine-wide correct.
   {
     skill: "petbox-node-authoring",
     delta: "validator path: it sits next to this SKILL.md in pi's skills tree",

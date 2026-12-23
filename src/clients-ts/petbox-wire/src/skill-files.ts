@@ -163,9 +163,12 @@ export const PROJECT_SKILLS: SkillTemplateSpec[] = [
 // A skill is PROJECT-SCOPED when its rendered body is per-project by construction: the spec
 // declares `needsWorkspace`, OR its template (SKILL.md / sibling assets) actually carries a
 // {{PROJECT}} / {{WORKSPACE}} / {{ENV_VAR}} / {{BASE_URL}} placeholder. The flag alone is NOT
-// the truth — `petbox-methodology`, `petbox-write-economy` and `petbox-node-authoring`
-// declare `needsWorkspace: false` yet bake a project key / env-var name into every rendered
-// copy, so a HOME-surface copy rendered for project A would silently lie inside project B.
+// the truth — `petbox-methodology` and `petbox-write-economy` declare `needsWorkspace: false`
+// yet bake a project key / env-var name into every rendered copy, so a HOME-surface copy
+// rendered for project A would silently lie inside project B. (`petbox-node-authoring` used to
+// be the third of that set on the strength of one `{{PROJECT}}` in its frontmatter description;
+// the placeholder is gone — card work/node-authoring-skill-wrongly-project-scoped — and it is
+// generic now.)
 // {{BASE_URL}} (card wire-base-url-param) belongs to the same set for the same reason: a
 // project wired to a non-default server would otherwise get a HOME copy pointing at the
 // default host. Placeholder presence is the honest test; the flag is kept as the

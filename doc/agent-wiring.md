@@ -127,8 +127,8 @@ Kit modules (all under `src/clients-ts/petbox-wire/src/`):
 - `templates/petbox-write-economy/SKILL.md` — the on-demand `petbox-write-economy` skill (only
   `{{PROJECT}}`): `bodyRef`/`fragment` write-cost mechanisms, raw UTF-8 vs. `\uXXXX`, the `bodyLen`
   read contract, and when the mechanisms don't pay off.
-- `templates/petbox-node-authoring/SKILL.md` — the on-demand `petbox-node-authoring` skill (only
-  `{{PROJECT}}`): how to structure a node/comment BODY — GFM formatting the renderer already gives
+- `templates/petbox-node-authoring/SKILL.md` — the on-demand `petbox-node-authoring` skill (no
+  placeholders, so generic): how to structure a node/comment BODY — GFM formatting the renderer already gives
   for free, the GFM-alert callout convention, the sanitized inline-SVG diagram convention (a
   `<figure>`/`<figcaption>` pair carrying the same claim as the drawing's own `role="img"`/`<title>`
   text alternative), and — the part that matters most — when a diagram is not worth drawing.
@@ -263,8 +263,9 @@ version, then imports `wire.ts`) plus the `src/` kit.
      `bodyRef` (upload a body once, write by reference), `fragment` (point-patch a body), the raw
      UTF-8 vs. `\uXXXX` cost, the `bodyLen` read contract, and when none of it pays off.
    - `.claude/skills/petbox-node-authoring/SKILL.md`
-     — the **node-authoring** skill (`templates/petbox-node-authoring/SKILL.md`, `{{PROJECT}}`
-     only): what GFM formatting already gives an author for free, the GFM-alert callout convention,
+     — the **node-authoring** skill (`templates/petbox-node-authoring/SKILL.md`, no placeholders —
+     generic, so it lands on a HOME surface under the default `skillsScope=user`): what GFM
+     formatting already gives an author for free, the GFM-alert callout convention,
      the sanitized inline-SVG diagram convention and its caption-states-the-claim discipline, and
      when a diagram is not worth drawing.
    - `.claude/skills/petbox-analysis-workspace/SKILL.md` — the **analysis-workspace** skill
